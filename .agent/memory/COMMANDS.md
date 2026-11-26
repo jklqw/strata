@@ -7,3 +7,4 @@ All commands here were executed and verified on the noted date.
 - `golangci-lint config verify` — verified `.golangci.yml` v2 schema (*verified on 2026-11-27*).
 - `make hooks && make lint test build` — 0 lint issues, `go vet`, `go test -race ./...`, and built `bin/{stratad,strata,strata-init}` (*verified on 2026-11-27*).
 - `make vuln secrets` — `govulncheck ./...` (0 vulnerabilities) and `gitleaks git --no-banner` (0 leaks) (*verified on 2026-11-27*).
+- `uvx yamllint -c .yamllint.yml .github/workflows .yamllint.yml` — validated CI workflow YAML files cleanly (*verified on 2026-11-27*).

@@ -14,8 +14,8 @@
 - **Repository:** `strata` (greenfield Go single-host sandbox engine).
 - **Current branch:** `phase/00-spike` (created from `main` / `744341a`).
 - **Current phase:** Phase S0 — Discovery & spike (`S001`–`S011`).
-- **Completed:** `S001` (`9f372af`), `S002` (Go module `github.com/jklqw/strata`, layout, `Makefile`, `.golangci.yml` v2, git hooks, README skeleton).
-- **Next:** `S003` (GitHub Actions CI for lint, unit, build, security scans).
+- **Completed:** `S001` (`9f372af`), `S002` (`90103ce`), `S003` (GitHub Actions CI + privileged stub, `yamllint` verified).
+- **Next:** `S004` (dev VM definition with cgroup v2, XFS prjquota disk, and runtimes).
 - **Host environment (observed 2026-11-27):**
   - OS: Fedora Linux 43 (Workstation Edition), kernel `7.2.11-100.fc43.x86_64`.
   - Virtualization: `/dev/kvm` accessible (`crw-rw-rw-`), `qemu-system-x86_64` installed.

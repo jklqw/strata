@@ -1,0 +1,41 @@
+name: Privileged Integration (Manual / Nightly Stub)
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Integration test package pattern"
+        required: false
+        default: "./..."
+  schedule:
+    # Nightly at 03:00 UTC
+    - cron: "0 3 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  privileged-itest:
+    name: Gated Privileged Integration Tests
+    # Requires a self-hosted Linux runner with root/KVM, cgroup v2, XFS prjquota, and runtimes.
+    # Until configured, this stub exits gracefully unless RUNNER_PRIVILEGED=true is set.
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run privileged suite or skip with notice
+        env:
+          STRATA_ITEST: "1"
+        run: |
+          if [ "${RUNNER_PRIVILEGED:-false}" != "true" ]; then
+            echo "No privileged self-hosted/nested-virt runner configured; run locally via 'make vm-test'."
+            exit 0
+          fi
+          sudo -E STRATA_ITEST=1 go test -v -tags=integration "${{ github.event.inputs.suite || './...' }}"
