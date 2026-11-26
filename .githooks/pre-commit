@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --pre-commit --staged --no-banner
+else
+  echo "WARN: gitleaks not found in PATH; skipping staged secret scan" >&2
+fi

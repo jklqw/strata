@@ -14,16 +14,16 @@
 - **Repository:** `strata` (greenfield Go single-host sandbox engine).
 - **Current branch:** `phase/00-spike` (created from `main` / `744341a`).
 - **Current phase:** Phase S0 — Discovery & spike (`S001`–`S011`).
-- **Completed:** `S001` (memory system bootstrapped + `docs/program/AGENTS.md`).
-- **Next:** `S002` (Go module, repo layout, Makefile, tooling, README skeleton).
+- **Completed:** `S001` (`9f372af`), `S002` (Go module `github.com/jklqw/strata`, layout, `Makefile`, `.golangci.yml` v2, git hooks, README skeleton).
+- **Next:** `S003` (GitHub Actions CI for lint, unit, build, security scans).
 - **Host environment (observed 2026-11-27):**
   - OS: Fedora Linux 43 (Workstation Edition), kernel `7.2.11-100.fc43.x86_64`.
   - Virtualization: `/dev/kvm` accessible (`crw-rw-rw-`), `qemu-system-x86_64` installed.
   - Runtimes present: `crun`, `runc`, `podman`, `docker`; `runsc` not installed yet.
   - Networking tools: `nft`, `tc` present.
-  - Dev tools missing in PATH initially: `go`, `golangci-lint`, `govulncheck`, `gitleaks`, `limactl`, `vagrant`.
+  - User-local Go tooling installed in `~/.local/bin`: `go1.27.4`, `golangci-lint 2.15.0`, `govulncheck v1.10.0`, `gitleaks 8.30.1`.
   - Privileges: `sudo` requires a password (non-interactive root unavailable on host).
-- **How to run:** Will be defined in `Makefile` (`make lint test build`) in `S002`.
+- **How to run:** `make hooks && make lint test build` (and `make vuln secrets`).
 - **Top risks:**
   1. Non-interactive `sudo` is unavailable on host, so root/privileged spikes (`S006`–`S009`) and `S004` dev VM must rely on rootless/KVM QEMU VM or user-space tooling.
   2. `limactl`/`vagrant` not preinstalled; dev VM (`S004`) may need user-local Lima or direct QEMU/KVM + cloud-init harness.

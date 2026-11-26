@@ -3,8 +3,8 @@
 Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` blocked · `[-]` skipped (+ reason)
 
 ## Phase S0 — Discovery & spike (`phase/00-spike`)
-- [x] **S001** `chore(memory): bootstrap agent memory system` (2026-11-27, initial memory commit)
-- [ ] **S002** `chore(repo): initialize Go module, layout, tooling and README skeleton`
+- [x] **S001** `chore(memory): bootstrap agent memory system` (2026-11-27, `9f372af`)
+- [x] **S002** `chore(repo): initialize Go module, layout, tooling and README skeleton` (2026-11-27)
 - [ ] **S003** `chore(ci): add GitHub Actions for lint, unit, build and security scans`
 - [ ] **S004** `chore(dev): add dev VM definition with cgroup v2, XFS prjquota disk and runtimes`
 - [ ] **S005** `docs(spike): add host capability probe and record baseline`
