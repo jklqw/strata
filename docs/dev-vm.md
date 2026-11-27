@@ -47,3 +47,19 @@ VM_DRIVER=vagrant make vm-down
 - **Insufficient `/home` disk space:** Lima stores disk images under `~/.lima/strata-dev/` (the 30 GiB root qcow2 and 20 GiB XFS loopback file are sparse/thin-provisioned, consuming ~2.2–4 GiB of host blocks during typical spike runs).
 - **Rootless QEMU KVM permissions on Linux:** Ensure `/dev/kvm` is accessible by your user (e.g., `kvm` group or `0666`).
 - **XFS quota check inside VM:** Run `sudo xfs_quota -x -c 'state' /var/lib/strata` and confirm Project quota accounting and enforcement are `ON`.
+
+## Supply Chain Verification
+
+`deploy/vm/provision.sh` and `scripts/install-dev-tools.sh` pin tool versions and verify SHA-256 checksums (plus GPG key fingerprint and apt package signing for `runsc`) against official upstream checksum files:
+
+| Component | Pinned Version | Verification / Expected Hash | Official Source |
+|---|---|---|---|
+| Go (`linux/amd64`) | `1.27.4` | `sha256:7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840` | `https://dl.google.com/go/go1.27.4.linux-amd64.tar.gz.sha256` & `https://go.dev/dl/?mode=json` |
+| Go (`linux/arm64`) | `1.27.4` | `sha256:3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92` | `https://dl.google.com/go/go1.27.4.linux-arm64.tar.gz.sha256` & `https://go.dev/dl/?mode=json` |
+| gVisor APT signing key | `20261123.1` (`runsc`) | `sha256:757d2ebdf00cdc5661f88443e2bea848d3e2ded0780cbcd2d811be05e0c1d5dd`; GPG fpr `6F1DF85E3A71C24918E727D56FC6D554E32BD943` | `https://gvisor.dev/archive.key` (`signed-by` apt `Release`/`Packages`) |
+| `golangci-lint` (`linux/amd64`, `arm64`) | `v2.15.0` | `amd64: 9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea`; `arm64: b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998` | `https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-checksums.txt` |
+| `gitleaks` (`linux/x64`, `arm64`) | `v8.30.1` | `x64: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb`; `arm64: e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080` | `https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_checksums.txt` |
+| `lima` (`Linux/x86_64`, `aarch64`) | `v2.3.0` | `x86_64: cc8ba97f1c801b899f7c9eda9919dfc4ce4fa2c140c53e5add15aa2d0a1936f9`; `aarch64: 7e295d243d9b9439fa05628500daff4371a6861cc7e995ac4af4a0781f736cc6` | `https://github.com/lima-vm/lima/releases/download/v2.3.0/SHA256SUMS` |
+| `govulncheck` | `v1.10.0` | Verified via Go module sumdb (`sum.golang.org`) | `golang.org/x/vuln/cmd/govulncheck@v1.10.0` |
+| Ubuntu base packages (`crun`, `runc`, …) | Ubuntu `noble` | Verified by Ubuntu APT archive GPG keys (`ubuntu-archive-keyring`) | Official Ubuntu 24.04 APT repositories |
+

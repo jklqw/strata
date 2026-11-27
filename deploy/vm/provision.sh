@@ -10,7 +10,17 @@ set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
 
+# Pinned versions and expected checksums (recorded in docs/dev-vm.md)
 GO_VERSION="${STRATA_GO_VERSION:-1.27.4}"
+# Source: https://dl.google.com/go/go1.27.4.linux-{amd64,arm64}.tar.gz.sha256 (and https://go.dev/dl/?mode=json)
+GO_SHA256_AMD64="7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840"
+GO_SHA256_ARM64="3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92"
+
+RUNSC_VERSION="${STRATA_RUNSC_VERSION:-20261123.1}"
+# Source: https://gvisor.dev/archive.key (PGP fingerprint 6F1DF85E3A71C24918E727D56FC6D554E32BD943)
+GVISOR_ARCHIVE_SHA256="757d2ebdf00cdc5661f88443e2bea848d3e2ded0780cbcd2d811be05e0c1d5dd"
+GVISOR_ARCHIVE_FPR="6F1DF85E3A71C24918E727D56FC6D554E32BD943"
+
 STRATA_XFS_IMG="${STRATA_XFS_IMG:-/var/lib/strata-xfs.img}"
 STRATA_XFS_SIZE="${STRATA_XFS_SIZE:-20G}"
 STRATA_DATA_DIR="${STRATA_DATA_DIR:-/var/lib/strata}"
@@ -46,27 +56,54 @@ apt-get install -y --no-install-recommends \
   xfsprogs \
   zstd
 
-if ! command -v runsc >/dev/null 2>&1; then
-  echo "[strata-vm] Installing gVisor (runsc) from official apt repo..."
-  curl -fsSL https://gvisor.dev/archive.key | gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+installed_runsc="$(dpkg-query -W -f='${Version}' runsc 2>/dev/null || true)"
+if [ "$installed_runsc" != "$RUNSC_VERSION" ]; then
+  echo "[strata-vm] Installing gVisor runsc=${RUNSC_VERSION} from signed apt repo..."
+  tmp_key="$(mktemp)"
+  curl -fsSL https://gvisor.dev/archive.key -o "$tmp_key"
+  echo "${GVISOR_ARCHIVE_SHA256}  ${tmp_key}" | sha256sum -c -
+  actual_fpr="$(gpg --show-keys --with-colons "$tmp_key" | awk -F: '/^fpr:/ {print $10; exit}')"
+  if [ "$actual_fpr" != "$GVISOR_ARCHIVE_FPR" ]; then
+    echo "ERROR: gVisor PGP fingerprint mismatch: got ${actual_fpr}, expected ${GVISOR_ARCHIVE_FPR}" >&2
+    rm -f "$tmp_key"
+    exit 1
+  fi
+  gpg --batch --yes --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg "$tmp_key"
+  rm -f "$tmp_key"
   echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" \
     > /etc/apt/sources.list.d/gvisor.list
   apt-get update -y
-  apt-get install -y --no-install-recommends runsc
+  apt-get install -y --no-install-recommends "runsc=${RUNSC_VERSION}"
 fi
 
 if ! command -v go >/dev/null 2>&1 || [ "$(go version | awk '{print $3}')" != "go${GO_VERSION}" ]; then
   echo "[strata-vm] Installing Go ${GO_VERSION}..."
   arch="$(dpkg --print-architecture)"
   case "$arch" in
-    amd64) go_arch="amd64" ;;
-    arm64) go_arch="arm64" ;;
+    amd64)
+      go_arch="amd64"
+      expected_go_sha256="${GO_SHA256_AMD64}"
+      ;;
+    arm64)
+      go_arch="arm64"
+      expected_go_sha256="${GO_SHA256_ARM64}"
+      ;;
     *) echo "ERROR: unsupported arch $arch" >&2; exit 1 ;;
   esac
-  curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${go_arch}.tar.gz" -o /tmp/go.tar.gz
+  go_tar="/tmp/go${GO_VERSION}.linux-${go_arch}.tar.gz"
+  go_sha_file="/tmp/go${GO_VERSION}.linux-${go_arch}.tar.gz.sha256"
+  curl -fsSL "https://dl.google.com/go/go${GO_VERSION}.linux-${go_arch}.tar.gz" -o "$go_tar"
+  curl -fsSL "https://dl.google.com/go/go${GO_VERSION}.linux-${go_arch}.tar.gz.sha256" -o "$go_sha_file"
+  upstream_sha256="$(tr -d '[:space:]' < "$go_sha_file")"
+  if [ "$upstream_sha256" != "$expected_go_sha256" ]; then
+    echo "ERROR: Go upstream checksum (${upstream_sha256}) differs from pinned checksum (${expected_go_sha256})" >&2
+    rm -f "$go_tar" "$go_sha_file"
+    exit 1
+  fi
+  echo "${expected_go_sha256}  ${go_tar}" | sha256sum -c -
   rm -rf /usr/local/go
-  tar -C /usr/local -xzf /tmp/go.tar.gz
-  rm -f /tmp/go.tar.gz
+  tar -C /usr/local -xzf "$go_tar"
+  rm -f "$go_tar" "$go_sha_file"
   ln -sf /usr/local/go/bin/go /usr/local/bin/go
   ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
 fi
