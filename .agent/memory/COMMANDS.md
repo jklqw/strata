@@ -13,3 +13,10 @@ All commands here were executed and verified on the noted date.
 - `./scripts/vm.sh exec go test -race ./...` — ran Go tests inside VM cleanly (*verified on 2026-11-27*).
 - `./scripts/vm.sh exec sudo ./scripts/probe-host.sh /var/lib/strata` — ran full privileged host capability probe inside `strata-dev` (*verified on 2026-11-27*).
 - `./scripts/probe-host.sh /var/lib/strata` — ran unprivileged host baseline probe on Fedora 43 (*verified on 2026-11-27*).
+- `make vm-test` — executed gated integration Go test run (`STRATA_ITEST=1 go test -v -tags=integration ./...`) inside `strata-dev` (*verified on 2026-11-27*).
+- `./scripts/vm.sh exec sudo bash /workspace/strata/spikes/s006-overlay/run.sh` — ran S006 shared-lower density vs full-copy spike (*verified on 2026-11-27*).
+- `./scripts/vm.sh exec sudo bash /workspace/strata/spikes/s007-runtime-a/run.sh` — ran S007 `crun` + `userns` + idmapped overlay spike (*verified on 2026-11-27*).
+- `./scripts/vm.sh exec sudo bash /workspace/strata/spikes/s008-runtime-b/run.sh` — ran S008 `runsc --overlay2=none` spike (*verified on 2026-11-27*).
+- `./scripts/vm.sh exec sudo bash /workspace/strata/spikes/s009-quota/run.sh` — ran S009 dual XFS `prjquota` spike (*verified on 2026-11-27*).
+- `CGO_ENABLED=0 GOOS=linux go build -o bin/s010-spike ./spikes/s010-checkpoint && ./scripts/vm.sh exec sudo /workspace/strata/bin/s010-spike` — ran S010 complex fixture round-trip & 1 GiB incremental CDC/AEAD spike on XFS (*verified on 2026-11-27*).
+- `./scripts/vm.sh exec sudo bash -c 'fstrim -v /var/lib/strata && fstrim -v /'` — reclaimed sparse VM disk blocks cleanly (*verified on 2026-11-27*).

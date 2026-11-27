@@ -12,8 +12,8 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S007** `spike(runtime): prototype runc/crun with user namespaces and overlay rootfs` (2026-11-27, `cb95025`)
 - [x] **S008** `spike(runtime): prototype runsc over host overlay rootfs` (2026-11-27, `f794aa2`)
 - [x] **S009** `spike(quota): evaluate disk quota modes` (2026-11-27, `5ec0687`)
-- [x] **S010** `spike(checkpoint): prototype manifest, CDC and encryption round-trip` (2026-11-27, verified in VM)
-- [ ] **S011** `docs(adr): record spike report and ADR-0001..0010`
+- [x] **S010** `spike(checkpoint): prototype manifest, CDC and encryption round-trip` (2026-11-27, `edca93b`)
+- [x] **S011** `docs(adr): record spike report and ADR-0001..0010` (2026-11-27, finalized)
 
 ## Phase S1 — Foundation (`phase/01-foundation`)
 - [ ] **S012** `feat(config): add config loader with validation and defaults`
