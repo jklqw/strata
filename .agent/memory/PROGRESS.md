@@ -22,8 +22,8 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S015** `feat(api): add HTTP server skeleton with auth, errors and health endpoints` (2026-11-27, `7da0ebf`)
 - [x] **S016** `feat(events): add event bus, SSE endpoint and persisted ring` (2026-11-27, `889b9ca`)
 - [x] **S017** `feat(cli): add strata CLI skeleton and Go client package` (2026-11-27, `cbc385c`)
-- [x] **S018** `feat(host): add host capability checker and strata doctor` (2026-11-27)
-- [ ] **S019** `feat(jobs): add persistent job runner with progress and cancel`
+- [x] **S018** `feat(host): add host capability checker and strata doctor` (2026-11-27, `55d064f`)
+- [x] **S019** `feat(jobs): add persistent job runner with progress and cancel` (2026-11-27)
 - [ ] **S020** `test(harness): add gated integration harness and leak detector`
 
 ## Phase S2 — Images & layers (`phase/02-images`)

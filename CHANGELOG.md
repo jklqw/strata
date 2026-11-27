@@ -19,4 +19,5 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added persisted SQLite event ring bus (`internal/events`), race-free `GET /v1/events` SSE endpoint with `Last-Event-ID` resumption and filters, and wired it into `stratad` (`S016`).
 - Added Go HTTP/SSE client library (`pkg/client`) and `strata` CLI skeleton (`version`, `host`, `events`, `-o table|json`, bash/zsh/fish completion, and documented exit codes) (`S017`).
 - Added Linux host capability checker (`internal/host`), `GET /v1/host` endpoint, and `strata doctor` command checking kernel/idmap overlay, cgroups v2, dual-projid XFS `prjquota` (rejecting `btrfs`), `ip_forward`, `ping_group_range`, AppArmor userns state, runtime/network binaries, and encryption-at-rest warning (`S018`).
+- Added SQLite-backed persistent job runner (`internal/jobs`) with progress reporting, event emission, cooperative cancellation (`GET /v1/jobs/{id}`, `POST /v1/jobs/{id}:cancel`), `pkg/client` job methods, and crash-resume recovery (`S019`).
 

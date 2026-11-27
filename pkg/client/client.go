@@ -98,6 +98,25 @@ type Event struct {
 	CreatedAt time.Time       `json:"created_at"`
 }
 
+// Job matches GET /v1/jobs/{id} and POST /v1/jobs/{id}:cancel payloads.
+type Job struct {
+	ID              string          `json:"id"`
+	Kind            string          `json:"kind"`
+	OwnerID         string          `json:"owner_id,omitempty"`
+	SandboxID       string          `json:"sandbox_id,omitempty"`
+	Status          string          `json:"status"`
+	ProgressPct     int             `json:"progress_pct"`
+	ProgressMsg     string          `json:"progress_msg,omitempty"`
+	Payload         json.RawMessage `json:"payload,omitempty"`
+	Result          json.RawMessage `json:"result,omitempty"`
+	ErrorMsg        string          `json:"error,omitempty"`
+	CancelRequested bool            `json:"cancel_requested"`
+	CreatedAt       time.Time       `json:"created_at"`
+	UpdatedAt       time.Time       `json:"updated_at"`
+	StartedAt       *time.Time      `json:"started_at,omitempty"`
+	FinishedAt      *time.Time      `json:"finished_at,omitempty"`
+}
+
 // EventStreamOptions parameterizes GET /v1/events.
 type EventStreamOptions struct {
 	AfterSeq   int64
@@ -230,6 +249,24 @@ func (c *Client) Readyz(ctx context.Context) (*HealthStatus, error) {
 func (c *Client) Host(ctx context.Context) (*HostInfo, error) {
 	var out HostInfo
 	if err := c.DoJSON(ctx, http.MethodGet, "/v1/host", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetJob queries GET /v1/jobs/{id}.
+func (c *Client) GetJob(ctx context.Context, id string) (*Job, error) {
+	var out Job
+	if err := c.DoJSON(ctx, http.MethodGet, "/v1/jobs/"+url.PathEscape(id), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CancelJob invokes POST /v1/jobs/{id}:cancel.
+func (c *Client) CancelJob(ctx context.Context, id string) (*Job, error) {
+	var out Job
+	if err := c.DoJSON(ctx, http.MethodPost, "/v1/jobs/"+url.PathEscape(id)+":cancel", nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

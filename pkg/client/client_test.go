@@ -106,3 +106,43 @@ func TestClientHealthHostEventsAndErrors(t *testing.T) {
 		t.Fatalf("got events %+v, want seq 6 job.completed", got)
 	}
 }
+
+func TestClientJobMethods(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/jobs/job_1", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(client.Job{
+			ID:          "job_1",
+			Kind:        "checkpoint",
+			Status:      "running",
+			ProgressPct: 50,
+			ProgressMsg: "uploading",
+		})
+	})
+	mux.HandleFunc("POST /v1/jobs/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/jobs/job_1:cancel" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(client.Job{
+			ID:              "job_1",
+			Kind:            "checkpoint",
+			Status:          "running",
+			CancelRequested: true,
+		})
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	c, err := client.New(client.Options{Host: ts.URL})
+	if err != nil {
+		t.Fatalf("New client: %v", err)
+	}
+	j, err := c.GetJob(t.Context(), "job_1")
+	if err != nil || j.ProgressPct != 50 || j.Status != "running" {
+		t.Fatalf("GetJob = %+v, err=%v", j, err)
+	}
+	cj, err := c.CancelJob(t.Context(), "job_1")
+	if err != nil || !cj.CancelRequested {
+		t.Fatalf("CancelJob = %+v, err=%v", cj, err)
+	}
+}

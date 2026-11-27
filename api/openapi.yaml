@@ -128,6 +128,56 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
+  /v1/jobs/{id}:
+    get:
+      operationId: getJob
+      summary: Inspect asynchronous job state and progress
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Current job status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/jobs/{id}:cancel:
+    post:
+      operationId: cancelJob
+      summary: Request cancellation of a queued or running job
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Updated job state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
 components:
   securitySchemes:
     mTLS:
@@ -153,6 +203,18 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
     Forbidden:
       description: Authenticated peer lacks authorization for this daemon listener
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Requested resource was not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Conflict:
+      description: Resource state conflict (e.g. canceling a finished job)
       content:
         application/json:
           schema:
@@ -259,6 +321,56 @@ components:
         payload:
           type: object
         created_at:
+          type: string
+          format: date-time
+
+    Job:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - kind
+        - status
+        - progress_pct
+        - cancel_requested
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+        owner_id:
+          type: string
+        sandbox_id:
+          type: string
+        status:
+          type: string
+          enum: [queued, running, completed, failed, canceled]
+        progress_pct:
+          type: integer
+          minimum: 0
+          maximum: 100
+        progress_msg:
+          type: string
+        payload:
+          type: object
+        result:
+          type: object
+        error:
+          type: string
+        cancel_requested:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
           type: string
           format: date-time
 

@@ -15,6 +15,7 @@ import (
 	"github.com/jklqw/strata/internal/config"
 	"github.com/jklqw/strata/internal/events"
 	"github.com/jklqw/strata/internal/host"
+	"github.com/jklqw/strata/internal/jobs"
 	"github.com/jklqw/strata/internal/log"
 	"github.com/jklqw/strata/internal/store"
 )
@@ -68,6 +69,20 @@ func run(args []string) error {
 
 	bus := events.NewBus(st, cfg.Events.Ring)
 
+	runner, err := jobs.NewRunner(jobs.RunnerOptions{
+		Store:   st,
+		Bus:     bus,
+		Logger:  logger,
+		Workers: cfg.Checkpoint.Parallelism,
+	})
+	if err != nil {
+		return fmt.Errorf("init job runner: %w", err)
+	}
+	if err := runner.Start(ctx); err != nil {
+		return fmt.Errorf("start job runner: %w", err)
+	}
+	defer runner.Close()
+
 	if hostRep, hostErr := host.CheckHost(ctx, cfg); hostErr == nil {
 		for _, chk := range hostRep.Checks {
 			switch chk.Status {
@@ -90,6 +105,7 @@ func run(args []string) error {
 	srv.RegisterRoutes(func(mux *http.ServeMux) {
 		mux.Handle("GET /v1/events", events.NewSSEHandler(bus))
 		mux.Handle("GET /v1/host", host.NewHandler(cfg, nil))
+		jobs.RegisterRoutes(mux, runner)
 	})
 	if err := srv.Start(); err != nil {
 		return fmt.Errorf("start api server: %w", err)
