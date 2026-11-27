@@ -9,8 +9,8 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S004** `chore(dev): add dev VM definition with cgroup v2, XFS prjquota disk and runtimes` (2026-11-27, `0e0a69b`)
 - [x] **S005** `docs(spike): add host capability probe and record baseline` (2026-11-27, `57dee3b`)
 - [x] **S006** `spike(overlay): measure shared-lower overlay density` (2026-11-27, `58af60c`)
-- [x] **S007** `spike(runtime): prototype runc/crun with user namespaces and overlay rootfs` (2026-11-27)
-- [ ] **S008** `spike(runtime): prototype runsc over host overlay rootfs`
+- [x] **S007** `spike(runtime): prototype runc/crun with user namespaces and overlay rootfs` (2026-11-27, `cb95025`)
+- [x] **S008** `spike(runtime): prototype runsc over host overlay rootfs` (2026-11-27)
 - [ ] **S009** `spike(quota): evaluate disk quota modes`
 - [ ] **S010** `spike(checkpoint): prototype manifest, CDC chunking and encryption round-trip`
 - [ ] **S011** `docs(adr): record spike report and ADR-0001..0010`
