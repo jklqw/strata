@@ -21,3 +21,9 @@ Only record facts directly observed via commands, `--help`, or official document
   - Cgroups: `cgroup2fs` at `/sys/fs/cgroup`.
   - Runtimes inside VM: `crun 1.14.1`, `runc 1.3.4`, `runsc release-20261123.1` (gVisor apt repo uses `gvisor-bin/` multi-binary layout since 2026-07; apt package `runsc` handles it cleanly).
   - Go inside VM: `go1.27.4 linux/amd64`.
+- **Host Capability Probe (`S005`, `docs/spike/host-probe.md`, 2026-11-27):**
+  - VM kernel `6.8.0-147-generic` (Ubuntu 24.04.5 LTS): `overlay` mount with `redirect_dir=off,metacopy=off,index=off,xino=off` works and creates `0/0` char whiteouts.
+  - Idmapped bind mount (`mount --bind -o X-mount.idmap=0:200000:65536`) works as an `overlayfs` `lowerdir` (`stat` reports `uid=200000 gid=200000`).
+  - Ubuntu 24.04 sets `kernel.apparmor_restrict_unprivileged_userns=1` (`nobody` `unshare --user --map-root-user` gets `EPERM`), while root writing `/proc/<pid>/{setgroups,uid_map,gid_map}` directly succeeds for `0 200000 65536` (unlike `unshare --map-users` which uses `newuidmap` and checks `/etc/subuid`).
+  - Cgroup v2 has all 5 required controllers (`cpuset cpu io memory pids`) plus `cgroup.freeze`, `cpu.max.burst`, `memory.events`, `memory.oom.group`, `memory.swap.max`.
+  - `nft v1.0.9` table create/delete works; `net.ipv4.ip_forward` defaults to `0` (must be enabled by `stratad`).

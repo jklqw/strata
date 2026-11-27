@@ -11,3 +11,5 @@ All commands here were executed and verified on the noted date.
 - `limactl validate --param "repoDir=$PWD" deploy/vm/lima.yaml` — validated Lima VM config (*verified on 2026-11-27*).
 - `make vm-down && make vm-up` — booted `strata-dev` with Ubuntu 24.04, cgroup v2, XFS `prjquota` at `/var/lib/strata`, `crun`/`runc`/`runsc`, and Go `1.27.4` (*verified on 2026-11-27*).
 - `./scripts/vm.sh exec go test -race ./...` — ran Go tests inside VM cleanly (*verified on 2026-11-27*).
+- `./scripts/vm.sh exec sudo ./scripts/probe-host.sh /var/lib/strata` — ran full privileged host capability probe inside `strata-dev` (*verified on 2026-11-27*).
+- `./scripts/probe-host.sh /var/lib/strata` — ran unprivileged host baseline probe on Fedora 43 (*verified on 2026-11-27*).

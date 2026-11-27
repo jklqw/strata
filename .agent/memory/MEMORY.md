@@ -14,17 +14,17 @@
 - **Repository:** `strata` (greenfield Go single-host sandbox engine).
 - **Current branch:** `phase/00-spike` (created from `main` / `744341a`).
 - **Current phase:** Phase S0 — Discovery & spike (`S001`–`S011`).
-- **Completed:** `S001` (`9f372af`), `S002` (`90103ce`), `S003` (`00a1367`), `S004` (Lima/Vagrant Ubuntu 24.04 dev VM `strata-dev` with XFS `prjquota`, cgroup v2, `crun`/`runc`/`runsc`, Go `1.27.4`).
-- **Next:** `S005` (`scripts/probe-host.sh` + baseline report `docs/spike/host-probe.md`).
+- **Completed:** `S001` (`9f372af`), `S002` (`90103ce`), `S003` (`00a1367`), `S004` (`0e0a69b`), `S005` (`scripts/probe-host.sh` + `docs/spike/host-probe.md`).
+- **Next:** `S006` (`spike(overlay): measure shared-lower overlay density` inside `strata-dev`).
 - **Host environment (observed 2026-11-27):**
   - OS: Fedora Linux 43 (Workstation Edition), kernel `7.2.11-100.fc43.x86_64`.
-  - Virtualization: `/dev/kvm` accessible (`crw-rw-rw-`), `qemu-system-x86_64` installed; `limactl v2.3.0` installed user-locally (`strata-dev` running).
+  - Virtualization: `/dev/kvm` accessible (`crw-rw-rw-`), `qemu-system-x86_64` installed; `limactl v2.3.0` installed user-locally (`strata-dev` provisioned, stopped at session end).
   - Runtimes present: host `crun`, `runc`, `podman`, `docker`; VM `crun 1.14.1`, `runc 1.3.4`, `runsc release-20261123.1`.
-  - Networking tools: `nft`, `tc` present on host and VM.
+  - Networking tools: `nft`, `tc` present on host and VM (`net.ipv4.ip_forward=0` default).
   - User-local Go tooling installed in `~/.local/bin`: `go1.27.4`, `golangci-lint 2.15.0`, `govulncheck v1.10.0`, `gitleaks 8.30.1`.
   - Privileges: `sudo` requires a password on host; VM has passwordless `sudo` for root/privileged work.
 - **How to run:** `make hooks && make lint test build` (host); `make vm-up && ./scripts/vm.sh exec <cmd>` (VM).
 - **Top risks:**
-  1. Non-interactive `sudo` is unavailable on host, so root/privileged spikes (`S006`–`S009`) and `S004` dev VM must rely on rootless/KVM QEMU VM or user-space tooling.
-  2. `limactl`/`vagrant` not preinstalled; dev VM (`S004`) may need user-local Lima or direct QEMU/KVM + cloud-init harness.
-  3. Go toolchain and linters need user-local installation (`~/.local/go`, `~/.local/bin`) if system packages cannot be installed without sudo.
+  1. Non-interactive `sudo` is unavailable on host -> mitigated via `strata-dev` Lima KVM VM (`B001`).
+  2. No privileged GitHub Actions runner -> mitigated via `privileged.yml` stub + `make vm-test` (`B002`).
+  3. Host `/home` has ~8.9 GiB free; keep VM/spike artifacts compact and clean temporary files.
