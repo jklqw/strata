@@ -1,7 +1,90 @@
 package main
 
-import "fmt"
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/jklqw/strata/internal/api"
+	"github.com/jklqw/strata/internal/config"
+	"github.com/jklqw/strata/internal/log"
+	"github.com/jklqw/strata/internal/store"
+)
+
+var version = "dev"
 
 func main() {
-	fmt.Println("stratad: not implemented yet")
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintf(os.Stderr, "stratad: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	fs := flag.NewFlagSet("stratad", flag.ContinueOnError)
+	cfgPath := fs.String("config", "", "path to YAML configuration file")
+	showVersion := fs.Bool("version", false, "print version and exit")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *showVersion {
+		fmt.Printf("stratad %s\n", version)
+		return nil
+	}
+
+	resolvedCfgPath := *cfgPath
+	if resolvedCfgPath == "" {
+		if _, err := os.Stat(config.DefaultPath); err == nil {
+			resolvedCfgPath = config.DefaultPath
+		}
+	}
+
+	cfg, err := config.Load(resolvedCfgPath)
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+
+	logger, err := log.New(cfg.Log.Level, cfg.Log.Format, os.Stderr)
+	if err != nil {
+		return fmt.Errorf("init logger: %w", err)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	st, err := store.Open(ctx, cfg.DBPath())
+	if err != nil {
+		return fmt.Errorf("open sqlite store: %w", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	srv, err := api.NewServer(api.ServerOptions{
+		Config:     cfg,
+		Logger:     logger,
+		ReadyCheck: st.Ping,
+	})
+	if err != nil {
+		return fmt.Errorf("init api server: %w", err)
+	}
+	if err := srv.Start(); err != nil {
+		return fmt.Errorf("start api server: %w", err)
+	}
+
+	logger.Info("stratad started",
+		slog.String("version", version),
+		slog.String("data_dir", cfg.DataDir),
+		slog.Any("listeners", srv.ListenAddrs()),
+	)
+
+	<-ctx.Done()
+	logger.Info("stratad shutting down")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return srv.Shutdown(shutdownCtx)
 }
