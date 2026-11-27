@@ -14,4 +14,5 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Finalized architectural decisions `ADR-0001`..`ADR-0010` (`docs/adr/`) and Phase S0 report (`docs/phase-reports/phase-00.md`), selecting `crun + userns + idmapped overlay`, dual XFS `prjquota`, and encrypted FastCDC checkpoints (`S011`).
 - Added configuration loader, `STRATA_*` env overrides, strict startup validation, `config.example.yaml`, and `docs/configuration.md` (`S012`).
 - Added pure-Go SQLite store (`modernc.org/sqlite`) with WAL mode, 5000ms busy timeout, foreign keys, and embedded transactional forward migrations for all core tables (`S013`).
+- Added structured `log/slog` logger with context correlation IDs (`request_id`, `job_id`, `sandbox_id`, `owner_id`) and recursive secret/token/PEM redaction (`S014`).
 

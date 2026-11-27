@@ -17,8 +17,8 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 
 ## Phase S1 — Foundation (`phase/01-foundation`)
 - [x] **S012** `feat(config): add config loader with validation and defaults` (2026-11-27, `5415444`)
-- [x] **S013** `feat(store): add SQLite store with migrations` (2026-11-27)
-- [ ] **S014** `feat(log): add structured logging with request ids and redaction`
+- [x] **S013** `feat(store): add SQLite store with migrations` (2026-11-27, `d3f90ad`)
+- [x] **S014** `feat(log): add structured logging with request ids and redaction` (2026-11-27)
 - [ ] **S015** `feat(api): add HTTP server skeleton with auth, errors and health endpoints`
 - [ ] **S016** `feat(events): add event bus, SSE endpoint and persisted ring`
 - [ ] **S017** `feat(cli): add strata CLI skeleton and Go client package`
