@@ -51,17 +51,17 @@ hooks: ## Install repository git hooks
 	git config core.hooksPath .githooks
 	chmod +x .githooks/commit-msg .githooks/pre-commit
 
-vm-up: ## Boot dev VM (defined in S004)
-	@echo "Dev VM target will be wired in S004."
+vm-up: ## Boot dev VM
+	./scripts/vm.sh up
 
-vm-test: ## Run gated tests inside dev VM (defined in S004)
-	@echo "Dev VM target will be wired in S004."
+vm-test: ## Run gated tests inside dev VM
+	./scripts/vm.sh test
 
-vm-shell: ## Open shell in dev VM (defined in S004)
-	@echo "Dev VM target will be wired in S004."
+vm-shell: ## Open shell in dev VM
+	./scripts/vm.sh shell
 
-vm-down: ## Stop dev VM (defined in S004)
-	@echo "Dev VM target will be wired in S004."
+vm-down: ## Stop dev VM
+	./scripts/vm.sh down
 
 clean: ## Remove build artifacts
 	rm -rf $(BIN_DIR) coverage.out coverage.html

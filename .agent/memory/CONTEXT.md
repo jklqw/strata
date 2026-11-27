@@ -15,3 +15,9 @@ Only record facts directly observed via commands, `--help`, or official document
   - `golangci-lint` `v2.15.0` (uses v2 config schema `version: "2"` in `.golangci.yml`).
   - `govulncheck` `v1.10.0`.
   - `gitleaks` `8.30.1` (uses `gitleaks git --pre-commit --staged` instead of removed `protect` subcommand).
+- **Dev VM (`strata-dev`, verified 2026-11-27):**
+  - Lima `v2.3.0` installed user-locally (`~/.local/bin/limactl`), running Ubuntu 24.04.5 LTS (`noble`, 2 vCPU, 4 GiB RAM, 10 GiB disk).
+  - `/var/lib/strata` backed by 4 GiB sparse loopback XFS image (`/var/lib/strata-xfs.img`) with `prjquota` accounting + enforcement `ON`.
+  - Cgroups: `cgroup2fs` at `/sys/fs/cgroup`.
+  - Runtimes inside VM: `crun 1.14.1`, `runc 1.3.4`, `runsc release-20261123.1` (gVisor apt repo uses `gvisor-bin/` multi-binary layout since 2026-07; apt package `runsc` handles it cleanly).
+  - Go inside VM: `go1.27.4 linux/amd64`.
