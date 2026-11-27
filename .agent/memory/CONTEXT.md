@@ -45,3 +45,7 @@ Only record facts directly observed via commands, `--help`, or official document
   - XFS project quota returns **`errno=28 (ENOSPC)`** (not `EDQUOT`) on both block and inode (`ihard`) exhaustion.
   - Mismatched project IDs between `upper/` and `work/` cause OverlayFS copy-up/create to fail with **`Read-only file system`** (`EXDEV`); `S029`/`S042` **MUST** assign the same project ID to `upper/` and `work/`.
   - Accounting cost on 2,000 files: `xfs_quota report` `9.38 ms` O(1) vs `du -sb` `58.82 ms` O(N); zero measurable steady-state write penalty.
+- **Checkpoint Prototype (`S010`, `docs/spike/checkpoint.md`, 2026-11-27):**
+  - Per-file JSON manifest + FastCDC (`256 KiB / 1 MiB / 4 MiB`) + `zstd` + `XChaCha20-Poly1305` (HKDF-SHA256 `k_id`/`k_enc`/`k_man` per owner, canonical AAD) passes byte-for-byte & metadata round-trip on XFS (`entries=13`, whiteouts `0/0` `UID=0:0`, `trusted.overlay.opaque="y"`, `user.strata.tag` UTF-8 xattrs, hardlinks, relative symlinks, sparse `64 MiB` preserved at `8,192 B` allocated).
+  - On `1 GiB` (`64 x 16 MiB` = `1,073,741,824 B`): full checkpoint #1 uploaded `872,546,214 B` (`833` blobs) in `21.209s` (`48.3 MiB/s`); incremental checkpoint #2 (`4 KiB` overwrite + `15 B` new file) skipped `63/65` files via `(ino,size,mtime,ctime)` index, reused `12/13` chunks, uploaded only `3` blobs (`1,078,628 B` = `0.10%`) in `78 ms` (`ckpt2_restore_verify=PASS`).
+  - `fastcdc-go v0.2.0` mutates package-global `table` in `NewChunker`; `S052` must use a concurrency-safe CDC implementation.
