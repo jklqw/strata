@@ -44,7 +44,7 @@ strata stop box1
 
 ## Configuration
 
-Configuration lives in `/etc/strata/config.yaml` and `STRATA_*` environment variables (see `docs/configuration.md`, coming in Phase S1/S6).
+Configuration lives in `/etc/strata/config.yaml` and `STRATA_*` environment variables (see [`docs/configuration.md`](docs/configuration.md) and [`config.example.yaml`](config.example.yaml)).
 
 ## Operations & Troubleshooting
 

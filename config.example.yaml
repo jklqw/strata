@@ -1,0 +1,123 @@
+# Strata daemon configuration example (§16, Appendix C).
+# Secrets MUST always be referenced via *_file paths, never inline.
+
+data_dir: /var/lib/strata
+
+listen:
+  unix: /run/strata/strata.sock
+  unix_group: strata
+  # Leave tcp empty to keep remote listener disabled (default).
+  # When enabling tcp, tls.cert, tls.key, and (tls.client_ca or bearer_token_file) are required.
+  tcp: ""
+  bearer_token_file: ""
+  max_request_bytes: 1048576
+
+tls:
+  cert: ""
+  key: ""
+  client_ca: ""
+
+runtime:
+  # Primary driver per ADR-0001: crun (runc compatible); optional secondary: runsc
+  driver: crun
+  # Optional explicit path override; empty resolves <driver> from PATH.
+  binary: ""
+  root: /run/strata/runtime
+
+userns:
+  pool:
+    base: 200000
+    size: 65536
+    count: 4096
+
+net:
+  bridge: strata0
+  cidr: 10.88.0.0/16
+  dns_upstreams:
+    - 1.1.1.1
+    - 8.8.8.8
+  blocked_ports:
+    - 25
+    - 465
+    - 587
+  allow_private: []
+
+quota:
+  # ADR-0004: xfs-prjquota (prod), ext4-prjquota (secondary), soft-du (dev only)
+  mode: xfs-prjquota
+  proj_id_base: 10000
+
+limits:
+  max:
+    memory_mb: 16384
+    cpu_millis: 4000
+    cpu_burst_millis: 8000
+    pids: 2048
+    disk_mb: 51200
+    net_egress_kbps: 100000
+
+sched:
+  mem_commit_ratio: 0.9
+  cpu_overcommit: 4.0
+  disk_free_watermark_pct: 10
+  max_sandboxes: 200
+
+blobstore:
+  type: localfs
+  localfs:
+    path: /var/lib/strata/blobs
+  http:
+    url: ""
+    token_file: ""
+    ca: ""
+
+keys:
+  type: local
+  local:
+    master_key_file: /etc/strata/master.key
+  http:
+    url: ""
+    token_file: ""
+    ca: ""
+
+crypto:
+  cipher: xchacha20poly1305
+
+chunk:
+  min: 262144
+  avg: 1048576
+  max: 4194304
+
+checkpoint:
+  parallelism: 4
+  zstd_level: 3
+
+gc:
+  grace: 24h
+
+idle:
+  defaults:
+    freeze_after_s: 300
+    stop_after_s: 1800
+    evict_after_s: 21600
+    cpu_pct: 2.0
+
+cache:
+  max_gb: 20
+
+abuse:
+  cpu_pct: 95.0
+  window: 5m
+  conn_rate_per_s: 100
+  scan_ports: 25
+  auto_throttle: false
+
+events:
+  ring: 10000
+
+log:
+  level: info
+  format: json
+
+hooks:
+  timeout: 120s

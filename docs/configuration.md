@@ -1,0 +1,55 @@
+# Strata Configuration Reference
+
+`stratad` reads YAML configuration from `/etc/strata/config.yaml` (or the path passed via `--config`) and overlays `STRATA_*` environment variables on top. Unknown YAML keys fail fast at startup, and **secrets are always referenced by file path (`*_file`) rather than inline values**.
+
+See [`config.example.yaml`](../config.example.yaml) for a complete, validated template.
+
+## Precedence
+
+1. Built-in safe defaults (`config.Default()`)
+2. YAML configuration file (`--config`)
+3. `STRATA_*` environment variables
+
+## Reference
+
+| Key | Env Var | Default | Description & Constraints |
+|---|---|---|---|
+| `data_dir` | `STRATA_DATA_DIR` | `/var/lib/strata` | Root host state dir (must be absolute; XFS `prjquota` recommended per ADR-0004). |
+| `listen.unix` | `STRATA_LISTEN_UNIX` | `/run/strata/strata.sock` | Unix domain socket path (must be absolute if set). |
+| `listen.unix_group` | `STRATA_LISTEN_UNIX_GROUP` | `strata` | Permitted non-root client group via `SO_PEERCRED`. |
+| `listen.tcp` | `STRATA_LISTEN_TCP` | `""` | Optional `host:port` TCP listener (disabled by default). Requires `tls.*` + auth. |
+| `listen.bearer_token_file` | `STRATA_LISTEN_BEARER_TOKEN_FILE` | `""` | File containing bearer token for TCP clients (alternative/addition to `tls.client_ca`). |
+| `listen.max_request_bytes` | `STRATA_LISTEN_MAX_REQUEST_BYTES` | `1048576` | Default API JSON body limit in bytes (`> 0`). |
+| `tls.cert` / `key` / `client_ca` | `STRATA_TLS_{CERT,KEY,CLIENT_CA}` | `""` | Server cert/key and mTLS client CA PEM paths. |
+| `runtime.driver` | `STRATA_RUNTIME_DRIVER` | `crun` | OCI driver: `crun` (primary, ADR-0001), `runc`, or `runsc`. |
+| `runtime.binary` | `STRATA_RUNTIME_BINARY` | `""` | Explicit binary path; empty resolves `<driver>` on `PATH`. |
+| `runtime.root` | `STRATA_RUNTIME_ROOT` | `/run/strata/runtime` | OCI runtime state directory. |
+| `userns.pool.base` / `size` / `count` | `STRATA_USERNS_POOL_*` | `200000` / `65536` / `4096` | Disjoint host UID/GID slices (`base >= 1000`, `size >= 65536`, `count >= 1`). |
+| `net.bridge` | `STRATA_NET_BRIDGE` | `strata0` | Host bridge interface (`1..15` chars). |
+| `net.cidr` | `STRATA_NET_CIDR` | `10.88.0.0/16` | IPv4 sandbox subnet (`<= /28`). |
+| `net.dns_upstreams` | `STRATA_NET_DNS_UPSTREAMS` | `1.1.1.1,8.8.8.8` | Upstream DNS resolver IPs (comma-separated in env). |
+| `net.blocked_ports` | `STRATA_NET_BLOCKED_PORTS` | `25,465,587` | Blocked outbound TCP ports (`1..65535`). |
+| `net.allow_private` | `STRATA_NET_ALLOW_PRIVATE` | `[]` | Optional RFC1918 CIDRs permitted from sandboxes. |
+| `quota.mode` | `STRATA_QUOTA_MODE` | `xfs-prjquota` | `xfs-prjquota`, `ext4-prjquota`, or `soft-du` (dev only). |
+| `quota.proj_id_base` | `STRATA_QUOTA_PROJ_ID_BASE` | `10000` | Base ID for dual per-sandbox project IDs (`proj_sys`, `proj_home`, ADR-0004). |
+| `limits.max.*` | `STRATA_LIMITS_MAX_*` | `16384` MB / `4000` m / `8000` burst / `2048` pids / `51200` MB / `100000` KBps | Host hard ceilings for any sandbox spec. |
+| `sched.mem_commit_ratio` | `STRATA_SCHED_MEM_COMMIT_RATIO` | `0.9` | Max memory reservation (`(0, 1.0]`, no overcommit). |
+| `sched.cpu_overcommit` | `STRATA_SCHED_CPU_OVERCOMMIT` | `4.0` | CPU overcommit factor (`>= 1.0`). |
+| `sched.disk_free_watermark_pct` | `STRATA_SCHED_DISK_FREE_WATERMARK_PCT` | `10` | Minimum free disk percentage before admission rejects (`1..99`). |
+| `sched.max_sandboxes` | `STRATA_SCHED_MAX_SANDBOXES` | `200` | Hard sandbox count cap (`>= 1`). |
+| `blobstore.type` | `STRATA_BLOBSTORE_TYPE` | `localfs` | `localfs` or `http` (Appendix A.1). |
+| `blobstore.localfs.path` | `STRATA_BLOBSTORE_LOCALFS_PATH` | `<data_dir>/blobs` | Local blob directory (defaults relative to `data_dir`). |
+| `blobstore.http.{url,token_file,ca}` | `STRATA_BLOBSTORE_HTTP_*` | `""` | Remote HTTP BlobStore endpoint and credentials. |
+| `keys.type` | `STRATA_KEYS_TYPE` | `local` | `local` or `http` (Appendix A.2). |
+| `keys.local.master_key_file` | `STRATA_KEYS_LOCAL_MASTER_KEY_FILE` | `/etc/strata/master.key` | Local 32-byte master key file (must exist before checkpoints). |
+| `keys.http.{url,token_file,ca}` | `STRATA_KEYS_HTTP_*` | `""` | Remote Hearth key derivation endpoint. |
+| `crypto.cipher` | `STRATA_CRYPTO_CIPHER` | `xchacha20poly1305` | `xchacha20poly1305` (default) or `aes256gcm` (ADR-0006). |
+| `chunk.{min,avg,max}` | `STRATA_CHUNK_{MIN,AVG,MAX}` | `262144` / `1048576` / `4194304` | FastCDC sizes in bytes (`4096 <= min < avg < max <= 16 MiB`). |
+| `checkpoint.parallelism` / `zstd_level` | `STRATA_CHECKPOINT_*` | `4` / `3` | Concurrent workers (`1..64`) and Zstd compression level (`1..22`). |
+| `gc.grace` | `STRATA_GC_GRACE` | `24h` | Retention window before unreferenced chunks may be deleted (`>= 0`). |
+| `idle.defaults.*` | `STRATA_IDLE_DEFAULTS_*` | `300s` / `1800s` / `21600s` / `2.0%` | Default freeze/stop/evict timeouts and CPU threshold. |
+| `cache.max_gb` | `STRATA_CACHE_MAX_GB` | `20` | Local encrypted-chunk cache limit in GiB (`>= 0`). |
+| `abuse.*` | `STRATA_ABUSE_*` | `95%` / `5m` / `100/s` / `25` ports / `false` | Abuse detector thresholds and auto-throttle flag. |
+| `events.ring` | `STRATA_EVENTS_RING` | `10000` | Persisted SQLite event ring capacity (`>= 100`). |
+| `log.level` / `log.format` | `STRATA_LOG_{LEVEL,FORMAT}` | `info` / `json` | Log level (`debug|info|warn|error`) and format (`json|text`). |
+| `hooks.timeout` | `STRATA_HOOKS_TIMEOUT` | `120s` | Webhook timeout for `pre_start`/`post_stop` (Appendix A.3). |

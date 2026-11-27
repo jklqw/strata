@@ -16,7 +16,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S011** `docs(adr): record spike report and ADR-0001..0010` (2026-11-27, `ca43167`)
 
 ## Phase S1 — Foundation (`phase/01-foundation`)
-- [ ] **S012** `feat(config): add config loader with validation and defaults`
+- [x] **S012** `feat(config): add config loader with validation and defaults` (2026-11-27)
 - [ ] **S013** `feat(store): add SQLite store with migrations`
 - [ ] **S014** `feat(log): add structured logging with request ids and redaction`
 - [ ] **S015** `feat(api): add HTTP server skeleton with auth, errors and health endpoints`
