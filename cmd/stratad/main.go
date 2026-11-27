@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jklqw/strata/internal/api"
 	"github.com/jklqw/strata/internal/config"
+	"github.com/jklqw/strata/internal/events"
 	"github.com/jklqw/strata/internal/log"
 	"github.com/jklqw/strata/internal/store"
 )
@@ -63,6 +65,8 @@ func run(args []string) error {
 	}
 	defer func() { _ = st.Close() }()
 
+	bus := events.NewBus(st, cfg.Events.Ring)
+
 	srv, err := api.NewServer(api.ServerOptions{
 		Config:     cfg,
 		Logger:     logger,
@@ -71,6 +75,9 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("init api server: %w", err)
 	}
+	srv.RegisterRoutes(func(mux *http.ServeMux) {
+		mux.Handle("GET /v1/events", events.NewSSEHandler(bus))
+	})
 	if err := srv.Start(); err != nil {
 		return fmt.Errorf("start api server: %w", err)
 	}

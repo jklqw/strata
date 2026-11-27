@@ -59,6 +59,58 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /v1/events:
+    get:
+      operationId: streamEvents
+      summary: Stream daemon and sandbox events (SSE)
+      description: Streams control-plane events via Server-Sent Events, resumable via Last-Event-ID against the persisted event ring.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+          description: Last observed event sequence number for replay resumption.
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+          description: Optional query-string alternative to Last-Event-ID.
+        - name: owner
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: sandbox_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Event type prefix filter.
+      responses:
+        "200":
+          description: Server-Sent Events stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
 components:
   securitySchemes:
     mTLS:
@@ -70,6 +122,12 @@ components:
       description: Bearer token verified over TLS TCP in constant time.
 
   responses:
+    BadRequest:
+      description: Invalid request parameter or malformed JSON payload
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
     Unauthorized:
       description: Missing or invalid authentication credentials
       content:
@@ -93,6 +151,31 @@ components:
         status:
           type: string
           example: ok
+
+    Event:
+      type: object
+      additionalProperties: false
+      required:
+        - seq
+        - type
+        - created_at
+      properties:
+        seq:
+          type: integer
+          format: int64
+        type:
+          type: string
+        owner_id:
+          type: string
+        sandbox_id:
+          type: string
+        job_id:
+          type: string
+        payload:
+          type: object
+        created_at:
+          type: string
+          format: date-time
 
     ErrorResponse:
       type: object
