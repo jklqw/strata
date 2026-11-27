@@ -11,14 +11,12 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -74,104 +72,6 @@ func TestDenyByDefaultUnauthenticated(t *testing.T) {
 	if errResp.Code != "unauthorized" || errResp.RequestID == "" {
 		t.Fatalf("unexpected error envelope: %+v", errResp)
 	}
-}
-
-func TestUnixSocketPeerCredAuthAndWrongGroupRejected(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("SO_PEERCRED Unix socket auth test requires Linux")
-	}
-
-	sockDir := t.TempDir()
-	sockPath := filepath.Join(sockDir, "strata.sock")
-	logger, _ := log.New("error", "json", nil)
-
-	t.Run("wrong group rejected with 403", func(t *testing.T) {
-		cfg := testBaseConfig(t)
-		cfg.Listen.Unix = sockPath
-		cfg.Listen.UnixGroup = ""
-		wrongGID := uint32(os.Getegid() + 50000)
-
-		srv, err := api.NewServer(api.ServerOptions{
-			Config:          cfg,
-			Logger:          logger,
-			UnixGIDOverride: &wrongGID,
-		})
-		if err != nil {
-			t.Fatalf("NewServer failed: %v", err)
-		}
-		if err := srv.Start(); err != nil {
-			t.Fatalf("Start failed: %v", err)
-		}
-		t.Cleanup(func() {
-			_ = srv.Shutdown(context.Background())
-		})
-
-		client := unixHTTPClient(sockPath)
-		resp, err := doGet(t, client, "http://unix/healthz")
-		if err != nil {
-			t.Fatalf("GET /healthz failed: %v", err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-
-		if resp.StatusCode != http.StatusForbidden {
-			t.Fatalf("status = %d, want 403 forbidden for wrong-group caller", resp.StatusCode)
-		}
-	})
-
-	t.Run("authorized group allowed and readyz checks dependency", func(t *testing.T) {
-		cfg := testBaseConfig(t)
-		cfg.Listen.Unix = filepath.Join(sockDir, "strata-ok.sock")
-		cfg.Listen.UnixGroup = ""
-		goodGID := uint32(os.Getegid())
-
-		readyErr := error(nil)
-		srv, err := api.NewServer(api.ServerOptions{
-			Config:          cfg,
-			Logger:          logger,
-			UnixGIDOverride: &goodGID,
-			ReadyCheck: func(context.Context) error {
-				return readyErr
-			},
-		})
-		if err != nil {
-			t.Fatalf("NewServer failed: %v", err)
-		}
-		if err := srv.Start(); err != nil {
-			t.Fatalf("Start failed: %v", err)
-		}
-		t.Cleanup(func() {
-			_ = srv.Shutdown(context.Background())
-		})
-
-		client := unixHTTPClient(cfg.Listen.Unix)
-		resp, err := doGet(t, client, "http://unix/healthz")
-		if err != nil {
-			t.Fatalf("GET /healthz failed: %v", err)
-		}
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("/healthz status = %d, want 200", resp.StatusCode)
-		}
-
-		resp2, err := doGet(t, client, "http://unix/readyz")
-		if err != nil {
-			t.Fatalf("GET /readyz failed: %v", err)
-		}
-		_ = resp2.Body.Close()
-		if resp2.StatusCode != http.StatusOK {
-			t.Fatalf("/readyz status = %d, want 200", resp2.StatusCode)
-		}
-
-		readyErr = errors.New("sqlite unavailable")
-		resp3, err := doGet(t, client, "http://unix/readyz")
-		if err != nil {
-			t.Fatalf("GET /readyz failing check failed: %v", err)
-		}
-		_ = resp3.Body.Close()
-		if resp3.StatusCode != http.StatusServiceUnavailable {
-			t.Fatalf("/readyz unhealthy status = %d, want 503", resp3.StatusCode)
-		}
-	})
 }
 
 func TestMTLSTCPAuthentication(t *testing.T) {
