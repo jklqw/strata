@@ -1,7 +1,7 @@
 # Disk Quota Modes Evaluation (`S009`)
 
 > **Date:** 2026-11-27
-> **Producer:** [`spikes/s009-quota/run.sh`](../../spikes/s009-quota/run.sh)
+> **Producer:** [`spikes/s009-quota/run.sh`](../../spikes/s009-quota/run.sh) · **Raw output:** [`docs/spike/raw/s009-quota.txt`](raw/s009-quota.txt)
 > **Environment:** `strata-dev` VM (Ubuntu 24.04.5 LTS, kernel `6.8.0-147-generic`, `/var/lib/strata` on `/dev/loop0` XFS with `prjquota`, `xfs_quota 6.6.0`, `crun 1.14.1` + `userns` + idmapped OverlayFS)
 
 ## Executive Summary

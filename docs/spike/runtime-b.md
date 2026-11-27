@@ -1,7 +1,7 @@
 # Runtime B Prototype: gVisor `runsc` over Host OverlayFS (`S008`)
 
 > **Date:** 2026-11-27
-> **Producer:** [`spikes/s008-runtime-b/run.sh`](../../spikes/s008-runtime-b/run.sh)
+> **Producer:** [`spikes/s008-runtime-b/run.sh`](../../spikes/s008-runtime-b/run.sh) · **Raw output:** [`docs/spike/raw/s008-runtime-b.txt`](raw/s008-runtime-b.txt)
 > **Environment:** `strata-dev` VM (Ubuntu 24.04.5 LTS, kernel `6.8.0-147-generic`, `runsc version release-20261123.1`, platform `systrap`, XFS `/var/lib/strata`)
 > **Architecture tested:** Host `mount -t overlay -o lowerdir=<base>,upperdir=<upper>,workdir=<work>,redirect_dir=off,metacopy=off,index=off,xino=off <rootfs>` -> `runsc --network=sandbox --overlay2=none` (`directfs` / `lisafs`).
 

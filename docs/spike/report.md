@@ -3,6 +3,7 @@
 > **Date:** 2026-11-27
 > **Environment:** `strata-dev` VM (Ubuntu 24.04.5 LTS, kernel `6.8.0-147-generic`, 4 vCPU, 7,936 MiB RAM, 20 GiB loopback XFS with `prjquota`) & Fedora 43 workstation (`7.2.11`)
 > **Individual Spike Reports:** [`host-probe.md`](host-probe.md) (`S005`) · [`overlay.md`](overlay.md) (`S006`) · [`runtime-a.md`](runtime-a.md) (`S007`) · [`runtime-b.md`](runtime-b.md) (`S008`) · [`quota.md`](quota.md) (`S009`) · [`checkpoint.md`](checkpoint.md) (`S010`)
+> **Raw Transcripts:** [`raw/s006-overlay.txt`](raw/s006-overlay.txt) · [`raw/s007-runtime-a.txt`](raw/s007-runtime-a.txt) · [`raw/s008-runtime-b.txt`](raw/s008-runtime-b.txt) · [`raw/s009-quota.txt`](raw/s009-quota.txt) · [`raw/s010-checkpoint.txt`](raw/s010-checkpoint.txt)
 > **Architecture Decision Records:** [`docs/adr/README.md`](../adr/README.md) (`ADR-0001`..`ADR-0010`)
 
 ## 1. Executive Summary & Hypothesis Verdict

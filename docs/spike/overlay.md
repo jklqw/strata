@@ -1,7 +1,7 @@
 # Shared-Lower OverlayFS Density Spike (`S006`)
 
 > **Date:** 2026-11-27
-> **Producer:** [`spikes/s006-overlay/run.sh`](../../spikes/s006-overlay/run.sh)
+> **Producer:** [`spikes/s006-overlay/run.sh`](../../spikes/s006-overlay/run.sh) · **Raw output:** [`docs/spike/raw/s006-overlay.txt`](raw/s006-overlay.txt)
 > **Environment:** `strata-dev` VM (Ubuntu 24.04.5 LTS, kernel `6.8.0-147-generic`, 4 vCPU, 7,936 MiB RAM, 20 GiB XFS loopback `/var/lib/strata`)
 > **Base layer:** Real Ubuntu 24.04 (`noble`) `minbase` rootfs built via `mmdebstrap` with `apt, ca-certificates, curl, iproute2, iputils-ping, netbase, passwd, procps, python3, sudo` (`8,328` filesystem entries, `153 MiB` on disk, `142,824,531` apparent bytes).
 

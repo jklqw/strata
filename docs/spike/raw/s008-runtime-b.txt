@@ -1,0 +1,133 @@
+# Spike S008 — Runtime B: gVisor runsc over Host OverlayFS
+# Environment: strata-dev VM (Ubuntu 24.04.5 LTS, kernel 6.8.0-147-generic, runsc release-20261123.1, systrap, XFS /var/lib/strata)
+# Exact commands:
+#   ./scripts/vm.sh exec sudo bash /workspace/strata/spikes/s008-runtime-b/run.sh
+
+## S008 Raw Measurements (2026-11-27 07:26:13Z)
+
+- Kernel: 6.8.0-147-generic
+- Runtime: runsc version release-20261123.1 spec: 1.2.1
+- Platform: systrap (default); network: --network=sandbox; rootfs overlay mode: --overlay2=none
+
+### 1. Inside-Sandbox Functional Matrix (runsc over host overlay)
+uid=0(root) gid=0(root) groups=0(root)
+--- ping test ---
+executing processes for container: executing command "ping -c 2 -W 2 10.90.0.1" in sandbox: failed to update creds with file privileges: operation not permitted
+RUNSC_PING_EXIT=128
+--- curl test ---
+HTTP/2 200
+server: nginx
+date: Fri, 27 Nov 2026 07:26:16 GMT
+content-type: text/html; charset=utf-8
+vary: Accept-Encoding
+--- apt-get update && install jq fio sysbench ---
+Setting up libndctl6:amd64 (77-2ubuntu2) ...
+Setting up libcryptsetup12:amd64 (2:2.7.0-1ubuntu4) ...
+Setting up libpmem1:amd64 (1.13.1-1.1ubuntu2) ...
+Setting up libgfrpc0:amd64 (11.1-4build3) ...
+Setting up libibverbs1:amd64 (50.0-2build2) ...
+Setting up libpmemobj1:amd64 (1.13.1-1.1ubuntu2) ...
+Setting up libgfapi0:amd64 (11.1-4build3) ...
+Setting up librdmacm1t64:amd64 (50.0-2build2) ...
+Setting up librados2 (19.2.0~git20240301.4c76c50-0ubuntu6) ...
+Setting up librbd1 (19.2.0~git20240301.4c76c50-0ubuntu6) ...
+Setting up fio (3.36-1build2) ...
+Processing triggers for libc-bin (2.39-0ubuntu8) ...
+jq-1.7
+--- useradd + sudo test ---
+uid=10000(alice) gid=10000(alice) groups=10000(alice)
+sudo: effective uid is not 0, is /usr/bin/sudo on a file system with the 'nosuid' option set or an NFS file system without root privileges?
+SUDO_EXIT=1
+--- copy-up, hardlink, whiteout, opaque dir tests ---
+inside /etc/nsswitch.conf uid=0 gid=0
+inside os-release nlink=2 ino=4325726 uid=0 gid=0
+inside os-release nlink=2 ino=4325726 uid=0 gid=0
+
+### 2. Host-Visible Upper Ownership & Overlay Artifacts (after runsc)
+etc/passwd: type=regular file dev=0:0 ino=2109745 nlink=1 uid=0 gid=0 mode=644
+etc/shadow: type=regular file dev=0:0 ino=2109747 nlink=1 uid=0 gid=42 mode=640
+etc/nsswitch.conf: type=regular file dev=0:0 ino=6291742 nlink=1 uid=0 gid=0 mode=644
+etc/os-release: type=symbolic link dev=0:0 ino=6291999 nlink=2 uid=0 gid=0 mode=777
+etc/os-release-link: type=symbolic link dev=0:0 ino=6291999 nlink=2 uid=0 gid=0 mode=777
+etc/issue.net: type=character special file dev=0:0 ino=6291741 nlink=2 uid=0 gid=0 mode=0
+etc/cron.daily: type=directory dev=0:0 ino=10861509 nlink=2 uid=0 gid=0 mode=755
+etc/cron.daily/marker: type=regular file dev=0:0 ino=10861510 nlink=1 uid=0 gid=0 mode=644
+opt/rootfile.txt: type=regular file dev=0:0 ino=1970 nlink=1 uid=0 gid=0 mode=644
+var/tmp/alicedir/a.txt: type=regular file dev=0:0 ino=4335716 nlink=1 uid=10000 gid=10000 mode=664
+home/alice: type=directory dev=0:0 ino=37749312 nlink=2 uid=10000 gid=10000 mode=750
+--- xattrs on upper/etc/cron.daily ---
+getfattr: Removing leading '/' from absolute path names
+# file: var/lib/strata/spike-s008/sbx-func/upper/etc/cron.daily
+trusted.overlay.opaque="y"
+
+### 3. Quick Performance Comparison: runsc (over same rootfs w/ fio+sysbench) vs crun
+--- sysbench cpu (runsc) ---
+    events per second:   378.42
+    total time:                          10.0032s
+--- fio 4K seq write + fsync & randread 64MiB (runsc) ---
+  WRITE: bw=37.4MiB/s (39.3MB/s), 37.4MiB/s-37.4MiB/s (39.3MB/s-39.3MB/s), io=64.0MiB (67.1MB), run=1709-1709msec
+   READ: bw=525MiB/s (550MB/s), 525MiB/s-525MiB/s (550MB/s-550MB/s), io=64.0MiB (67.1MB), run=122-122msec
+--- syscall latency microbenchmark: 50000 stat(/etc/os-release) calls (runsc) ---
+50000_stat_s=0.361  us_per_stat=7.22
+--- sysbench cpu (crun) ---
+    events per second:   378.05
+    total time:                          10.0025s
+--- fio 4K seq write + fsync & randread 64MiB (crun) ---
+  WRITE: bw=26.2MiB/s (27.5MB/s), 26.2MiB/s-26.2MiB/s (27.5MB/s-27.5MB/s), io=64.0MiB (67.1MB), run=2440-2440msec
+   READ: bw=144MiB/s (151MB/s), 144MiB/s-144MiB/s (151MB/s-151MB/s), io=64.0MiB (67.1MB), run=443-443msec
+--- syscall latency microbenchmark: 50000 stat(/etc/os-release) calls (crun) ---
+50000_stat_s=0.228  us_per_stat=4.56
+
+### 4. runsc Page-Cache Sharing & Memory Density (N = 0, 1, 10)
+--- Snapshot: runsc N=0 ---
+               total        used        free      shared  buff/cache   available
+Mem:            7936         425        7591           1         119        7510
+Swap:              0           0           0
+MemTotal:        8126792 kB
+MemFree:         7773712 kB
+MemAvailable:    7690864 kB
+Buffers:            1820 kB
+Cached:           106848 kB
+AnonPages:         73948 kB
+Mapped:           105216 kB
+Shmem:              1136 kB
+
+--- Snapshot: runsc N=1 ---
+               total        used        free      shared  buff/cache   available
+Mem:            7936         475        7465           7         237        7460
+Swap:              0           0           0
+MemTotal:        8126792 kB
+MemFree:         7644308 kB
+MemAvailable:    7640024 kB
+Buffers:            3876 kB
+Cached:           225224 kB
+AnonPages:         82320 kB
+Mapped:           157692 kB
+Shmem:              7736 kB
+runsc_host_procs=3
+total_Rss_kB=51136
+total_Pss_kB=48346
+total_Shared_Clean_kB=1280
+total_Private_Dirty_kB=8756
+
+--- Snapshot: runsc N=10 ---
+               total        used        free      shared  buff/cache   available
+Mem:            7936         621        7316          65         300        7315
+Swap:              0           0           0
+MemTotal:        8126792 kB
+MemFree:         7491808 kB
+MemAvailable:    7490684 kB
+Buffers:            3924 kB
+Cached:           285796 kB
+AnonPages:        154704 kB
+Mapped:           217080 kB
+Shmem:             67140 kB
+runsc_host_procs=30
+total_Rss_kB=503376
+total_Pss_kB=145007
+total_Shared_Clean_kB=373444
+total_Private_Dirty_kB=84844
+
+### 5. Warm Startup Latency (20 runs: mount overlay + runsc run --detach --overlay2=none + ready + delete)
+samples_ms=229.1,54.4,58.8,49.7,58.1,54.5,53.9,54.3,58.9,54.0,52.4,48.1,51.1,53.5,48.3,53.2,54.0,56.2,55.1,55.4
+min_ms=48.1  p50_ms=54.1  p95_ms=58.9  max_ms=229.1  mean_ms=62.7

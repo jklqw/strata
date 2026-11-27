@@ -1,7 +1,7 @@
 # Checkpoint, CDC, Compression & Encryption Prototype (`S010`)
 
 > **Date:** 2026-11-27
-> **Producer:** [`spikes/s010-checkpoint/main.go`](../../spikes/s010-checkpoint/main.go) · [`spikes/s010-checkpoint/main_test.go`](../../spikes/s010-checkpoint/main_test.go)
+> **Producer:** [`spikes/s010-checkpoint/main.go`](../../spikes/s010-checkpoint/main.go) · [`spikes/s010-checkpoint/main_test.go`](../../spikes/s010-checkpoint/main_test.go) · **Raw output:** [`docs/spike/raw/s010-checkpoint.txt`](raw/s010-checkpoint.txt)
 > **Environment:** `strata-dev` VM (Ubuntu 24.04.5 LTS, kernel `6.8.0-147-generic`, `/var/lib/strata` XFS, Go `1.27.4`)
 > **Cryptography & Encoding Stack:**
 > - **Key Derivation (ADR-0007 / per-owner isolation):** `HKDF-SHA256(master, owner_id, "strata:v1:<purpose>:<key_id>")` -> distinct `k_id` (32 B keyed BLAKE2b-256 chunk ID key), `k_enc` (32 B chunk AEAD key), `k_man` (32 B manifest AEAD key)

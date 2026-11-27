@@ -1,7 +1,7 @@
 # Runtime A Prototype: `crun` + Per-Sandbox `userns` + Idmapped OverlayFS (`S007`)
 
 > **Date:** 2026-11-27
-> **Producer:** [`spikes/s007-runtime-a/run.sh`](../../spikes/s007-runtime-a/run.sh)
+> **Producer:** [`spikes/s007-runtime-a/run.sh`](../../spikes/s007-runtime-a/run.sh) · **Raw output:** [`docs/spike/raw/s007-runtime-a.txt`](raw/s007-runtime-a.txt)
 > **Environment:** `strata-dev` VM (Ubuntu 24.04.5 LTS, kernel `6.8.0-147-generic`, `crun 1.14.1`, XFS `/var/lib/strata`)
 > **Architecture tested (complete end-to-end path):**
 > `mount --bind -o X-mount.idmap=0:200000:65536 <base> <lower-idmap>` -> `mount -t overlay -o lowerdir=<lower-idmap>,upperdir=<upper>,workdir=<work>,redirect_dir=off,metacopy=off,index=off,xino=off <rootfs>` -> `crun` with child `user` namespace (`0..65535 -> 200000..265535`) and isolated `netns` + veth + NAT.

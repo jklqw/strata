@@ -1,0 +1,91 @@
+# Spike S007 — Runtime A: crun + Per-Sandbox userns + Idmapped OverlayFS
+# Environment: strata-dev VM (Ubuntu 24.04.5 LTS, kernel 6.8.0-147-generic, crun 1.14.1, XFS /var/lib/strata)
+# Exact commands:
+#   ./scripts/vm.sh exec sudo bash /workspace/strata/spikes/s007-runtime-a/run.sh
+
+## S007 Raw Measurements (2026-11-27 07:07:43Z)
+
+- Kernel: 6.8.0-147-generic
+- Runtime: crun version 1.14.1 commit: de537a7965bfbe9992e2cfae0baeb56a08128171 rundir: /run/crun spec: 1.0.0 +SYSTEMD +SELINUX +APPARMOR +CAP +SECCOMP +EBPF +WASM:wasmedge +YAJL
+- Network gateway: 10.89.0.1 via strata-s007br -> eth0 (masquerade)
+
+### 1. Pre-start Overlay Ownership Check (host view)
+lower-idmap/: uid=200000 gid=200000 mode=755
+upper/:       uid=200000 gid=200000 mode=755
+rootfs/:      uid=200000 gid=200000 mode=755
+lower-idmap/etc/shadow: uid=200000 gid=200042 mode=640
+
+### 2. Inside-Sandbox Functional Matrix (docker-minus caps: no NET_RAW/MKNOD/AUDIT_WRITE/SETFCAP)
+uid=0(root) gid=0(root) groups=0(root)
+         0     200000      65536
+CapEff:	00000000000405fb
+--- ping test without CAP_NET_RAW ---
+exec: Operation not permitted
+PING_WITHOUT_NET_RAW_FAILED (exit=1)
+65534	65534
+--- curl test ---
+HTTP/2 200
+server: nginx
+date: Fri, 27 Nov 2026 07:07:46 GMT
+content-type: text/html; charset=utf-8
+vary: Accept-Encoding
+--- apt-get update && install jq ---
+Selecting previously unselected package libjq1:amd64.
+Preparing to unpack .../libjq1_1.7.1-3build1_amd64.deb ...
+Unpacking libjq1:amd64 (1.7.1-3build1) ...
+Selecting previously unselected package jq.
+Preparing to unpack .../jq_1.7.1-3build1_amd64.deb ...
+Unpacking jq (1.7.1-3build1) ...
+Setting up libonig5:amd64 (6.9.9-1build1) ...
+Setting up libjq1:amd64 (1.7.1-3build1) ...
+Setting up jq (1.7.1-3build1) ...
+Processing triggers for libc-bin (2.39-0ubuntu8) ...
+jq-1.7
+--- useradd + sudo test ---
+uid=10000(alice) gid=10000(alice) groups=10000(alice)
+sudo: unable to resolve host strata-s007: Name or service not known
+uid=0(root) gid=0(root) groups=0(root)
+--- copy-up, hardlink, whiteout, opaque dir tests ---
+before /etc/nsswitch.conf dev=47 ino=4325698 uid=0 gid=0
+after  /etc/nsswitch.conf dev=47 ino=4325698 uid=0 gid=0
+inside os-release nlink=2 ino=4325726 uid=0 gid=0
+inside os-release nlink=2 ino=4325726 uid=0 gid=0
+--- container /etc/passwd selected entries ---
+root:x:0:0:root:/root:/bin/bash
+_apt:x:42:65534::/nonexistent:/usr/sbin/nologin
+alice:x:10000:10000::/home/alice:/bin/bash
+
+### 3. Host-Visible Upper Ownership & Overlay Artifacts
+etc/passwd: type=regular file dev=0:0 ino=25167069 nlink=1 uid=200000 gid=200000 mode=644
+etc/shadow: type=regular file dev=0:0 ino=25167071 nlink=1 uid=200000 gid=200042 mode=640
+etc/nsswitch.conf: type=regular file dev=0:0 ino=1966 nlink=1 uid=200000 gid=200000 mode=644
+etc/os-release: type=symbolic link dev=0:0 ino=1967 nlink=2 uid=200000 gid=200000 mode=777
+etc/os-release-link: type=symbolic link dev=0:0 ino=1967 nlink=2 uid=200000 gid=200000 mode=777
+etc/issue.net: type=character special file dev=0:0 ino=1963 nlink=2 uid=0 gid=0 mode=0
+etc/cron.daily: type=directory dev=0:0 ino=4335694 nlink=2 uid=200000 gid=200000 mode=755
+etc/cron.daily/marker: type=regular file dev=0:0 ino=4335695 nlink=1 uid=200000 gid=200000 mode=644
+opt/rootfile.txt: type=regular file dev=0:0 ino=35689591 nlink=1 uid=200000 gid=200000 mode=644
+var/lib/apt/lists/partial/s007-apt-owned: type=regular empty file dev=0:0 ino=10490574 nlink=1 uid=200042 gid=265534 mode=644
+var/tmp/alicedir/a.txt: type=regular file dev=0:0 ino=39850272 nlink=1 uid=210000 gid=210000 mode=664
+home/alice: type=directory dev=0:0 ino=31459415 nlink=2 uid=210000 gid=210000 mode=750
+usr/bin/jq: type=regular file dev=0:0 ino=16786834 nlink=1 uid=200000 gid=200000 mode=755
+--- xattrs on upper/etc/cron.daily ---
+getfattr: Removing leading '/' from absolute path names
+# file: var/lib/strata/spike-s007/sbx-func/upper/etc/cron.daily
+trusted.overlay.opaque="y"
+
+### 4. Capability Edge Check: ping with CAP_NET_RAW & dpkg setcap test
+ping: socktype: SOCK_RAW
+ping: socket: Operation not permitted
+PING_WITH_NETRAW_FAILED (exit=2)
+Need to get 44.3 kB of archives.
+After this operation, 0 B of additional disk space will be used.
+Get:1 http://mirrors.edge.kernel.org/ubuntu noble/main amd64 iputils-ping amd64 3:20240117-1build1 [44.3 kB]
+Preparing to unpack .../iputils-ping_3%3a20240117-1build1_amd64.deb ...
+Unpacking iputils-ping (3:20240117-1build1) over (3:20240117-1build1) ...
+Setting up iputils-ping (3:20240117-1build1) ...
+unable to set CAP_SETFCAP effective capability: Operation not permitted
+
+### 5. Warm Startup Latency (20 runs: mount idmap + mount overlay + crun create/start + ready)
+samples_ms=22.0,21.8,21.5,22.6,23.2,23.9,22.9,21.6,22.8,22.5,19.8,19.7,20.5,20.1,20.6,22.1,20.1,20.3,22.8,20.0
+min_ms=19.7  p50_ms=21.7  p95_ms=23.2  max_ms=23.9  mean_ms=21.5
