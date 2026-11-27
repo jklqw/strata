@@ -20,8 +20,8 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S013** `feat(store): add SQLite store with migrations` (2026-11-27, `d3f90ad`)
 - [x] **S014** `feat(log): add structured logging with request ids and redaction` (2026-11-27, `da01951`)
 - [x] **S015** `feat(api): add HTTP server skeleton with auth, errors and health endpoints` (2026-11-27, `7da0ebf`)
-- [x] **S016** `feat(events): add event bus, SSE endpoint and persisted ring` (2026-11-27)
-- [ ] **S017** `feat(cli): add strata CLI skeleton and Go client package`
+- [x] **S016** `feat(events): add event bus, SSE endpoint and persisted ring` (2026-11-27, `889b9ca`)
+- [x] **S017** `feat(cli): add strata CLI skeleton and Go client package` (2026-11-27)
 - [ ] **S018** `feat(host): add host capability checker and strata doctor`
 - [ ] **S019** `feat(jobs): add persistent job runner with progress and cancel`
 - [ ] **S020** `test(harness): add gated integration harness and leak detector`

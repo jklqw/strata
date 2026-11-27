@@ -17,4 +17,5 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added structured `log/slog` logger with context correlation IDs (`request_id`, `job_id`, `sandbox_id`, `owner_id`) and recursive secret/token/PEM redaction (`S014`).
 - Added HTTP API server skeleton (`internal/api`), OpenAPI 3.1 skeleton (`api/openapi.yaml`), `stratad` daemon wiring, `/healthz` and `/readyz`, request size caps, canonical JSON errors, and deny-by-default auth (`SO_PEERCRED` root/`strata`-group + mTLS/bearer TLS TCP) (`S015`).
 - Added persisted SQLite event ring bus (`internal/events`), race-free `GET /v1/events` SSE endpoint with `Last-Event-ID` resumption and filters, and wired it into `stratad` (`S016`).
+- Added Go HTTP/SSE client library (`pkg/client`) and `strata` CLI skeleton (`version`, `host`, `events`, `-o table|json`, bash/zsh/fish completion, and documented exit codes) (`S017`).
 
