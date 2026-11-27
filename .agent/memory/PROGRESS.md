@@ -24,7 +24,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S017** `feat(cli): add strata CLI skeleton and Go client package` (2026-11-27, `cbc385c`)
 - [x] **S018** `feat(host): add host capability checker and strata doctor` (2026-11-27, `55d064f`)
 - [x] **S019** `feat(jobs): add persistent job runner with progress and cancel` (2026-11-27, `49e7b23`)
-- [x] **S020** `test(harness): add gated integration harness and leak detector` (2026-11-27)
+- [x] **S020** `test(harness): add gated integration harness and leak detector` (2026-11-27, `6bc3fd7`)
 
 ## Phase S2 — Images & layers (`phase/02-images`)
 - [ ] **S021** `feat(layers): add content-addressed immutable layer store`
