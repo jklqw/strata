@@ -13,4 +13,5 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Executed Phase S0 spikes and recorded verified measurements in `docs/spike/{overlay,runtime-a,runtime-b,quota,checkpoint,report}.md` (`S006`–`S011`).
 - Finalized architectural decisions `ADR-0001`..`ADR-0010` (`docs/adr/`) and Phase S0 report (`docs/phase-reports/phase-00.md`), selecting `crun + userns + idmapped overlay`, dual XFS `prjquota`, and encrypted FastCDC checkpoints (`S011`).
 - Added configuration loader, `STRATA_*` env overrides, strict startup validation, `config.example.yaml`, and `docs/configuration.md` (`S012`).
+- Added pure-Go SQLite store (`modernc.org/sqlite`) with WAL mode, 5000ms busy timeout, foreign keys, and embedded transactional forward migrations for all core tables (`S013`).
 
