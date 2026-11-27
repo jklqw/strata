@@ -4,9 +4,9 @@ base:
   - template:_images/ubuntu-24.04
 
 vmType: "qemu"
-cpus: 2
-memory: "4GiB"
-disk: "10GiB"
+cpus: 4
+memory: "8GiB"
+disk: "30GiB"
 
 containerd:
   system: false

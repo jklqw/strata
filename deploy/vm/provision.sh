@@ -12,7 +12,7 @@ export DEBIAN_FRONTEND=noninteractive
 
 GO_VERSION="${STRATA_GO_VERSION:-1.27.4}"
 STRATA_XFS_IMG="${STRATA_XFS_IMG:-/var/lib/strata-xfs.img}"
-STRATA_XFS_SIZE="${STRATA_XFS_SIZE:-4G}"
+STRATA_XFS_SIZE="${STRATA_XFS_SIZE:-20G}"
 STRATA_DATA_DIR="${STRATA_DATA_DIR:-/var/lib/strata}"
 
 echo "[strata-vm] Checking cgroup v2 unified hierarchy..."
@@ -71,7 +71,7 @@ if ! command -v go >/dev/null 2>&1 || [ "$(go version | awk '{print $3}')" != "g
   ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
 fi
 
-echo "[strata-vm] Configuring XFS loopback disk with prjquota at ${STRATA_DATA_DIR}..."
+echo "[strata-vm] Configuring XFS loopback disk (${STRATA_XFS_SIZE}) with prjquota at ${STRATA_DATA_DIR}..."
 mkdir -p "${STRATA_DATA_DIR}"
 if [ ! -f "${STRATA_XFS_IMG}" ]; then
   truncate -s "${STRATA_XFS_SIZE}" "${STRATA_XFS_IMG}"
@@ -84,6 +84,16 @@ fi
 
 if ! mountpoint -q "${STRATA_DATA_DIR}"; then
   mount "${STRATA_DATA_DIR}"
+fi
+
+target_bytes="$(numfmt --from=iec "${STRATA_XFS_SIZE}")"
+cur_bytes="$(stat -c %s "${STRATA_XFS_IMG}")"
+if [ "$cur_bytes" -lt "$target_bytes" ]; then
+  echo "[strata-vm] Growing ${STRATA_XFS_IMG} from ${cur_bytes} to ${target_bytes} bytes..."
+  truncate -s "${STRATA_XFS_SIZE}" "${STRATA_XFS_IMG}"
+  loop_dev="$(findmnt -n -o SOURCE "${STRATA_DATA_DIR}")"
+  losetup -c "${loop_dev}"
+  xfs_growfs "${STRATA_DATA_DIR}"
 fi
 
 # Verify XFS project quota is active

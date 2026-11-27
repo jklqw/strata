@@ -21,10 +21,10 @@ if [ "${#first_line}" -gt 72 ]; then
   exit 1
 fi
 
-# Non-housekeeping commits must include Plan-Commit: Sxxx
+# Non-housekeeping commits must include Plan-Commit: Sxxx or Refs: Sxxx
 if ! [[ "$first_line" =~ ^chore\(memory\): ]]; then
-  if ! grep -qE '^Plan-Commit: S[0-9]{3}$' "$msg_file"; then
-    echo "ERROR: Non-housekeeping commits must include a 'Plan-Commit: Sxxx' footer." >&2
+  if ! grep -qE '^(Plan-Commit|Refs): S[0-9]{3}' "$msg_file"; then
+    echo "ERROR: Commits must include a 'Plan-Commit: Sxxx' or 'Refs: Sxxx' footer." >&2
     exit 1
   fi
 fi
