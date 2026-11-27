@@ -14,6 +14,7 @@ import (
 	"github.com/jklqw/strata/internal/api"
 	"github.com/jklqw/strata/internal/config"
 	"github.com/jklqw/strata/internal/events"
+	"github.com/jklqw/strata/internal/host"
 	"github.com/jklqw/strata/internal/log"
 	"github.com/jklqw/strata/internal/store"
 )
@@ -67,6 +68,17 @@ func run(args []string) error {
 
 	bus := events.NewBus(st, cfg.Events.Ring)
 
+	if hostRep, hostErr := host.CheckHost(ctx, cfg); hostErr == nil {
+		for _, chk := range hostRep.Checks {
+			switch chk.Status {
+			case host.StatusWarn:
+				logger.Warn("host capability warning", slog.String("check", chk.Name), slog.String("detail", chk.Message))
+			case host.StatusFail:
+				logger.Error("host capability check failed", slog.String("check", chk.Name), slog.String("detail", chk.Message))
+			}
+		}
+	}
+
 	srv, err := api.NewServer(api.ServerOptions{
 		Config:     cfg,
 		Logger:     logger,
@@ -77,6 +89,7 @@ func run(args []string) error {
 	}
 	srv.RegisterRoutes(func(mux *http.ServeMux) {
 		mux.Handle("GET /v1/events", events.NewSSEHandler(bus))
+		mux.Handle("GET /v1/host", host.NewHandler(cfg, nil))
 	})
 	if err := srv.Start(); err != nil {
 		return fmt.Errorf("start api server: %w", err)

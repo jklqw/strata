@@ -122,3 +122,56 @@ func TestCLIVersionHostEventsAgainstFakeServer(t *testing.T) {
 		}
 	})
 }
+
+func TestCLIDoctorRemotePassAndFail(t *testing.T) {
+	var passed bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/host" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		status := "pass"
+		if !passed {
+			status = "fail"
+		}
+		_ = json.NewEncoder(w).Encode(client.HostInfo{
+			Hostname:     "vm-host",
+			Kernel:       "6.8.0-147-generic",
+			Arch:         "amd64",
+			Driver:       "crun",
+			QuotaMode:    "xfs-prjquota",
+			DataDir:      "/var/lib/strata",
+			ChecksPassed: passed,
+			Checks: []client.HostCheck{
+				{Name: "kernel", Status: status, Message: "kernel check"},
+				{Name: "storage_encryption", Status: "warn", Message: "unencrypted data_dir"},
+			},
+		})
+	}))
+	defer ts.Close()
+
+	passed = true
+	var out, errBuf bytes.Buffer
+	code := Run(t.Context(), []string{"doctor", "--remote", "--host", ts.URL}, &out, &errBuf)
+	if code != ExitOK {
+		t.Fatalf("doctor pass/warn exit=%d, want 0 (stderr=%s)", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "WARN") || !strings.Contains(out.String(), "storage_encryption") {
+		t.Fatalf("expected warning in doctor table output:\n%s", out.String())
+	}
+
+	passed = false
+	out.Reset()
+	errBuf.Reset()
+	code = Run(t.Context(), []string{"doctor", "--remote", "--host", ts.URL, "-o", "json"}, &out, &errBuf)
+	if code != ExitDoctorFail {
+		t.Fatalf("doctor fail exit=%d, want %d", code, ExitDoctorFail)
+	}
+	var rep client.HostInfo
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+		t.Fatalf("decode doctor json: %v", err)
+	}
+	if rep.ChecksPassed {
+		t.Fatalf("expected ChecksPassed=false")
+	}
+}

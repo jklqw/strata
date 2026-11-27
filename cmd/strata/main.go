@@ -12,6 +12,8 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/jklqw/strata/internal/config"
+	"github.com/jklqw/strata/internal/host"
 	"github.com/jklqw/strata/pkg/client"
 )
 
@@ -37,12 +39,12 @@ type globalOpts struct {
 }
 
 func defaultGlobalOpts() globalOpts {
-	host := strings.TrimSpace(os.Getenv("STRATA_HOST"))
-	if host == "" {
-		host = "unix://" + client.DefaultUnixSocket
+	hostAddr := strings.TrimSpace(os.Getenv("STRATA_HOST"))
+	if hostAddr == "" {
+		hostAddr = "unix://" + client.DefaultUnixSocket
 	}
 	return globalOpts{
-		host:      host,
+		host:      hostAddr,
 		caFile:    strings.TrimSpace(os.Getenv("STRATA_TLS_CA")),
 		certFile:  strings.TrimSpace(os.Getenv("STRATA_TLS_CERT")),
 		keyFile:   strings.TrimSpace(os.Getenv("STRATA_TLS_KEY")),
@@ -98,6 +100,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return ExitOK
 	case "version":
 		return runVersion(ctx, &opts, subArgs, stdout, stderr)
+	case "doctor":
+		return runDoctor(ctx, &opts, subArgs, stdout, stderr)
 	case "host":
 		return runHost(ctx, &opts, subArgs, stdout, stderr)
 	case "events":
@@ -302,6 +306,112 @@ func runEvents(ctx context.Context, opts *globalOpts, args []string, stdout, std
 	return ExitOK
 }
 
+func runDoctor(ctx context.Context, opts *globalOpts, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("strata doctor", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	bindGlobalFlags(fs, opts)
+	cfgPath := fs.String("config", "", "path to YAML configuration file")
+	remote := fs.Bool("remote", false, "query host checks from running stratad (/v1/host) instead of local probing")
+	dataDir := fs.String("data-dir", "", "override STRATA_DATA_DIR for local capability check")
+	runtimeBin := fs.String("runtime", "", "override runtime driver/binary (crun|runc|runsc)")
+	quotaMode := fs.String("quota-mode", "", "override quota mode (xfs-prjquota|ext4-prjquota|soft-du)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if !validateOutput(opts, stderr) {
+		return ExitUsage
+	}
+
+	var info client.HostInfo
+	if *remote {
+		cl, err := newClient(opts)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "strata doctor: %v\n", err)
+			return ExitErr
+		}
+		rep, err := cl.Host(ctx)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "strata doctor: %v\n", err)
+			return exitCodeForError(err)
+		}
+		info = *rep
+	} else {
+		resolved := *cfgPath
+		if resolved == "" {
+			if _, err := os.Stat(config.DefaultPath); err == nil {
+				resolved = config.DefaultPath
+			}
+		}
+		cfg, err := config.Load(resolved)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "strata doctor: load config: %v\n", err)
+			return ExitErr
+		}
+		if *dataDir != "" {
+			cfg.DataDir = *dataDir
+		}
+		if *runtimeBin != "" {
+			cfg.Runtime.Driver = *runtimeBin
+			cfg.Runtime.Binary = *runtimeBin
+		}
+		if *quotaMode != "" {
+			cfg.Quota.Mode = *quotaMode
+		}
+		rep, err := host.CheckHost(ctx, cfg)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "strata doctor: %v\n", err)
+			return ExitErr
+		}
+		info = client.HostInfo{
+			Hostname:      rep.Hostname,
+			Kernel:        rep.Kernel,
+			Arch:          rep.Arch,
+			Driver:        rep.Driver,
+			QuotaMode:     rep.QuotaMode,
+			DataDir:       rep.DataDir,
+			CPUCores:      rep.CPUCores,
+			MemoryTotalMB: rep.MemoryTotalMB,
+			DiskTotalMB:   rep.DiskTotalMB,
+			DiskFreeMB:    rep.DiskFreeMB,
+			ChecksPassed:  rep.ChecksPassed,
+			Labels:        rep.Labels,
+		}
+		for _, c := range rep.Checks {
+			info.Checks = append(info.Checks, client.HostCheck{
+				Name:        c.Name,
+				Status:      string(c.Status),
+				Message:     c.Message,
+				Remediation: c.Remediation,
+			})
+		}
+	}
+
+	if opts.output == "json" {
+		_ = json.NewEncoder(stdout).Encode(info)
+	} else {
+		_, _ = fmt.Fprintf(stdout, "Host: %s | Kernel: %s (%s) | Driver: %s | Quota: %s | DataDir: %s\n",
+			info.Hostname, info.Kernel, info.Arch, info.Driver, info.QuotaMode, info.DataDir)
+		tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+		_, _ = fmt.Fprintln(tw, "CHECK\tSTATUS\tDETAIL")
+		for _, c := range info.Checks {
+			detail := c.Message
+			if c.Status != "pass" && c.Remediation != "" {
+				detail += " -> " + c.Remediation
+			}
+			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\n", c.Name, strings.ToUpper(c.Status), detail)
+		}
+		_ = tw.Flush()
+	}
+
+	if !info.ChecksPassed {
+		return ExitDoctorFail
+	}
+	return ExitOK
+}
+
 func runCompletion(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 1 {
 		_, _ = fmt.Fprintln(stderr, "usage: strata completion <bash|zsh|fish>")
@@ -312,7 +422,7 @@ func runCompletion(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stdout, `# bash completion for strata
 _strata_completions() {
   local cur="${COMP_WORDS[COMP_CWORD]}"
-  local cmds="version host events doctor completion help"
+  local cmds="version doctor host events completion help"
   COMPREPLY=( $(compgen -W "${cmds}" -- "${cur}") )
 }
 complete -F _strata_completions strata`)
@@ -321,14 +431,14 @@ complete -F _strata_completions strata`)
 		_, _ = fmt.Fprintln(stdout, `#compdef strata
 _strata() {
   local -a cmds
-  cmds=('version:Show client/daemon version' 'host:Show host info' 'events:Stream events' 'completion:Generate shell completions' 'help:Show help')
+  cmds=('version:Show client/daemon version' 'doctor:Check host prerequisites' 'host:Show host info' 'events:Stream events' 'completion:Generate shell completions' 'help:Show help')
   _describe 'command' cmds
 }
 compdef _strata strata`)
 		return ExitOK
 	case "fish":
 		_, _ = fmt.Fprintln(stdout, `# fish completion for strata
-complete -c strata -f -n "__fish_use_subcommand" -a "version host events completion help"`)
+complete -c strata -f -n "__fish_use_subcommand" -a "version doctor host events completion help"`)
 		return ExitOK
 	default:
 		_, _ = fmt.Fprintf(stderr, "strata completion: unsupported shell %q (expected bash, zsh, or fish)\n", args[0])
@@ -341,6 +451,7 @@ func printUsage(w io.Writer) {
 
 Commands:
   version      Show client (and optionally daemon) version
+  doctor       Verify host kernel, overlay, cgroup v2, quota, sysctl, runtime and encryption
   host         Show host capability and capacity summary
   events       Stream daemon and sandbox events (SSE)
   completion   Output shell completion script (bash|zsh|fish)

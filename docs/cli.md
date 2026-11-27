@@ -18,6 +18,7 @@
 | Command | Description |
 |---|---|
 | `strata version [--server]` | Prints client version and optionally checks daemon `/healthz`. |
+| `strata doctor [--config PATH] [--remote] [--data-dir DIR] [--runtime DRV] [--quota-mode MODE]` | Verifies host kernel (`>= 5.19`/`6.1`), overlay `X-mount.idmap`, cgroups v2, dual-projid XFS `prjquota`, `ip_forward`, `ping_group_range`, AppArmor userns state, runtime tools, and encryption-at-rest warning (exit `5` on failure). |
 | `strata host` | Displays host kernel, driver, quota mode, capacity, and capability check summary (`GET /v1/host`). |
 | `strata events [--owner ID] [--sandbox ID] [--type PREFIX] [--after SEQ] [--limit N]` | Streams live/resumed SSE events (`GET /v1/events`). |
 | `strata completion <bash\|zsh\|fish>` | Outputs shell completion scripts. |

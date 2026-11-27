@@ -62,6 +62,14 @@ type HealthStatus struct {
 	Status string `json:"status"`
 }
 
+// HostCheck records one host readiness check returned by GET /v1/host.
+type HostCheck struct {
+	Name        string `json:"name"`
+	Status      string `json:"status"`
+	Message     string `json:"message"`
+	Remediation string `json:"remediation,omitempty"`
+}
+
 // HostInfo describes host metadata, runtime driver, and capacity from GET /v1/host.
 type HostInfo struct {
 	Hostname      string            `json:"hostname"`
@@ -75,6 +83,7 @@ type HostInfo struct {
 	DiskTotalMB   int64             `json:"disk_total_mb"`
 	DiskFreeMB    int64             `json:"disk_free_mb"`
 	ChecksPassed  bool              `json:"checks_passed"`
+	Checks        []HostCheck       `json:"checks,omitempty"`
 	Labels        map[string]string `json:"labels,omitempty"`
 }
 

@@ -18,4 +18,5 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added HTTP API server skeleton (`internal/api`), OpenAPI 3.1 skeleton (`api/openapi.yaml`), `stratad` daemon wiring, `/healthz` and `/readyz`, request size caps, canonical JSON errors, and deny-by-default auth (`SO_PEERCRED` root/`strata`-group + mTLS/bearer TLS TCP) (`S015`).
 - Added persisted SQLite event ring bus (`internal/events`), race-free `GET /v1/events` SSE endpoint with `Last-Event-ID` resumption and filters, and wired it into `stratad` (`S016`).
 - Added Go HTTP/SSE client library (`pkg/client`) and `strata` CLI skeleton (`version`, `host`, `events`, `-o table|json`, bash/zsh/fish completion, and documented exit codes) (`S017`).
+- Added Linux host capability checker (`internal/host`), `GET /v1/host` endpoint, and `strata doctor` command checking kernel/idmap overlay, cgroups v2, dual-projid XFS `prjquota` (rejecting `btrfs`), `ip_forward`, `ping_group_range`, AppArmor userns state, runtime/network binaries, and encryption-at-rest warning (`S018`).
 
