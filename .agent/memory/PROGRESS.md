@@ -7,7 +7,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S002** `chore(repo): initialize Go module, layout, tooling and README skeleton` (2026-11-27, `90103ce`)
 - [x] **S003** `chore(ci): add GitHub Actions for lint, unit, build and security scans` (2026-11-27, `00a1367`)
 - [x] **S004** `chore(dev): add dev VM definition with cgroup v2, XFS prjquota disk and runtimes` (2026-11-27, `0e0a69b`)
-- [x] **S005** `docs(spike): add host capability probe and record baseline` (2026-11-27)
+- [x] **S005** `docs(spike): add host capability probe and record baseline` (2026-11-27, `57dee3b`)
 - [ ] **S006** `spike(overlay): measure shared-lower overlay density`
 - [ ] **S007** `spike(runtime): prototype runc/crun with user namespaces and overlay rootfs`
 - [ ] **S008** `spike(runtime): prototype runsc over host overlay rootfs`

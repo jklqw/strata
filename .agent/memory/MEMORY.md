@@ -14,7 +14,7 @@
 - **Repository:** `strata` (greenfield Go single-host sandbox engine).
 - **Current branch:** `phase/00-spike` (created from `main` / `744341a`).
 - **Current phase:** Phase S0 — Discovery & spike (`S001`–`S011`).
-- **Completed:** `S001` (`9f372af`), `S002` (`90103ce`), `S003` (`00a1367`), `S004` (`0e0a69b`), `S005` (`scripts/probe-host.sh` + `docs/spike/host-probe.md`).
+- **Completed:** `S001` (`9f372af`), `S002` (`90103ce`), `S003` (`00a1367`), `S004` (`0e0a69b`), `S005` (`57dee3b`).
 - **Next:** `S006` (`spike(overlay): measure shared-lower overlay density` inside `strata-dev`).
 - **Host environment (observed 2026-11-27):**
   - OS: Fedora Linux 43 (Workstation Edition), kernel `7.2.11-100.fc43.x86_64`.
