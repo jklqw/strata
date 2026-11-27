@@ -27,3 +27,8 @@ Only record facts directly observed via commands, `--help`, or official document
   - Ubuntu 24.04 sets `kernel.apparmor_restrict_unprivileged_userns=1` (`nobody` `unshare --user --map-root-user` gets `EPERM`), while root writing `/proc/<pid>/{setgroups,uid_map,gid_map}` directly succeeds for `0 200000 65536` (unlike `unshare --map-users` which uses `newuidmap` and checks `/etc/subuid`).
   - Cgroup v2 has all 5 required controllers (`cpuset cpu io memory pids`) plus `cgroup.freeze`, `cpu.max.burst`, `memory.events`, `memory.oom.group`, `memory.swap.max`.
   - `nft v1.0.9` table create/delete works; `net.ipv4.ip_forward` defaults to `0` (must be enabled by `stratad`).
+- **Shared-Lower OverlayFS Spike (`S006`, `docs/spike/overlay.md`, 2026-11-27):**
+  - Real `mmdebstrap --variant=minbase` Ubuntu 24.04 rootfs = `153 MiB` (`8,328` entries); building on loopback XFS without `--dpkgopt='force-unsafe-io'` took `1,064.7s` (`17m46s`) due to dpkg `fsync` (`S023` should pass `force-unsafe-io` + final `sync`).
+  - Page-cache sharing proven across `N=1..20`: `Cached` `187,760 -> 190,220 kB` (`+2.4 MiB` across 19 additional sandboxes) vs `6,809,420 kB` for full copy; `avg PSS` at `N=20` is `10,418.5 kB` (`11,090.4 kB Shared_Clean`, `3.2 kB Private_Clean`) vs `21,659.0 kB` full copy; XFS disk blocks `df` stayed flat at `+0 MiB` (`582 MiB`) vs `+3,130 MiB` full copy.
+  - Note: plain `du` on merged overlay mounts double-counts `lowerdir`, so disk accounting must inspect `upper/` + `home/` or XFS `prjquota`.
+  - Thin VM disk reclamation requires `fstrim` on both `/var/lib/strata` (loopback XFS) and `/` (`vda1` ext4).
