@@ -12,10 +12,10 @@
 
 ## State of the World (<= 80 lines)
 - **Repository:** `strata` (greenfield Go single-host sandbox engine).
-- **Current branch:** `phase/00-spike` (created from `main` / `744341a`; **Phase S0 complete, awaiting review before merge**).
-- **Current phase:** Phase S0 — Discovery & spike (`S001`–`S011` complete) -> Next: Phase S1 (`S012`).
-- **Completed:** `S001` (`9f372af`), `S002` (`90103ce`), `S003` (`00a1367`), `S004` (`0e0a69b`), `S005` (`57dee3b`), `fix(dev)` x2 (`S004`), `S006` (`58af60c`), `S007` (`cb95025`), `S008` (`f794aa2`), `S009` (`5ec0687`), `S010` (`edca93b`), `fix(deps)` (`dfcd3fd`), `S011` (`ca43167`).
-- **Next:** Merge `phase/00-spike` to `main` (human gate) and begin **S012** (`feat(config): add config loader with validation and defaults`) on `phase/01-foundation`.
+- **Current branch:** `phase/01-foundation` (branched from `main` at `76f7e7b` / tag `phase-00-done`).
+- **Current phase:** Phase S1 — Foundation (`S012`–`S020`); Phase S0 (`S001`–`S011`) merged & tagged `phase-00-done`.
+- **Completed:** Phase S0 (`S001`–`S011`, `fix(dev)` x2, `fix(deps)` `dfcd3fd`, `d8e5f78` raw transcripts, merged `76f7e7b`, tagged `phase-00-done`).
+- **Next:** **S012** (`feat(config): add config loader with validation and defaults`) on `phase/01-foundation`.
 - **Selected Core Stack (`ADR-0001`..`0010`):**
   - Runtime: **`crun` (`runc`-compatible) + per-sandbox `userns` + idmapped OverlayFS** (`21.7 ms` p50, `10.2 MiB PSS` at `N=20`); `runsc --overlay2=none` optional secondary driver.
   - Quotas: **Dual XFS `prjquota` IDs** (`upper+work` shared `proj_sys` to prevent `EXDEV`, `home` on `proj_home`, `ENOSPC` / `9.38 ms` O(1)).
