@@ -1,0 +1,33 @@
+# Binaries & build artifacts
+/bin/
+/dist/
+*.exe
+*.out
+*.test
+coverage.out
+coverage.html
+
+# Local dev VM & spike artifacts
+.vagrant/
+.lima/
+*.qcow2
+*.img
+*.iso
+/tmp/
+/var/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Local secrets / env (never commit)
+.env
+.env.*
+*.pem
+*.key
+!testdata/**/*.pem
+!testdata/**/*.key

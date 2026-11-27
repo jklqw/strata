@@ -1,0 +1,90 @@
+# Spike S009 — Disk Quota Modes & Dual XFS Project ID Evaluation
+# Environment: strata-dev VM (Ubuntu 24.04.5 LTS, kernel 6.8.0-147-generic, XFS /var/lib/strata with prjquota, xfs_quota 6.6.0, crun 1.14.1 + userns)
+# Exact commands:
+#   ./scripts/vm.sh exec sudo bash /workspace/strata/spikes/s009-quota/run.sh
+
+## S009 Raw Measurements (2026-11-27 07:42:13Z)
+
+- Filesystem: /dev/loop0 xfs    rw,relatime,attr2,inode64,logbufs=8,logbsize=32k,prjquota
+
+### 1. XFS Quota State & Project ID Isolation Test
+User quota state on /var/lib/strata (/dev/loop0)
+  Accounting: OFF
+  Enforcement: OFF
+  Inode: N/A
+Blocks grace time: [--------]
+Blocks max warnings: 0
+Inodes grace time: [--------]
+Inodes max warnings: 0
+Realtime Blocks grace time: [--------]
+Group quota state on /var/lib/strata (/dev/loop0)
+  Accounting: OFF
+  Enforcement: OFF
+  Inode: N/A
+Blocks grace time: [--------]
+Blocks max warnings: 0
+Inodes grace time: [--------]
+Inodes max warnings: 0
+Realtime Blocks grace time: [--------]
+Project quota state on /var/lib/strata (/dev/loop0)
+  Accounting: ON
+  Enforcement: ON
+  Inode: #131 (1 blocks, 1 extents)
+Blocks grace time: [7 days]
+Blocks max warnings: 0
+Inodes grace time: [7 days]
+Inodes max warnings: 0
+Realtime Blocks grace time: [7 days]
+30001 -------------------P-- /var/lib/strata/spike-s009/sbx/upper
+30001 -------------------P-- /var/lib/strata/spike-s009/sbx/work
+30002 -------------------P-- /var/lib/strata/spike-s009/sbx/home
+Project quota on /var/lib/strata (/dev/loop0)
+                               Blocks                                          Inodes
+Project ID       Used       Soft       Hard    Warn/Grace           Used       Soft       Hard    Warn/ Grace
+---------- -------------------------------------------------- --------------------------------------------------
+#0              155916          0          0     00 [--------]       8335          0          0     00 [--------]
+#30001               0      32768      32768     00 [--------]          2        500        500     00 [--------]
+#30002               0      16384      16384     00 [--------]          1        100        100     00 [--------]
+
+### 2. Inside-Sandbox ENOSPC & Separate Accounting Tests
+--- Block limit on upper (/var/tmp, 32 MiB limit) ---
+dd: error writing '/var/tmp/fill.bin': No space left on device
+33+0 records in
+32+0 records out
+33554432 bytes (34 MB, 32 MiB) copied, 0.0407134 s, 824 MB/s
+UPPER_WRITE_EXIT=1
+-rw-r--r-- 1 210000 210000 32M Nov 27 11:12 /var/lib/strata/spike-s009/sbx/rootfs/var/tmp/fill.bin
+--- Verify home (/home/alice, 16 MiB limit) still writable while upper is full ---
+8+0 records in
+8+0 records out
+8388608 bytes (8.4 MB, 8.0 MiB) copied, 0.00418302 s, 2.0 GB/s
+-rw-r--r-- 1 root root 8.0M Nov 27 07:42 /home/alice/ok.bin
+--- Verify df inside sandbox vs host quota report ---
+Filesystem      Size  Used Avail Use% Mounted on
+overlay          32M   32M     0 100% /
+/dev/loop0       16M  8.0M  8.0M  50% /home/alice
+Project ID       Used       Soft       Hard    Warn/Grace           Used       Soft       Hard    Warn/ Grace
+#30001           32768      32768      32768     00 [--------]          8        500        500     00 [--------]
+#30002            8192      16384      16384     00 [--------]          2        100        100     00 [--------]
+--- Free upper space, then trigger block ENOSPC on home ---
+dd: error writing '/home/alice/fill_home.bin': No space left on device
+9+0 records in
+8+0 records out
+8388608 bytes (8.4 MB, 8.0 MiB) copied, 0.0185047 s, 453 MB/s
+HOME_WRITE_EXIT=1
+--- Inode limit test on home (ihard=100) ---
+created_files=99, hit_limit=errno=28 (ENOSPC): No space left on device
+Project ID       Used       Soft       Hard    Warn/Grace           Used       Soft       Hard    Warn/ Grace
+#30001               0      32768      32768     00 [--------]          7        500        500     00 [--------]
+#30002             400      16384      16384     00 [--------]        100        100        100     00 [--------]
+--- Test mismatched project ID EXDEV behavior between work and upper ---
+EXDEV_COPYUP_ERR=1
+touch: cannot touch '/var/lib/strata/spike-s009/exdev-merged/newfile': Read-only file system
+EXDEV_CREATE_ERR=1
+
+### 3. Enforcement & Accounting Cost (2,000 files create+unlink + usage query)
+write_2000x4K_noquota_ms=5535.2
+write_2000x4K_prjquota_ms=2492.9
+overhead_pct=-54.96%
+query_xfs_quota_ms=9.38
+query_du_2000files_ms=58.82

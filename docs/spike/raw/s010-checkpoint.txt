@@ -1,0 +1,22 @@
+# Spike S010 — Checkpoint Manifest, FastCDC, zstd & XChaCha20-Poly1305 Prototype
+# Environment: strata-dev VM (Ubuntu 24.04.5 LTS, kernel 6.8.0-147-generic, XFS /var/lib/strata, Go 1.27.4)
+# Exact commands:
+#   go test -race -v ./spikes/s010-checkpoint
+#   CGO_ENABLED=0 GOOS=linux go build -o bin/s010-spike ./spikes/s010-checkpoint
+#   ./scripts/vm.sh exec sudo /workspace/strata/bin/s010-spike
+
+## S010 Raw Measurements (2026-11-27T07:51:17Z)
+
+- Running as root (whiteout mknod + trusted.overlay.opaque): true
+- FastCDC config: min=256 KiB, avg=1024 KiB, max=4096 KiB; cipher=XChaCha20-Poly1305; comp=zstd
+
+### 1. Complex Feature Round-Trip Equality
+entries=13 raw_bytes=71303245 uploaded_bytes=3458 unique_blobs=10 elapsed=225ms
+sparse_file size=67108864 src_alloc_bytes=8192 dst_alloc_bytes=8192
+roundtrip_equality=PASS
+
+### 2. 1 GiB Tree Full vs Incremental Checkpoint (after 4 KiB mutation + 15 B new file)
+tree_gen_elapsed=428ms  files=64  size_bytes=1073741824 (1024 MiB)
+ckpt1_full: raw=1073741824 chunks=832 new_blobs=833 uploaded=872546214 store_total=872546214 (833 blobs) elapsed=21.209s throughput=48.3 MiB/s
+ckpt2_incr: skipped_via_index=63/65 chunks_in_manifest=833 new_blobs=3 reused_chunks=12 uploaded=1078628 store_total=873624842 (836 blobs) elapsed=78ms
+ckpt2_restore_verify=PASS

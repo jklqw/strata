@@ -1,0 +1,15 @@
+# Changelog
+
+All notable changes to Strata are documented in this file.
+Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+- Bootstrapped repository layout, Go module (`go1.27.4`), Makefile targets, linter configuration, git commit hooks, and README skeleton (`S001`–`S002`).
+- Added GitHub Actions CI workflows (`lint`, `unit`, cross-platform `build` matrix, `govulncheck`, `gitleaks`, `openapi-lint` stub, and manual/nightly privileged stub) (`S003`).
+- Added Ubuntu 24.04 dev VM definition (`deploy/vm/lima.yaml`, `deploy/vm/Vagrantfile`, `deploy/vm/provision.sh`, `scripts/vm.sh`, `docs/dev-vm.md`) with cgroup v2, XFS `prjquota` loopback volume (20 GiB, 8 GiB VM RAM, SHA-256 verified downloads), `crun`/`runc`/`runsc`, and Go `1.27.4` (`S004`, `fix(dev)`).
+- Added host capability probe script (`scripts/probe-host.sh`) and recorded baseline results for the Ubuntu 24.04 dev VM and Fedora 43 host in `docs/spike/host-probe.md` (`S005`).
+- Executed Phase S0 spikes and recorded verified measurements in `docs/spike/{overlay,runtime-a,runtime-b,quota,checkpoint,report}.md` (`S006`–`S011`).
+- Finalized architectural decisions `ADR-0001`..`ADR-0010` (`docs/adr/`) and Phase S0 report (`docs/phase-reports/phase-00.md`), selecting `crun + userns + idmapped overlay`, dual XFS `prjquota`, and encrypted FastCDC checkpoints (`S011`).
+

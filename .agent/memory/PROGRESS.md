@@ -1,0 +1,106 @@
+# Strata Commit Plan Progress
+
+Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` blocked · `[-]` skipped (+ reason)
+
+## Phase S0 — Discovery & spike (`phase/00-spike`)
+- [x] **S001** `chore(memory): bootstrap agent memory system` (2026-11-27, `9f372af`)
+- [x] **S002** `chore(repo): initialize Go module, layout, tooling and README skeleton` (2026-11-27, `90103ce`)
+- [x] **S003** `chore(ci): add GitHub Actions for lint, unit, build and security scans` (2026-11-27, `00a1367`)
+- [x] **S004** `chore(dev): add dev VM definition with cgroup v2, XFS prjquota disk and runtimes` (2026-11-27, `0e0a69b`)
+- [x] **S005** `docs(spike): add host capability probe and record baseline` (2026-11-27, `57dee3b`)
+- [x] **S006** `spike(overlay): measure shared-lower overlay density` (2026-11-27, `58af60c`)
+- [x] **S007** `spike(runtime): prototype runc/crun with user namespaces and overlay rootfs` (2026-11-27, `cb95025`)
+- [x] **S008** `spike(runtime): prototype runsc over host overlay rootfs` (2026-11-27, `f794aa2`)
+- [x] **S009** `spike(quota): evaluate disk quota modes` (2026-11-27, `5ec0687`)
+- [x] **S010** `spike(checkpoint): prototype manifest, CDC and encryption round-trip` (2026-11-27, `edca93b`)
+- [x] **S011** `docs(adr): record spike report and ADR-0001..0010` (2026-11-27, `ca43167`)
+
+## Phase S1 — Foundation (`phase/01-foundation`)
+- [ ] **S012** `feat(config): add config loader with validation and defaults`
+- [ ] **S013** `feat(store): add SQLite store with migrations`
+- [ ] **S014** `feat(log): add structured logging with request ids and redaction`
+- [ ] **S015** `feat(api): add HTTP server skeleton with auth, errors and health endpoints`
+- [ ] **S016** `feat(events): add event bus, SSE endpoint and persisted ring`
+- [ ] **S017** `feat(cli): add strata CLI skeleton and Go client package`
+- [ ] **S018** `feat(host): add host capability checker and strata doctor`
+- [ ] **S019** `feat(jobs): add persistent job runner with progress and cancel`
+- [ ] **S020** `test(harness): add gated integration harness and leak detector`
+
+## Phase S2 — Images & layers (`phase/02-images`)
+- [ ] **S021** `feat(layers): add content-addressed immutable layer store`
+- [ ] **S022** `feat(images): add image manifests and registry`
+- [ ] **S023** `feat(imagebuild): add recipe format and base builder`
+- [ ] **S024** `feat(imagebuild): add image build, ls, inspect and verify commands with SBOM`
+- [ ] **S025** `feat(images): add ubuntu-24.04 base recipe`
+- [ ] **S026** `feat(toolchains): add composable toolchain layer recipes`
+- [ ] **S027** `feat(images): verify layer digests before mount`
+- [ ] **S028** `docs(images): document images, layers and toolchains`
+
+## Phase S3 — Sandbox runtime (`phase/03-runtime`)
+- [ ] **S029** `feat(overlay): add overlay mount manager`
+- [ ] **S030** `feat(sandbox): add sandbox model, validation and create/delete API`
+- [ ] **S031** `feat(userns): add subid pool allocator and namespace setup`
+- [ ] **S032** `feat(oci): add OCI bundle generator with hardened defaults`
+- [ ] **S033** `feat(runtime): add runtime driver interface with crun/runc implementation`
+- [ ] **S034** `feat(init): add strata-init PID1 with user setup and zombie reaping`
+- [ ] **S035** `feat(cgroup): add cgroup v2 manager with OOM watcher`
+- [ ] **S036** `feat(lifecycle): add lifecycle state machine with reconcile on start`
+- [ ] **S037** `feat(net): add bridge, veth, IPAM and DNS`
+- [ ] **S038** `feat(net): add nftables policy, bandwidth shaping and conntrack limits`
+- [ ] **S039** `feat(exec): add streamed non-interactive exec API`
+- [ ] **S040** `feat(pty): add WebSocket terminal with resize, signals and session grace`
+- [ ] **S041** `feat(home): add home directory lifecycle and daemon-mediated Home API`
+- [ ] **S042** `feat(disk): add disk quota enforcement and usage measurement`
+- [ ] **S043** `feat(ports): add listening-port discovery and TCP-over-WebSocket tunnel`
+- [ ] **S044** `feat(cli): add sandbox management commands`
+- [ ] **S045** `feat(logs): add console log capture and exec audit trail`
+- [ ] **S046** `test(runtime): add lifecycle, persistence, isolation and limits integration suite`
+- [ ] **S047** `test(security): add container escape and isolation test suite`
+- [ ] **S048** `docs(runtime): document runtime, isolation model and initial security notes`
+
+## Phase S4 — Checkpoints & encryption (`phase/04-checkpoints`)
+- [ ] **S049** `feat(keys): add KeyProvider interface, local provider and HKDF derivation`
+- [ ] **S050** `feat(crypto): add chunk cipher with AAD binding, versioned format and test vectors`
+- [ ] **S051** `feat(blobstore): add BlobStore interface, localfs and http implementations with conformance suite`
+- [ ] **S052** `feat(chunker): add content-defined chunking and zstd policy`
+- [ ] **S053** `feat(manifest): add encrypted file manifest format with whiteouts, xattrs and hardlinks`
+- [ ] **S054** `feat(snapshot): add scanner with local file index and consistency modes`
+- [ ] **S055** `feat(checkpoint): add resumable checkpoint job for system diff and home`
+- [ ] **S056** `feat(restore): add restore and hydrate job with verification and atomic swap`
+- [ ] **S057** `feat(checkpoint): add retention policy and checkpoint deletion`
+- [ ] **S058** `feat(gc): add mark-and-sweep chunk GC with grace period and per-owner usage`
+- [ ] **S059** `feat(evict): add warm-to-cold eviction and cold-to-warm hydrate on start`
+- [ ] **S060** `feat(hooks): add signed pre_start and post_stop hooks with timeouts and SSRF guards`
+- [ ] **S061** `feat(clone): add clone from checkpoint`
+- [ ] **S062** `feat(diff): add diff API against base, checkpoint and current state`
+- [ ] **S063** `feat(rebase): record package manifest at checkpoint and add experimental rebase`
+- [ ] **S064** `test(checkpoint): add round-trip fuzz, crash-point and tamper tests`
+- [ ] **S065** `test(crypto): add nonce uniqueness, AAD mismatch, rollback and cross-owner isolation tests`
+- [ ] **S066** `docs(checkpoint): document checkpoint format and encryption threat model`
+
+## Phase S5 — Resources, idle, scheduling, observability (`phase/05-ops`)
+- [ ] **S067** `feat(stats): add per-sandbox stats collector`
+- [ ] **S068** `feat(metrics): add Prometheus endpoint, stats API and SSE stream`
+- [ ] **S069** `feat(usage): add per-sandbox and per-owner usage breakdown API`
+- [ ] **S070** `feat(idle): add idle detector with final-checkpoint auto-stop`
+- [ ] **S071** `feat(sched): add admission control and capacity API`
+- [ ] **S072** `feat(oom): add OOM policy, events and diagnostics`
+- [ ] **S073** `feat(abuse): add abuse detectors, events and optional auto-throttle`
+- [ ] **S074** `feat(pause): add freeze-on-idle and auto-thaw`
+- [ ] **S075** `feat(cache): add local chunk cache with LRU eviction`
+- [ ] **S076** `feat(limits): add live limit updates`
+- [ ] **S077** `feat(host): add daemon protection, systemd unit hardening and resource reservation`
+- [ ] **S078** `test(ops): add idle, admission, live-limit, abuse and 50-sandbox churn soak tests`
+- [ ] **S079** `docs(ops): add operations guide and runbooks`
+
+## Phase S6 — Hardening, SDKs, release (`phase/06-release`)
+- [ ] **S080** `feat(api): finalize OpenAPI v1 and generate Go and TypeScript clients`
+- [ ] **S081** `feat(api): add rate limits, size caps, API versioning tests and API audit log`
+- [ ] **S082** `chore(security): run threat-model checklist and fix findings`
+- [ ] **S083** `feat(deploy): add systemd units, install script and upgrade procedure`
+- [ ] **S084** `feat(ops): add backup and restore of daemon state and disaster-recovery guide`
+- [ ] **S085** `perf: add benchmarks for start latency, checkpoint throughput and density`
+- [ ] **S086** `docs: finalize README, architecture, CLI/API references and troubleshooting`
+- [ ] **S087** `test(e2e): validate clean-VM install by following the README literally`
+- [ ] **S088** `docs(contract): finalize hearth-contract as the normative integration contract`
+- [ ] **S089** `chore(release): prepare v0.1.0`

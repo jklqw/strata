@@ -1,0 +1,49 @@
+minimumLimaVersion: 2.0.0
+
+base:
+  - template:_images/ubuntu-24.04
+
+vmType: "qemu"
+cpus: 4
+memory: "8GiB"
+disk: "30GiB"
+
+containerd:
+  system: false
+  user: false
+
+param:
+  repoDir: "."
+
+mounts:
+  - location: "{{.Param.repoDir}}"
+    mountPoint: "/workspace/strata"
+    writable: true
+
+provision:
+  - mode: system
+    script: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      for _ in $(seq 1 30); do
+        if [ -f /workspace/strata/deploy/vm/provision.sh ]; then
+          break
+        fi
+        sleep 1
+      done
+      bash /workspace/strata/deploy/vm/provision.sh
+
+probes:
+  - description: "XFS prjquota mount at /var/lib/strata"
+    script: |
+      #!/bin/bash
+      set -eux -o pipefail
+      mountpoint -q /var/lib/strata
+      [ "$(stat -fc %T /var/lib/strata)" = "xfs" ]
+    hint: "Verify deploy/vm/provision.sh formatted and mounted /var/lib/strata"
+  - description: "OCI runtimes and Go toolchain"
+    script: |
+      #!/bin/bash
+      set -eux -o pipefail
+      command -v crun runc runsc nft tc go xfs_quota
+    hint: "Verify provision.sh installed runtimes, networking, XFS tools, and Go"
