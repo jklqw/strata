@@ -1,0 +1,395 @@
+openapi: 3.1.0
+info:
+  title: Strata Control-Plane API
+  version: 0.1.0-alpha
+  description: |
+    Single-host Linux sandbox engine HTTP control-plane API (§14, ADR-0010).
+    All endpoints enforce deny-by-default authentication via Unix socket peer
+    credentials (`SO_PEERCRED` root or `strata` group) or mTLS / bearer auth over TLS TCP.
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+
+servers:
+  - url: http://localhost
+    description: Unix domain socket (/run/strata/strata.sock) or mTLS TCP listener
+
+security:
+  - mTLS: []
+  - bearerAuth: []
+
+paths:
+  /healthz:
+    get:
+      operationId: getHealthz
+      summary: Liveness check
+      description: Returns 200 OK when the daemon HTTP server is alive and the caller is authorized.
+      responses:
+        "200":
+          description: Daemon is alive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /readyz:
+    get:
+      operationId: getReadyz
+      summary: Readiness check
+      description: Verifies core daemon dependencies such as the SQLite metadata store.
+      responses:
+        "200":
+          description: Daemon dependencies are ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          description: Daemon dependencies are not ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /v1/host:
+    get:
+      operationId: getHost
+      summary: Inspect host capabilities and resource capacity
+      description: Probes Linux kernel, overlay idmapping, cgroups v2, XFS/ext4 project quota, sysctls, runtimes, and storage encryption state.
+      responses:
+        "200":
+          description: Host capability and capacity report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostInfo"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /v1/events:
+    get:
+      operationId: streamEvents
+      summary: Stream daemon and sandbox events (SSE)
+      description: Streams control-plane events via Server-Sent Events, resumable via Last-Event-ID against the persisted event ring.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+          description: Last observed event sequence number for replay resumption.
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+          description: Optional query-string alternative to Last-Event-ID.
+        - name: owner
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: sandbox_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Event type prefix filter.
+      responses:
+        "200":
+          description: Server-Sent Events stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /v1/jobs/{id}:
+    get:
+      operationId: getJob
+      summary: Inspect asynchronous job state and progress
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Current job status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/jobs/{id}:cancel:
+    post:
+      operationId: cancelJob
+      summary: Request cancellation of a queued or running job
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Updated job state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+components:
+  securitySchemes:
+    mTLS:
+      type: mutualTLS
+      description: Mutual TLS client certificate signed by the configured client CA.
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Bearer token verified over TLS TCP in constant time.
+
+  responses:
+    BadRequest:
+      description: Invalid request parameter or malformed JSON payload
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: Missing or invalid authentication credentials
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Authenticated peer lacks authorization for this daemon listener
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Requested resource was not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Conflict:
+      description: Resource state conflict (e.g. canceling a finished job)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    HealthResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          example: ok
+
+    HostCheck:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - status
+        - message
+      properties:
+        name:
+          type: string
+        status:
+          type: string
+          enum: [pass, warn, fail]
+        message:
+          type: string
+        remediation:
+          type: string
+
+    HostInfo:
+      type: object
+      additionalProperties: false
+      required:
+        - hostname
+        - kernel
+        - arch
+        - driver
+        - quota_mode
+        - data_dir
+        - cpu_cores
+        - memory_total_mb
+        - disk_total_mb
+        - disk_free_mb
+        - checks_passed
+      properties:
+        hostname:
+          type: string
+        kernel:
+          type: string
+        arch:
+          type: string
+        driver:
+          type: string
+        quota_mode:
+          type: string
+        data_dir:
+          type: string
+        cpu_cores:
+          type: integer
+        memory_total_mb:
+          type: integer
+          format: int64
+        disk_total_mb:
+          type: integer
+          format: int64
+        disk_free_mb:
+          type: integer
+          format: int64
+        checks_passed:
+          type: boolean
+        checks:
+          type: array
+          items:
+            $ref: "#/components/schemas/HostCheck"
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+
+    Event:
+      type: object
+      additionalProperties: false
+      required:
+        - seq
+        - type
+        - created_at
+      properties:
+        seq:
+          type: integer
+          format: int64
+        type:
+          type: string
+        owner_id:
+          type: string
+        sandbox_id:
+          type: string
+        job_id:
+          type: string
+        payload:
+          type: object
+        created_at:
+          type: string
+          format: date-time
+
+    Job:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - kind
+        - status
+        - progress_pct
+        - cancel_requested
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+        owner_id:
+          type: string
+        sandbox_id:
+          type: string
+        status:
+          type: string
+          enum: [queued, running, completed, failed, canceled]
+        progress_pct:
+          type: integer
+          minimum: 0
+          maximum: 100
+        progress_msg:
+          type: string
+        payload:
+          type: object
+        result:
+          type: object
+        error:
+          type: string
+        cancel_requested:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - message
+        - request_id
+      properties:
+        code:
+          type: string
+          example: unauthorized
+        message:
+          type: string
+          example: authentication required
+        details:
+          description: Optional machine-readable error context
+        request_id:
+          type: string
+          example: req_0123456789abcdef01234567

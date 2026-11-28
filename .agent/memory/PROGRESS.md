@@ -16,15 +16,15 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S011** `docs(adr): record spike report and ADR-0001..0010` (2026-11-27, `ca43167`)
 
 ## Phase S1 — Foundation (`phase/01-foundation`)
-- [ ] **S012** `feat(config): add config loader with validation and defaults`
-- [ ] **S013** `feat(store): add SQLite store with migrations`
-- [ ] **S014** `feat(log): add structured logging with request ids and redaction`
-- [ ] **S015** `feat(api): add HTTP server skeleton with auth, errors and health endpoints`
-- [ ] **S016** `feat(events): add event bus, SSE endpoint and persisted ring`
-- [ ] **S017** `feat(cli): add strata CLI skeleton and Go client package`
-- [ ] **S018** `feat(host): add host capability checker and strata doctor`
-- [ ] **S019** `feat(jobs): add persistent job runner with progress and cancel`
-- [ ] **S020** `test(harness): add gated integration harness and leak detector`
+- [x] **S012** `feat(config): add config loader with validation and defaults` (2026-11-27, `5415444`)
+- [x] **S013** `feat(store): add SQLite store with migrations` (2026-11-27, `d3f90ad`)
+- [x] **S014** `feat(log): add structured logging with request ids and redaction` (2026-11-27, `da01951`)
+- [x] **S015** `feat(api): add HTTP server skeleton with auth, errors and health endpoints` (2026-11-27, `7da0ebf`)
+- [x] **S016** `feat(events): add event bus, SSE endpoint and persisted ring` (2026-11-27, `889b9ca`)
+- [x] **S017** `feat(cli): add strata CLI skeleton and Go client package` (2026-11-27, `cbc385c`)
+- [x] **S018** `feat(host): add host capability checker and strata doctor` (2026-11-27, `55d064f`)
+- [x] **S019** `feat(jobs): add persistent job runner with progress and cancel` (2026-11-27, `49e7b23`)
+- [x] **S020** `test(harness): add gated integration harness and leak detector` (2026-11-27, `6bc3fd7`)
 
 ## Phase S2 — Images & layers (`phase/02-images`)
 - [ ] **S021** `feat(layers): add content-addressed immutable layer store`

@@ -12,4 +12,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added host capability probe script (`scripts/probe-host.sh`) and recorded baseline results for the Ubuntu 24.04 dev VM and Fedora 43 host in `docs/spike/host-probe.md` (`S005`).
 - Executed Phase S0 spikes and recorded verified measurements in `docs/spike/{overlay,runtime-a,runtime-b,quota,checkpoint,report}.md` (`S006`–`S011`).
 - Finalized architectural decisions `ADR-0001`..`ADR-0010` (`docs/adr/`) and Phase S0 report (`docs/phase-reports/phase-00.md`), selecting `crun + userns + idmapped overlay`, dual XFS `prjquota`, and encrypted FastCDC checkpoints (`S011`).
+- Added configuration loader, `STRATA_*` env overrides, strict startup validation, `config.example.yaml`, and `docs/configuration.md` (`S012`).
+- Added pure-Go SQLite store (`modernc.org/sqlite`) with WAL mode, 5000ms busy timeout, foreign keys, and embedded transactional forward migrations for all core tables (`S013`).
+- Added structured `log/slog` logger with context correlation IDs (`request_id`, `job_id`, `sandbox_id`, `owner_id`) and recursive secret/token/PEM redaction (`S014`).
+- Added HTTP API server skeleton (`internal/api`), OpenAPI 3.1 skeleton (`api/openapi.yaml`), `stratad` daemon wiring, `/healthz` and `/readyz`, request size caps, canonical JSON errors, and deny-by-default auth (`SO_PEERCRED` root/`strata`-group + mTLS/bearer TLS TCP) (`S015`).
+- Added persisted SQLite event ring bus (`internal/events`), race-free `GET /v1/events` SSE endpoint with `Last-Event-ID` resumption and filters, and wired it into `stratad` (`S016`).
+- Added Go HTTP/SSE client library (`pkg/client`) and `strata` CLI skeleton (`version`, `host`, `events`, `-o table|json`, bash/zsh/fish completion, and documented exit codes) (`S017`).
+- Added Linux host capability checker (`internal/host`), `GET /v1/host` endpoint, and `strata doctor` command checking kernel/idmap overlay, cgroups v2, dual-projid XFS `prjquota` (rejecting `btrfs`), `ip_forward`, `ping_group_range`, AppArmor userns state, runtime/network binaries, and encryption-at-rest warning (`S018`).
+- Added SQLite-backed persistent job runner (`internal/jobs`) with progress reporting, event emission, cooperative cancellation (`GET /v1/jobs/{id}`, `POST /v1/jobs/{id}:cancel`), `pkg/client` job methods, and crash-resume recovery (`S019`).
+- Added gated integration harness and host leak detector (`internal/testharness`, `STRATA_ITEST=1`) catching leaked overlay/idmapped bind mounts, network namespaces, veths, cgroups, nftables tables/rules, tc qdiscs, and labeled processes with unit and live VM deliberate-leak self-tests (`S020`).
 

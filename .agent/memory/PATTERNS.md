@@ -6,4 +6,7 @@ Established conventions for Strata (updated as patterns are introduced):
 - **Branches:** `phase/NN-name` branched from `main`; merge to `main` with `--no-ff` only after §20 phase acceptance passes.
 - **Memory updates:** Update `.agent/memory/PROGRESS.md` in the same commit as the work; keep `MEMORY.md` <= 80 lines.
 - **Path safety (for upcoming privileged code):** Use `openat2` (`RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`); never concatenate untrusted paths.
-- **Go conventions:** To be pinned in `S002` (`go.mod`, `.golangci.yml`, `.editorconfig`).
+- **Go conventions:** Go `1.27.4` pinned (`go.mod`, `.golangci.yml` v2); pure-Go `modernc.org/sqlite` for `CGO_ENABLED=0` static/cross builds; wrap context IDs in `internal/log`.
+- **API `:action` routes:** Go `http.ServeMux` rejects `/{id}:action`; register prefix `/v1/resource/` and parse suffix `:action` inside the handler.
+- **Root VM privilege-drop tests:** Use re-exec via a temp copy in a `0755` dir dropped to `65534:65534` (`nobody`) to test non-root rejection (`SO_PEERCRED`) under `sudo`.
+
