@@ -16,7 +16,7 @@ See [`config.example.yaml`](../config.example.yaml) for a complete, validated te
 |---|---|---|---|
 | `data_dir` | `STRATA_DATA_DIR` | `/var/lib/strata` | Root host state dir (must be absolute; XFS `prjquota` recommended per ADR-0004). |
 | `listen.unix` | `STRATA_LISTEN_UNIX` | `/run/strata/strata.sock` | Unix domain socket path (must be absolute if set). |
-| `listen.unix_group` | `STRATA_LISTEN_UNIX_GROUP` | `strata` | Permitted non-root client group via `SO_PEERCRED`. |
+| `listen.unix_group` | `STRATA_LISTEN_UNIX_GROUP` | `strata` | Permitted non-root client group via `SO_PEERCRED`. Socket is created with mode `0660` (`0:<gid>`, never `0666`). If empty (`""`) or the group does not exist on the host, `stratad` logs a warning and falls back to **root-only** access (`0660` owned by daemon `uid:gid`, `uid=0` only via `SO_PEERCRED`). |
 | `listen.tcp` | `STRATA_LISTEN_TCP` | `""` | Optional `host:port` TCP listener (disabled by default). Requires `tls.*` + auth. |
 | `listen.bearer_token_file` | `STRATA_LISTEN_BEARER_TOKEN_FILE` | `""` | File containing bearer token for TCP clients (alternative/addition to `tls.client_ca`). |
 | `listen.max_request_bytes` | `STRATA_LISTEN_MAX_REQUEST_BYTES` | `1048576` | Default API JSON body limit in bytes (`> 0`). |
