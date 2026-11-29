@@ -158,16 +158,17 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   openapi-lint:
-    name: OpenAPI Lint (stub)
+    name: OpenAPI Validation (offline Go)
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Check OpenAPI specification
-        run: |
-          if [ -f api/openapi.yaml ]; then
-            npx --yes @redocly/cli@1.25.0 lint api/openapi.yaml
-          else
-            echo "api/openapi.yaml not yet introduced (scheduled for S015/S080); stub check passed."
-          fi
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Validate OpenAPI specification offline
+        run: go test -v -run TestOpenAPISpec ./internal/api
