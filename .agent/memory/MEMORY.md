@@ -14,8 +14,8 @@
 - **Repository:** `strata` (greenfield Go single-host sandbox engine).
 - **Current branch:** `phase/02-images` (branched from `main` at `299c003` / tag `phase-01-done`).
 - **Current phase:** Phase S2 — Images & layers (`S021`–`S028`).
-- **Completed:** Phase S0 (`phase-00-done`), Phase S1 (`S012`–`S020`, merged `299c003`, tagged `phase-01-done`), HK1 (`7f558d6`), HK2 (`test(api)` offline OpenAPI).
-- **Next:** **S021** (`feat(layers): add content-addressed immutable layer store`) on `phase/02-images`.
+- **Completed:** Phase S0 (`phase-00-done`), Phase S1 (`S012`–`S020`, merged `299c003`, tagged `phase-01-done`), HK1 (`7f558d6`), HK2 (`d1b5e33`), `S021` (`e41637e`), `S022` (`ba204b4`), `S023`.
+- **Next:** **S024** (`feat(imagebuild): add image build, ls, inspect and verify commands with SBOM`) on `phase/02-images`.
 - **Selected Core Stack (`ADR-0001`..`0010`):**
   - Runtime: **`crun` (`runc`-compatible) + per-sandbox `userns` + idmapped OverlayFS** (`21.7 ms` p50, `10.2 MiB PSS` at `N=20`); `runsc --overlay2=none` optional secondary driver.
   - Quotas: **Dual XFS `prjquota` IDs** (`upper+work` shared `proj_sys` to prevent `EXDEV`, `home` on `proj_home`, `ENOSPC` / `9.38 ms` O(1)).

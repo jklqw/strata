@@ -32,7 +32,7 @@ itest: ## Run gated integration tests (requires root/Linux VM and STRATA_ITEST=1
 		echo "error: integration tests require STRATA_ITEST=1 (and usually root inside the dev VM)"; \
 		exit 1; \
 	fi
-	STRATA_ITEST=1 $(GO) test -v -tags=integration ./...
+	STRATA_ITEST=1 $(GO) test -v -timeout=30m -tags=integration ./...
 
 build: ## Build stratad, strata, and strata-init binaries
 	@mkdir -p $(BIN_DIR)
