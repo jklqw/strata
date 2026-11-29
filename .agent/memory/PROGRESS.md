@@ -28,7 +28,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 
 ## Phase S2 — Images & layers (`phase/02-images`)
 - [x] **S021** `feat(layers): add content-addressed immutable layer store` (2026-11-29)
-- [ ] **S022** `feat(images): add image manifests and registry`
+- [x] **S022** `feat(images): add image manifests and registry` (2026-11-29)
 - [ ] **S023** `feat(imagebuild): add recipe format and base builder`
 - [ ] **S024** `feat(imagebuild): add image build, ls, inspect and verify commands with SBOM`
 - [ ] **S025** `feat(images): add ubuntu-24.04 base recipe`

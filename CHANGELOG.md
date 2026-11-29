@@ -22,4 +22,5 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added SQLite-backed persistent job runner (`internal/jobs`) with progress reporting, event emission, cooperative cancellation (`GET /v1/jobs/{id}`, `POST /v1/jobs/{id}:cancel`), `pkg/client` job methods, and crash-resume recovery (`S019`).
 - Added gated integration harness and host leak detector (`internal/testharness`, `STRATA_ITEST=1`) catching leaked overlay/idmapped bind mounts, network namespaces, veths, cgroups, nftables tables/rules, tc qdiscs, and labeled processes with unit and live VM deliberate-leak self-tests (`S020`).
 - Added content-addressed immutable layer store (`internal/layers`) with deterministic `strata-layer-tree-v1` SHA-256 digests, cheap `.sealed` metadata+stat markers for mount verification, `0555` root-owned locking, `openat2` reads, SQLite sync, and reference-safe GC (`S021`).
+- Added image manifest format and registry (`internal/images`) enforcing semantic versions, <= 10-layer limits, base-first ordering, inspect/verify SBOM aggregation, sandbox-safe deletion, and layer GC (`S022`).
 
