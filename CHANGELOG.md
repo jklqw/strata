@@ -24,4 +24,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added content-addressed immutable layer store (`internal/layers`) with deterministic `strata-layer-tree-v1` SHA-256 digests, cheap `.sealed` metadata+stat markers for mount verification, `0555` root-owned locking, `openat2` reads, SQLite sync, and reference-safe GC (`S021`).
 - Added image manifest format and registry (`internal/images`) enforcing semantic versions, <= 10-layer limits, base-first ordering, inspect/verify SBOM aggregation, sandbox-safe deletion, and layer GC (`S022`).
 - Added declarative `strata.image/v1` recipe format and resumable, cache-friendly `mmdebstrap` base layer builder (`internal/imagebuild`) using `--dpkgopt=force-unsafe-io` + pre-seal `syncFS()`, persistent APT cache bind mounts, temporary build drop-in cleanup, capability stripping, and `dpkg` SBOM extraction (`S023`).
+- Added image build/list/inspect/verify/rm/gc and layer list/inspect HTTP endpoints (`api/openapi.yaml`), Go client methods (`pkg/client`), `image.build` job handler (`internal/imagebuild`), and `strata image {build,ls,inspect,verify,rm,gc,layers}` CLI commands with SBOM output (`S024`).
+
 

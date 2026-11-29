@@ -84,7 +84,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	s.registerBaseRoutes()
 
 	var root http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h, pattern := mux.Handler(r)
+		_, pattern := mux.Handler(r)
 		if pattern == "" {
 			WriteError(w, r, http.StatusNotFound, "not_found", "endpoint not found", map[string]string{
 				"method": r.Method,
@@ -92,7 +92,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 			})
 			return
 		}
-		h.ServeHTTP(w, r)
+		mux.ServeHTTP(w, r)
 	})
 
 	root = s.sizeCapMiddleware(root)

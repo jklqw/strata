@@ -193,6 +193,22 @@ func NewBuilder(opts BuilderOptions) (*Builder, error) {
 	}, nil
 }
 
+// Build dispatches recipe to the appropriate base or toolchain layer builder.
+func (b *Builder) Build(ctx context.Context, recipe Recipe, opts BuildOptions) (BuildResult, error) {
+	recipe.applyDefaults()
+	if err := recipe.Validate(); err != nil {
+		return BuildResult{}, err
+	}
+	switch recipe.Kind {
+	case layers.KindBase:
+		return b.BuildBase(ctx, recipe, opts)
+	case layers.KindToolchain:
+		return BuildResult{}, fmt.Errorf("toolchain recipe builder (%s) is not yet enabled", recipe.Name)
+	default:
+		return BuildResult{}, fmt.Errorf("unsupported recipe kind %q", recipe.Kind)
+	}
+}
+
 // BuildBase builds (or reuses cached) immutable Ubuntu base rootfs layer from a base Recipe.
 // Real builds invoke mmdebstrap with --dpkgopt=force-unsafe-io (fast loopback XFS installs) paired with
 // pre-seal syncFS(), bind-mounted persistent apt caches, capability stripping, and deterministic dpkg SBOMs.

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -15,7 +16,10 @@ import (
 	"github.com/jklqw/strata/internal/config"
 	"github.com/jklqw/strata/internal/events"
 	"github.com/jklqw/strata/internal/host"
+	"github.com/jklqw/strata/internal/imagebuild"
+	"github.com/jklqw/strata/internal/images"
 	"github.com/jklqw/strata/internal/jobs"
+	"github.com/jklqw/strata/internal/layers"
 	"github.com/jklqw/strata/internal/log"
 	"github.com/jklqw/strata/internal/store"
 )
@@ -67,6 +71,34 @@ func run(args []string) error {
 	}
 	defer func() { _ = st.Close() }()
 
+	layerStore, err := layers.NewStore(layers.Options{
+		LayersDir: cfg.LayersDir(),
+		TmpDir:    cfg.TmpDir(),
+		DB:        st,
+	})
+	if err != nil {
+		return fmt.Errorf("init layer store: %w", err)
+	}
+
+	imageReg, err := images.NewRegistry(images.Options{
+		ImagesDir:  cfg.ImagesDir(),
+		LayerStore: layerStore,
+		DB:         st,
+	})
+	if err != nil {
+		return fmt.Errorf("init image registry: %w", err)
+	}
+
+	builder, err := imagebuild.NewBuilder(imagebuild.BuilderOptions{
+		LayerStore:       layerStore,
+		Registry:         imageReg,
+		TmpDir:           cfg.TmpDir(),
+		StrataInitBinary: resolveStrataInitBinary(),
+	})
+	if err != nil {
+		return fmt.Errorf("init image builder: %w", err)
+	}
+
 	bus := events.NewBus(st, cfg.Events.Ring)
 
 	runner, err := jobs.NewRunner(jobs.RunnerOptions{
@@ -78,6 +110,7 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("init job runner: %w", err)
 	}
+	imagebuild.RegisterJobHandlers(runner, builder)
 	if err := runner.Start(ctx); err != nil {
 		return fmt.Errorf("start job runner: %w", err)
 	}
@@ -106,6 +139,13 @@ func run(args []string) error {
 		mux.Handle("GET /v1/events", events.NewSSEHandler(bus))
 		mux.Handle("GET /v1/host", host.NewHandler(cfg, nil))
 		jobs.RegisterRoutes(mux, runner)
+		imagebuild.RegisterRoutes(mux, imagebuild.HandlerOptions{
+			LayerStore: layerStore,
+			Registry:   imageReg,
+			Builder:    builder,
+			Runner:     runner,
+			RecipesDir: resolveRecipesDir(),
+		})
 	})
 	if err := srv.Start(); err != nil {
 		return fmt.Errorf("start api server: %w", err)
@@ -123,4 +163,48 @@ func run(args []string) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+func resolveStrataInitBinary() string {
+	var candidates []string
+	if env := cleanAbsEnvPath("STRATA_INIT_BIN"); env != "" {
+		candidates = append(candidates, env)
+	}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "strata-init"))
+	}
+	candidates = append(candidates, "/usr/local/bin/strata-init", "bin/strata-init")
+	for _, c := range candidates {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() { // #nosec G703 -- candidates are constants, executable sibling, or validated clean paths
+			return c
+		}
+	}
+	return ""
+}
+
+func resolveRecipesDir() string {
+	if env := cleanAbsEnvPath("STRATA_RECIPES_DIR"); env != "" {
+		if st, err := os.Stat(env); err == nil && st.IsDir() { // #nosec G703 -- validated clean path from daemon environment
+			return env
+		}
+	}
+	for _, c := range []string{"/etc/strata/images", "images"} {
+		if st, err := os.Stat(c); err == nil && st.IsDir() {
+			return c
+		}
+	}
+	return ""
+}
+
+func cleanAbsEnvPath(key string) string {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return ""
+	}
+	clean := filepath.Clean(raw)
+	abs, err := filepath.Abs(clean)
+	if err != nil {
+		return ""
+	}
+	return abs
 }

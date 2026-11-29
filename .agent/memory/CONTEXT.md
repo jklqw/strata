@@ -62,4 +62,8 @@ Only record facts directly observed via commands, `--help`, or official document
   - `--aptopt=Acquire::ForceIPv4 "true"` avoids slow/failing IPv6 connects from Lima VM; Linux subprocesses need `Setpgid: true` + `Cancel` killing `-pgid` + `WaitDelay` to prevent `exec.CommandContext` hangs on child pipe FDs.
   - `setcap -r <path>` prints `"File ... has no capablity to remove"` (upstream typo) and exits `1` when a binary lacks capabilities; verify removal via `unix.Lgetxattr(path, "security.capability", nil) == unix.ENODATA`.
   - Live VM `TestBaseBuilderLiveVM` (`ubuntu-minbase-smoke` with `iputils-ping`, `ca-certificates` on 20 GiB loopback XFS) completed end-to-end in `580.35s` (`9m40s`, ~2x faster than `17m46s` without `force-unsafe-io`) with zero leaks (`testharness.AssertClean`); `Makefile` `itest` timeout raised to `30m`.
+- **API & Image CLI Facts (`S024`, verified `2026-11-30`):**
+  - `http.ServeMux` path parameters (`r.PathValue("id")`) are ONLY populated when invoking `mux.ServeHTTP(w, r)` directly. Calling a pre-resolved handler from `mux.Handler(r)` (`h.ServeHTTP(w, r)`) bypasses pattern matching and leaves `r.PathValue(...)` empty (`internal/api/server.go` updated to dispatch through `mux.ServeHTTP`).
+  - Live VM `TestImageCLIAndAPIWithSBOMLiveVM` passed in `538.41s` (`cmd/strata` + `stratad` API Unix socket + `image.build` job + `ls` + `inspect --sbom` + `verify` + tampered `verify` `409` + `rm` + `gc` + zero leaks).
+
 
