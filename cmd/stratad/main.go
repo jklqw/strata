@@ -100,7 +100,7 @@ func run(args []string) error {
 			Type:    events.EventLayerTampered,
 			Payload: payload,
 		})
-	})
+	}).SetLogger(logger)
 
 	imageReg, err := images.NewRegistry(images.Options{
 		ImagesDir:  cfg.ImagesDir(),

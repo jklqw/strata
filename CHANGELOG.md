@@ -37,4 +37,5 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - Published immutable `ubuntu-24.04@1.0.1` base recipe (`images/base/ubuntu-24.04.yaml`) adding `apt`, `gpgv`, and `ubuntu-keyring` so `apt-get` works inside sandboxes without mutating `ubuntu-24.04@1.0.0`, and updated `docs/images.md`, integration tests, and `scripts/demo-s3a.sh` (`Refs: S025`).
+- Updated `layers.MountVerifier` (`internal/layers`) to fall back to `Store.VerifyFull` on stat-marker mismatches (e.g. benign `ctime` updates), refreshing `.sealed` and logging a warning when the full tree digest matches while still refusing actual tampering with `ErrTampered` (`Refs: S027`).
 

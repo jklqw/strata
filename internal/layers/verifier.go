@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 )
 
 // VerifiedMountLayer represents an immutable layer that passed pre-mount integrity verification
@@ -21,6 +24,10 @@ type VerifiedMountLayer struct {
 // so the daemon can log a security alert and emit EventLayerTampered before refusing mount.
 type TamperCallback func(ctx context.Context, digest string, err error)
 
+// WarnCallback is invoked when a stat-marker mismatch passes full tree verification and triggers
+// a .sealed marker refresh.
+type WarnCallback func(ctx context.Context, digest string, detail string)
+
 type inflightVerify struct {
 	done chan struct{}
 	res  VerifiedMountLayer
@@ -31,19 +38,23 @@ type inflightVerify struct {
 //
 // First mount of a layer digest performs cheap sealed verification via Store.VerifyFast (checking
 // .sealed, meta.json SHA-256, immutable 0555/0:0 metadata, and ComputeStatDigest without re-hashing
-// regular file payloads) and caches the result for the daemon's process lifetime. Concurrent first
-// mounts of the same digest coalesce into a single verification pass. Any tampered, unsealed, or
-// missing layer is refused and never cached.
+// regular file payloads) and caches the result for the daemon's process lifetime. If the stat marker
+// mismatches (for example due to benign ctime updates), MountVerifier falls back to Store.VerifyFull;
+// if full tree verification passes, .sealed is refreshed and a warning is logged instead of failing.
+// Any truly tampered, unsealed, or missing layer is refused and never cached.
 type MountVerifier struct {
 	store    *Store
 	onTamper TamperCallback
+	onWarn   WarnCallback
+	logger   *slog.Logger
 
 	mu       sync.Mutex
 	verified map[string]VerifiedMountLayer
 	inflight map[string]*inflightVerify
 
-	verifyCalls atomic.Int64
-	cacheHits   atomic.Int64
+	verifyCalls         atomic.Int64
+	cacheHits           atomic.Int64
+	fullVerifyFallbacks atomic.Int64
 }
 
 // NewMountVerifier creates a MountVerifier bound to store (created once per daemon startup).
@@ -56,9 +67,26 @@ func NewMountVerifier(store *Store, onTamper TamperCallback) *MountVerifier {
 	}
 }
 
+// SetLogger attaches a structured logger used to warn when stat-marker mismatches resolve via VerifyFull.
+func (v *MountVerifier) SetLogger(logger *slog.Logger) *MountVerifier {
+	if v != nil {
+		v.logger = logger
+	}
+	return v
+}
+
+// SetWarnCallback attaches an optional callback invoked when a stat-marker mismatch passes VerifyFull.
+func (v *MountVerifier) SetWarnCallback(fn WarnCallback) *MountVerifier {
+	if v != nil {
+		v.onWarn = fn
+	}
+	return v
+}
+
 // VerifyBeforeMount checks digest before mounting an OverlayFS lower layer.
-// On the first mount after daemon start, Store.VerifyFast validates .sealed and metadata stats.
-// Subsequent mounts within the same daemon lifetime reuse the cached verification result.
+// On the first mount after daemon start, Store.VerifyFast validates .sealed and metadata stats,
+// falling back to Store.VerifyFull if only the stat marker mismatched. Subsequent mounts within
+// the same daemon lifetime reuse the cached verification result.
 func (v *MountVerifier) VerifyBeforeMount(ctx context.Context, digest string) (VerifiedMountLayer, error) {
 	if v == nil || v.store == nil {
 		return VerifiedMountLayer{}, errors.New("mount verifier requires a non-nil layer store")
@@ -110,6 +138,27 @@ func (v *MountVerifier) VerifyBeforeMount(ctx context.Context, digest string) (V
 
 	v.verifyCalls.Add(1)
 	meta, verifyErr := v.store.VerifyFast(ctx, digest)
+	if verifyErr != nil && errors.Is(verifyErr, errStatMarkerMismatch) {
+		v.fullVerifyFallbacks.Add(1)
+		fullMeta, fullErr := v.store.VerifyFull(ctx, digest)
+		if fullErr != nil {
+			verifyErr = fullErr
+		} else {
+			detail := verifyErr.Error()
+			if refreshErr := v.store.refreshSealMarker(digest); refreshErr != nil {
+				if !errors.Is(refreshErr, syscall.EROFS) && !errors.Is(refreshErr, fs.ErrPermission) {
+					err = fmt.Errorf("refresh seal marker for layer %s: %w", digest, refreshErr)
+					return VerifiedMountLayer{}, err
+				}
+				detail = fmt.Sprintf("%s; full tree digest matched, .sealed refresh skipped on read-only layer store (%v)", detail, refreshErr)
+			} else {
+				detail = fmt.Sprintf("%s; full tree digest matched and .sealed marker refreshed", detail)
+			}
+			v.emitWarning(ctx, digest, detail)
+			meta = fullMeta
+			verifyErr = nil
+		}
+	}
 	if verifyErr != nil {
 		if (errors.Is(verifyErr, ErrTampered) || errors.Is(verifyErr, ErrUnsealed)) && v.onTamper != nil {
 			v.onTamper(ctx, digest, verifyErr)
@@ -130,6 +179,23 @@ func (v *MountVerifier) VerifyBeforeMount(ctx context.Context, digest string) (V
 		Meta:    meta,
 	}
 	return res, nil
+}
+
+func (v *MountVerifier) emitWarning(ctx context.Context, digest, detail string) {
+	if v.logger != nil {
+		v.logger.Warn("layer stat marker mismatch resolved via full tree verification",
+			slog.String("layer_digest", digest),
+			slog.String("detail", detail),
+		)
+	} else if v.onWarn == nil {
+		slog.Default().Warn("layer stat marker mismatch resolved via full tree verification",
+			slog.String("layer_digest", digest),
+			slog.String("detail", detail),
+		)
+	}
+	if v.onWarn != nil {
+		v.onWarn(ctx, digest, detail)
+	}
 }
 
 // VerifyStackBeforeMount verifies an ordered [base, toolchain...] digest list before mount,
@@ -182,6 +248,11 @@ func (v *MountVerifier) VerifyCalls() int64 {
 // CacheHits returns the number of subsequent mounts served from the verified cache.
 func (v *MountVerifier) CacheHits() int64 {
 	return v.cacheHits.Load()
+}
+
+// FullVerifyFallbacks returns how many stat-marker mismatches triggered a VerifyFull fallback.
+func (v *MountVerifier) FullVerifyFallbacks() int64 {
+	return v.fullVerifyFallbacks.Load()
 }
 
 // LowerDirs returns the OverlayFS lowerdir list ordered top-to-bottom (most specific leftmost,

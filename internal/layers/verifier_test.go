@@ -1,10 +1,13 @@
 package layers_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -125,12 +128,21 @@ func TestMountVerifierRefusesTamperedAndUnsealedLayers(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		var warns atomic.Int32
 		restarted := layers.NewMountVerifier(ls, func(_ context.Context, digest string, _ error) {
 			alertedDigest = digest
 			alerts.Add(1)
+		}).SetWarnCallback(func(_ context.Context, _ string, _ string) {
+			warns.Add(1)
 		})
 		if _, err := restarted.VerifyBeforeMount(ctx, meta.Digest); !errors.Is(err, layers.ErrTampered) {
 			t.Fatalf("expected ErrTampered on tampered layer mount, got %v", err)
+		}
+		if restarted.FullVerifyFallbacks() != 1 {
+			t.Fatalf("expected VerifyFull fallback on modified content, got %d", restarted.FullVerifyFallbacks())
+		}
+		if warns.Load() != 0 {
+			t.Fatalf("expected 0 refresh warnings when VerifyFull fails, got %d", warns.Load())
 		}
 		if alerts.Load() != 1 || alertedDigest != meta.Digest {
 			t.Fatalf("expected 1 tamper callback for %s, got count=%d digest=%q", meta.Digest, alerts.Load(), alertedDigest)
@@ -138,6 +150,78 @@ func TestMountVerifierRefusesTamperedAndUnsealedLayers(t *testing.T) {
 		// Failed verification must never populate cache.
 		if _, err := restarted.VerifyBeforeMount(ctx, meta.Digest); !errors.Is(err, layers.ErrTampered) {
 			t.Fatalf("expected second mount attempt after tamper to also refuse, got %v", err)
+		}
+	})
+
+	t.Run("accept_ctime_only_change_refreshes_marker_and_logs_warning", func(t *testing.T) {
+		ls, _ := openTestLayerStore(t, false)
+		st, err := ls.NewStage("ctime-only")
+		if err != nil {
+			t.Fatal(err)
+		}
+		populateSampleTree(t, st.DiffDir, false)
+		meta, err := ls.Seal(ctx, st, layers.SealInput{Name: "base", Version: "1.0.0", Kind: layers.KindBase})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		diffDir, err := ls.DiffDir(meta.Digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Creating and removing a hardlink on the same filesystem updates inode ctime without
+		// touching file content, permissions, owner, or mtime.
+		time.Sleep(5 * time.Millisecond)
+		linkPath := filepath.Join(filepath.Dir(ls.LayersDir()), "tmp-hardlink-ctime")
+		if err := os.Link(filepath.Join(diffDir, "etc", "os-release"), linkPath); err != nil {
+			t.Fatalf("hardlink sealed file for ctime test: %v", err)
+		}
+		if err := os.Remove(linkPath); err != nil {
+			t.Fatalf("remove temp hardlink: %v", err)
+		}
+
+		var alerts, warns atomic.Int32
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+		v1 := layers.NewMountVerifier(ls, func(_ context.Context, _ string, _ error) {
+			alerts.Add(1)
+		}).SetLogger(logger).SetWarnCallback(func(_ context.Context, digest, detail string) {
+			warns.Add(1)
+			if digest != meta.Digest || detail == "" {
+				t.Errorf("unexpected warn callback args: digest=%q detail=%q", digest, detail)
+			}
+		})
+
+		got, err := v1.VerifyBeforeMount(ctx, meta.Digest)
+		if err != nil {
+			t.Fatalf("expected ctime-only change to pass via VerifyFull fallback, got: %v", err)
+		}
+		if got.Digest != meta.Digest {
+			t.Fatalf("digest mismatch: got %q want %q", got.Digest, meta.Digest)
+		}
+		if v1.FullVerifyFallbacks() != 1 {
+			t.Fatalf("expected 1 VerifyFull fallback, got %d", v1.FullVerifyFallbacks())
+		}
+		if alerts.Load() != 0 {
+			t.Fatalf("expected 0 tamper alerts on ctime-only change, got %d", alerts.Load())
+		}
+		if warns.Load() != 1 || !strings.Contains(logBuf.String(), "stat marker mismatch resolved via full tree verification") {
+			t.Fatalf("expected warning callback & log entry, got warns=%d log=%q", warns.Load(), logBuf.String())
+		}
+
+		// After marker refresh, a restarted verifier should pass VerifyFast directly without fallback.
+		v2 := layers.NewMountVerifier(ls, func(_ context.Context, _ string, _ error) {
+			alerts.Add(1)
+		})
+		if _, err := v2.VerifyBeforeMount(ctx, meta.Digest); err != nil {
+			t.Fatalf("post-refresh VerifyBeforeMount failed: %v", err)
+		}
+		if v2.FullVerifyFallbacks() != 0 {
+			t.Fatalf("expected 0 VerifyFull fallbacks after .sealed marker refresh, got %d", v2.FullVerifyFallbacks())
+		}
+		if alerts.Load() != 0 {
+			t.Fatalf("expected 0 tamper alerts after marker refresh, got %d", alerts.Load())
 		}
 	})
 
