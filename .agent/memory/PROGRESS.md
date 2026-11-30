@@ -38,8 +38,8 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 
 ## Phase S3 — Sandbox runtime (`phase/03-runtime`)
 - [x] **S029** `feat(overlay): add overlay mount manager` (2026-11-30, `0096e2e`)
-- [x] **S030** `feat(sandbox): add sandbox model, validation and create/delete API` (2026-11-30)
-- [ ] **S031** `feat(userns): add subid pool allocator and namespace setup`
+- [x] **S030** `feat(sandbox): add sandbox model, validation and create/delete API` (2026-11-30, `40c3361`)
+- [x] **S031** `feat(userns): add subid pool allocator and namespace setup` (2026-11-30)
 - [ ] **S032** `feat(oci): add OCI bundle generator with hardened defaults`
 - [ ] **S033** `feat(runtime): add runtime driver interface with crun/runc implementation`
 - [ ] **S034** `feat(init): add strata-init PID1 with user setup and zombie reaping`

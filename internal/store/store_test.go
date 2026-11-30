@@ -51,6 +51,7 @@ func TestOpenAndMigrateEmptyDB(t *testing.T) {
 		"ipam",
 		"audit",
 		"sandbox_mounts",
+		"subid_allocations",
 	}
 	for _, tbl := range requiredTables {
 		ok, err := st.TableExists(ctx, tbl)
@@ -66,8 +67,8 @@ func TestOpenAndMigrateEmptyDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppliedMigrations failed: %v", err)
 	}
-	if len(applied) < 2 || applied[0].Version != 1 || applied[1].Version != 2 {
-		t.Fatalf("applied migrations = %+v, want versions 1, 2, ...", applied)
+	if len(applied) < 3 || applied[0].Version != 1 || applied[1].Version != 2 || applied[2].Version != 3 {
+		t.Fatalf("applied migrations = %+v, want versions 1, 2, 3, ...", applied)
 	}
 
 	// Re-running Migrate must be idempotent.

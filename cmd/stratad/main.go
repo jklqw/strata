@@ -24,6 +24,7 @@ import (
 	"github.com/jklqw/strata/internal/log"
 	"github.com/jklqw/strata/internal/sandbox"
 	"github.com/jklqw/strata/internal/store"
+	"github.com/jklqw/strata/internal/userns"
 )
 
 var version = "dev"
@@ -119,11 +120,21 @@ func run(args []string) error {
 		return fmt.Errorf("init image builder: %w", err)
 	}
 
+	usernsPool, err := userns.NewPool(userns.PoolOptions{
+		DB:           st,
+		Pool:         cfg.Userns.Pool,
+		SandboxesDir: cfg.SandboxesDir(),
+	})
+	if err != nil {
+		return fmt.Errorf("init userns pool: %w", err)
+	}
+
 	sbxMgr, err := sandbox.NewManager(sandbox.Options{
 		Config:   cfg,
 		DB:       st,
 		Registry: imageReg,
 		Bus:      bus,
+		Userns:   usernsPool,
 	})
 	if err != nil {
 		return fmt.Errorf("init sandbox manager: %w", err)
