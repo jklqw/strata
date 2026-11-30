@@ -375,8 +375,10 @@ func lookPathSys(name string) (string, error) {
 	return "", fmt.Errorf("%s not found in PATH or system sbin dirs", name)
 }
 
+const defaultProbeCmdTimeout = 30 * time.Second
+
 func runCmd(ctx context.Context, bin string, args ...string) (string, error) {
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, defaultProbeCmdTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, bin, args...) // #nosec G204 -- fixed internal host probe tools
 	out, err := cmd.CombinedOutput()
