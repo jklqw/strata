@@ -13,25 +13,44 @@ import (
 	"time"
 
 	"github.com/jklqw/strata/internal/api"
+	"github.com/jklqw/strata/internal/cgroup"
 	"github.com/jklqw/strata/internal/oci"
 	"github.com/jklqw/strata/internal/overlay"
 	"github.com/jklqw/strata/internal/sandbox"
 	"github.com/jklqw/strata/internal/store"
 )
 
-// ControllerOptions configures minimal start/stop/exec runtime coordination (S033; expanded in S036).
+// CgroupManager abstracts per-sandbox cgroups v2 lifecycle controls (implemented by *cgroup.Manager).
+type CgroupManager interface {
+	RelativePath(sandboxID string) string
+	Prepare(ctx context.Context, sandboxID string, limits sandbox.Limits) error
+	ApplyLimits(ctx context.Context, sandboxID string, limits sandbox.Limits) error
+	Freeze(ctx context.Context, sandboxID string) error
+	Thaw(ctx context.Context, sandboxID string) error
+	WatchOOM(ownerID, sandboxID string) error
+	UnwatchOOM(sandboxID string)
+	Destroy(ctx context.Context, sandboxID string) error
+	ListScopes(ctx context.Context) ([]string, error)
+	Close() error
+}
+
+var _ CgroupManager = (*cgroup.Manager)(nil)
+
+// ControllerOptions configures runtime coordination across overlays, cgroups, OCI bundles, and driver.
 type ControllerOptions struct {
 	DB        *store.Store
 	Sandboxes *sandbox.Manager
 	Overlays  *overlay.Manager
+	Cgroups   CgroupManager
 	Driver    Driver
 }
 
-// Controller orchestrates sandbox start/stop across overlay, OCI bundle generation, and Driver calls.
+// Controller orchestrates sandbox lifecycle across overlay, cgroups, OCI bundle generation, and Driver calls.
 type Controller struct {
 	db        *store.Store
 	sandboxes *sandbox.Manager
 	overlays  *overlay.Manager
+	cgroups   CgroupManager
 	driver    Driver
 
 	mu    sync.Mutex
@@ -47,6 +66,7 @@ func NewController(opts ControllerOptions) (*Controller, error) {
 		db:        opts.DB,
 		sandboxes: opts.Sandboxes,
 		overlays:  opts.Overlays,
+		cgroups:   opts.Cgroups,
 		driver:    opts.Driver,
 		locks:     make(map[string]*sync.Mutex),
 	}, nil
@@ -55,6 +75,14 @@ func NewController(opts ControllerOptions) (*Controller, error) {
 // Driver returns the active OCI runtime Driver.
 func (c *Controller) Driver() Driver {
 	return c.driver
+}
+
+// Close releases background controller resources (such as cgroup OOM watchers).
+func (c *Controller) Close() error {
+	if c.cgroups != nil {
+		return c.cgroups.Close()
+	}
+	return nil
 }
 
 func (c *Controller) lockSandbox(id string) func() {
@@ -69,8 +97,8 @@ func (c *Controller) lockSandbox(id string) func() {
 	return l.Unlock
 }
 
-// Start mounts verified overlay layers, renders the hardened OCI bundle, creates & starts the container,
-// and rolls back all resources if any step fails (R10).
+// Start mounts verified overlay layers, prepares cgroups v2, renders the hardened OCI bundle,
+// creates & starts the container, starts OOM watching, and rolls back all resources on any failure (R10).
 func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
@@ -126,16 +154,29 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 		_ = c.overlays.UnmountSandbox(context.WithoutCancel(ctx), sb.ID, sbDir)
 	})
 
-	// 2. Render hardened OCI bundle/config.json and /etc/{hostname,hosts,resolv.conf}.
+	// 2. Prepare per-sandbox cgroup v2 scope & resource limits (if cgroups manager is wired).
+	cgroupsPath := ""
+	if c.cgroups != nil {
+		if err := c.cgroups.Prepare(ctx, sb.ID, sb.Limits); err != nil {
+			return nil, fmt.Errorf("prepare cgroup: %w", err)
+		}
+		cgroupsPath = c.cgroups.RelativePath(sb.ID)
+		rollbacks = append(rollbacks, func() {
+			_ = c.cgroups.Destroy(context.WithoutCancel(ctx), sb.ID)
+		})
+	}
+
+	// 3. Render hardened OCI bundle/config.json and /etc/{hostname,hosts,resolv.conf}.
 	bundle, err := oci.Generate(oci.BundleInput{
-		SandboxID:  sb.ID,
-		SandboxDir: sbDir,
-		Username:   sb.Username,
-		UID:        sb.UID,
-		Hostname:   sb.Name,
-		UIDBase:    sb.UsernsUIDBase,
-		Limits:     sb.Limits,
-		Env:        sb.Env,
+		SandboxID:   sb.ID,
+		SandboxDir:  sbDir,
+		Username:    sb.Username,
+		UID:         sb.UID,
+		Hostname:    sb.Name,
+		UIDBase:     sb.UsernsUIDBase,
+		Limits:      sb.Limits,
+		Env:         sb.Env,
+		CgroupsPath: cgroupsPath,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("generate OCI bundle: %w", err)
@@ -146,7 +187,7 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 	consoleOffset := fileSizeOrZero(consoleLog)
 	nowNS := time.Now().UTC().UnixNano()
 
-	// 3. Record runtime_containers intent BEFORE invoking external runtime CLI (crash recovery).
+	// 4. Record runtime_containers intent BEFORE invoking external runtime CLI (crash recovery).
 	if err := c.upsertRuntimeRecord(ctx, sb.ID, bundle.BundleDir, pidFile, consoleLog, 0, StatusCreating, nowNS); err != nil {
 		return nil, fmt.Errorf("record runtime container intent: %w", err)
 	}
@@ -155,7 +196,7 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 		_ = c.deleteRuntimeRecord(context.WithoutCancel(ctx), sb.ID)
 	})
 
-	// 4. Create & start OCI container.
+	// 5. Create & start OCI container.
 	if err := c.driver.Create(ctx, CreateOptions{
 		ContainerID:    sb.ID,
 		BundleDir:      bundle.BundleDir,
@@ -174,6 +215,19 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 		return nil, err
 	}
 
+	if c.cgroups != nil {
+		// Re-apply cgroup limits after OCI create/start in case runtime adjusted defaults, and attach OOM watcher.
+		if err := c.cgroups.ApplyLimits(ctx, sb.ID, sb.Limits); err != nil {
+			return nil, fmt.Errorf("apply cgroup limits after start: %w", err)
+		}
+		if err := c.cgroups.WatchOOM(sb.OwnerID, sb.ID); err != nil {
+			return nil, fmt.Errorf("start OOM watcher: %w", err)
+		}
+		rollbacks = append(rollbacks, func() {
+			c.cgroups.UnwatchOOM(sb.ID)
+		})
+	}
+
 	pid := 0
 	if st, sErr := c.driver.State(ctx, sb.ID); sErr == nil {
 		pid = st.PID
@@ -190,7 +244,7 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 	return updated, nil
 }
 
-// Stop terminates the sandbox container, removes OCI state, unmounts overlay/idmaps, and marks it stopped.
+// Stop terminates the sandbox container, removes OCI state, destroys cgroups, unmounts overlay/idmaps, and marks stopped.
 func (c *Controller) Stop(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
@@ -208,6 +262,11 @@ func (c *Controller) Stop(ctx context.Context, sandboxID string) (*sandbox.Sandb
 		if _, err := c.sandboxes.UpdateState(ctx, sandboxID, sandbox.StateStopping); err != nil {
 			return nil, err
 		}
+	}
+
+	if c.cgroups != nil {
+		c.cgroups.UnwatchOOM(sandboxID)
+		_ = c.cgroups.Thaw(ctx, sandboxID)
 	}
 
 	var stopErrs []string
@@ -228,6 +287,11 @@ func (c *Controller) Stop(ctx context.Context, sandboxID string) (*sandbox.Sandb
 	}
 	if err := c.deleteRuntimeRecord(ctx, sandboxID); err != nil {
 		stopErrs = append(stopErrs, err.Error())
+	}
+	if c.cgroups != nil {
+		if err := c.cgroups.Destroy(ctx, sandboxID); err != nil {
+			stopErrs = append(stopErrs, err.Error())
+		}
 	}
 	if err := c.overlays.UnmountSandbox(ctx, sandboxID, sbDir); err != nil {
 		stopErrs = append(stopErrs, err.Error())

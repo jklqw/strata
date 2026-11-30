@@ -367,3 +367,85 @@ func TestCreateLayoutProjIDUIDSoftDeletePurgeAndAPI(t *testing.T) {
 		t.Fatalf("expected 2 active sandboxes for u_alice, got %d", len(listResp.Sandboxes))
 	}
 }
+
+type stubLimitsApplier struct {
+	calls []struct {
+		id     string
+		limits sandbox.Limits
+	}
+	err error
+}
+
+func (s *stubLimitsApplier) ApplyLimits(_ context.Context, sandboxID string, limits sandbox.Limits) error {
+	s.calls = append(s.calls, struct {
+		id     string
+		limits sandbox.Limits
+	}{id: sandboxID, limits: limits})
+	return s.err
+}
+
+func TestUpdateLiveLimitsApplier(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mgr, _, _, _ := setupSandboxTestEnv(t)
+
+	applier := &stubLimitsApplier{}
+	mgr.SetLimitsApplier(applier)
+
+	sb, err := mgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID:  "u_live",
+		Name:     "live-box",
+		Username: "alice",
+		Image:    "ubuntu-24.04@1.0.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Stopped sandbox update must NOT call live limits applier.
+	lim1 := sandbox.Limits{MemoryMB: 1024, CPUMillis: 500, CPUBurstMillis: 1000, PIDs: 128, DiskMB: 1024}
+	if _, err := mgr.Update(ctx, sb.ID, sandbox.UpdateRequest{Limits: &lim1}); err != nil {
+		t.Fatalf("Update stopped failed: %v", err)
+	}
+	if len(applier.calls) != 0 {
+		t.Fatalf("expected 0 live limit calls while stopped, got %d", len(applier.calls))
+	}
+
+	// Running sandbox update MUST invoke live limits applier.
+	if _, err := mgr.UpdateState(ctx, sb.ID, sandbox.StateRunning); err != nil {
+		t.Fatal(err)
+	}
+	lim2 := sandbox.Limits{MemoryMB: 2048, CPUMillis: 1000, CPUBurstMillis: 1500, PIDs: 256, DiskMB: 2048}
+	if _, err := mgr.Update(ctx, sb.ID, sandbox.UpdateRequest{Limits: &lim2}); err != nil {
+		t.Fatalf("Update running failed: %v", err)
+	}
+	if len(applier.calls) != 1 || applier.calls[0].id != sb.ID || applier.calls[0].limits.MemoryMB != 2048 {
+		t.Fatalf("unexpected live limit calls after running update: %+v", applier.calls)
+	}
+
+	// Paused sandbox update MUST invoke live limits applier too.
+	if _, err := mgr.UpdateState(ctx, sb.ID, sandbox.StatePaused); err != nil {
+		t.Fatal(err)
+	}
+	lim3 := sandbox.Limits{MemoryMB: 1536, CPUMillis: 750, CPUBurstMillis: 1000, PIDs: 192, DiskMB: 2048}
+	if _, err := mgr.Update(ctx, sb.ID, sandbox.UpdateRequest{Limits: &lim3}); err != nil {
+		t.Fatalf("Update paused failed: %v", err)
+	}
+	if len(applier.calls) != 2 || applier.calls[1].limits.MemoryMB != 1536 {
+		t.Fatalf("unexpected live limit calls after paused update: %+v", applier.calls)
+	}
+
+	// If ApplyLimits fails, SQLite transaction rolls back so persisted limits remain lim3.
+	applier.err = errors.New("cgroup write failure")
+	lim4 := sandbox.Limits{MemoryMB: 512, CPUMillis: 250, PIDs: 64, DiskMB: 2048}
+	if _, err := mgr.Update(ctx, sb.ID, sandbox.UpdateRequest{Limits: &lim4}); err == nil {
+		t.Fatal("expected Update to fail when ApplyLimits errors")
+	}
+	after, err := mgr.Get(ctx, sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Limits.MemoryMB != 1536 || after.Limits.PIDs != 192 {
+		t.Fatalf("expected DB rollback on ApplyLimits error, got limits=%+v", after.Limits)
+	}
+}

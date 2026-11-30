@@ -430,3 +430,173 @@ func TestControllerStartFailureRollsBackOverlayAndContainer(t *testing.T) {
 		t.Fatalf("sandbox state after rollback = %q, want stopped", after.State)
 	}
 }
+
+type stubCgroupManager struct {
+	prepared  []string
+	applied   []string
+	watched   []string
+	unwatched []string
+	frozen    []string
+	thawed    []string
+	destroyed []string
+	scopes    []string
+	freezeErr error
+	thawErr   error
+}
+
+func (s *stubCgroupManager) RelativePath(sandboxID string) string {
+	return "/strata.slice/" + sandboxID + ".scope"
+}
+
+func (s *stubCgroupManager) Prepare(_ context.Context, sandboxID string, _ sandbox.Limits) error {
+	s.prepared = append(s.prepared, sandboxID)
+	s.scopes = append(s.scopes, sandboxID)
+	return nil
+}
+
+func (s *stubCgroupManager) ApplyLimits(_ context.Context, sandboxID string, _ sandbox.Limits) error {
+	s.applied = append(s.applied, sandboxID)
+	return nil
+}
+
+func (s *stubCgroupManager) Freeze(_ context.Context, sandboxID string) error {
+	if s.freezeErr != nil {
+		return s.freezeErr
+	}
+	s.frozen = append(s.frozen, sandboxID)
+	return nil
+}
+
+func (s *stubCgroupManager) Thaw(_ context.Context, sandboxID string) error {
+	if s.thawErr != nil {
+		return s.thawErr
+	}
+	s.thawed = append(s.thawed, sandboxID)
+	return nil
+}
+
+func (s *stubCgroupManager) WatchOOM(_, sandboxID string) error {
+	s.watched = append(s.watched, sandboxID)
+	return nil
+}
+
+func (s *stubCgroupManager) UnwatchOOM(sandboxID string) {
+	s.unwatched = append(s.unwatched, sandboxID)
+}
+
+func (s *stubCgroupManager) Destroy(_ context.Context, sandboxID string) error {
+	s.destroyed = append(s.destroyed, sandboxID)
+	var kept []string
+	for _, sc := range s.scopes {
+		if sc != sandboxID {
+			kept = append(kept, sc)
+		}
+	}
+	s.scopes = kept
+	return nil
+}
+
+func (s *stubCgroupManager) ListScopes(_ context.Context) ([]string, error) {
+	return append([]string(nil), s.scopes...), nil
+}
+
+func (s *stubCgroupManager) Close() error { return nil }
+
+func TestControllerStartFailureRollsBackCgroups(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(filepath.Join(tmp, "layers"), func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				_ = os.Chmod(p, 0o755)
+			}
+			return nil
+		})
+	})
+
+	cfg := config.Default()
+	cfg.DataDir = tmp
+	cfg.Runtime.Root = filepath.Join(tmp, "rt")
+
+	st, err := store.Open(ctx, cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	ls, err := layers.NewStore(layers.Options{LayersDir: cfg.LayersDir(), TmpDir: cfg.TmpDir(), DB: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stg, err := ls.NewStage("base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseMeta, err := ls.Seal(ctx, stg, layers.SealInput{Name: "base", Version: "1.0.0", Kind: layers.KindBase})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := images.NewRegistry(images.Options{ImagesDir: cfg.ImagesDir(), LayerStore: ls, DB: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Register(ctx, images.RegisterInput{
+		Name: "ubuntu-24.04", Version: "1.0.0", LayerDigests: []string{baseMeta.Digest},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mOps := &stubMountOps{}
+	ovMgr, err := overlay.NewManager(overlay.Options{DB: st, Registry: reg, Ops: mOps})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sbxMgr, err := sandbox.NewManager(sandbox.Options{Config: cfg, DB: st, Registry: reg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb, err := sbxMgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID:  "u_cg_rb",
+		Name:     "cg-rb-box",
+		Username: "alice",
+		Image:    "ubuntu-24.04@1.0.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cgStub := &stubCgroupManager{}
+	fakeBin := writeFakeRuntimeScript(t, tmp, filepath.Join(tmp, "argv.log"), filepath.Join(tmp, "sleep.pid"))
+	baseDrv, err := runtime.NewCrunRuncDriver(runtime.CrunRuncOptions{Driver: runtime.DriverCrun, Binary: fakeBin, RootDir: cfg.Runtime.Root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failDrv := &failingStartDriver{Driver: baseDrv}
+
+	ctrl, err := runtime.NewController(runtime.ControllerOptions{
+		DB:        st,
+		Sandboxes: sbxMgr,
+		Overlays:  ovMgr,
+		Cgroups:   cgStub,
+		Driver:    failDrv,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ctrl.Start(ctx, sb.ID); err == nil {
+		t.Fatal("expected Start to fail on simulated Start error")
+	}
+
+	if !slices.Equal(cgStub.prepared, []string{sb.ID}) {
+		t.Fatalf("expected cgroup Prepare(%s), got %v", sb.ID, cgStub.prepared)
+	}
+	if !slices.Equal(cgStub.destroyed, []string{sb.ID}) {
+		t.Fatalf("expected rollback cgroup Destroy(%s), got %v", sb.ID, cgStub.destroyed)
+	}
+	if len(cgStub.scopes) != 0 {
+		t.Fatalf("expected zero remaining scopes after rollback, got %v", cgStub.scopes)
+	}
+}

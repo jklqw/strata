@@ -20,20 +20,22 @@ import (
 
 // Options configures a sandbox Manager.
 type Options struct {
-	Config   *config.Config
-	DB       *store.Store
-	Registry *images.Registry
-	Bus      *events.Bus
-	Userns   UIDRangeAllocator
+	Config        *config.Config
+	DB            *store.Store
+	Registry      *images.Registry
+	Bus           *events.Bus
+	Userns        UIDRangeAllocator
+	LimitsApplier LiveLimitsApplier
 }
 
 // Manager manages sandbox persistence, §9.1 validation, rooted directory layouts, and CRUD lifecycle.
 type Manager struct {
-	cfg      *config.Config
-	db       *store.Store
-	registry *images.Registry
-	bus      *events.Bus
-	userns   UIDRangeAllocator
+	cfg           *config.Config
+	db            *store.Store
+	registry      *images.Registry
+	bus           *events.Bus
+	userns        UIDRangeAllocator
+	limitsApplier LiveLimitsApplier
 }
 
 // NewManager constructs a sandbox Manager.
@@ -45,17 +47,23 @@ func NewManager(opts Options) (*Manager, error) {
 		return nil, errors.New("sandbox manager requires non-nil sqlite store")
 	}
 	return &Manager{
-		cfg:      opts.Config,
-		db:       opts.DB,
-		registry: opts.Registry,
-		bus:      opts.Bus,
-		userns:   opts.Userns,
+		cfg:           opts.Config,
+		db:            opts.DB,
+		registry:      opts.Registry,
+		bus:           opts.Bus,
+		userns:        opts.Userns,
+		limitsApplier: opts.LimitsApplier,
 	}, nil
 }
 
 // SetUsernsAllocator sets the subid range allocator (used when wiring S031 pool after Manager creation).
 func (m *Manager) SetUsernsAllocator(alloc UIDRangeAllocator) {
 	m.userns = alloc
+}
+
+// SetLimitsApplier sets the live cgroup limits applier (used when wiring S035 cgroup Manager).
+func (m *Manager) SetLimitsApplier(applier LiveLimitsApplier) {
+	m.limitsApplier = applier
 }
 
 // SandboxDir returns the host root directory path for sandbox id.
@@ -513,6 +521,11 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (*Sa
 			string(envJSON), string(hooksJSON), ka, sb.UpdatedAt.UnixNano(), sb.ID,
 		); err != nil {
 			return fmt.Errorf("update sandbox: %w", err)
+		}
+		if req.Limits != nil && m.limitsApplier != nil && (sb.State == StateRunning || sb.State == StatePaused) {
+			if lErr := m.limitsApplier.ApplyLimits(ctx, sb.ID, sb.Limits); lErr != nil {
+				return fmt.Errorf("apply live limits: %w", lErr)
+			}
 		}
 		updated = sb
 		return nil

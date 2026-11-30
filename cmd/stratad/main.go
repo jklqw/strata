@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jklqw/strata/internal/api"
+	"github.com/jklqw/strata/internal/cgroup"
 	"github.com/jklqw/strata/internal/config"
 	"github.com/jklqw/strata/internal/events"
 	"github.com/jklqw/strata/internal/host"
@@ -69,6 +70,10 @@ func run(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	if err := os.MkdirAll(cfg.DataDir, 0o711); err != nil { // #nosec G301 -- 0711 allows mapped userns UID traversal to rootfs without directory listing
+		return fmt.Errorf("create data dir: %w", err)
+	}
 
 	st, err := store.Open(ctx, cfg.DBPath())
 	if err != nil {
@@ -130,6 +135,19 @@ func run(args []string) error {
 		return fmt.Errorf("init overlay manager: %w", err)
 	}
 
+	cgMgr, err := cgroup.NewManager(cgroup.Options{
+		DataDir: cfg.DataDir,
+		Bus:     bus,
+		Logger:  logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init cgroup manager: %w", err)
+	}
+	defer func() { _ = cgMgr.Close() }()
+	if pErr := cgMgr.ProtectDaemon(64 * 1024 * 1024); pErr != nil {
+		logger.Warn("unable to place stratad into protected cgroup slice", slog.String("error", pErr.Error()))
+	}
+
 	usernsPool, err := userns.NewPool(userns.PoolOptions{
 		DB:           st,
 		Pool:         cfg.Userns.Pool,
@@ -140,11 +158,12 @@ func run(args []string) error {
 	}
 
 	sbxMgr, err := sandbox.NewManager(sandbox.Options{
-		Config:   cfg,
-		DB:       st,
-		Registry: imageReg,
-		Bus:      bus,
-		Userns:   usernsPool,
+		Config:        cfg,
+		DB:            st,
+		Registry:      imageReg,
+		Bus:           bus,
+		Userns:        usernsPool,
+		LimitsApplier: cgMgr,
 	})
 	if err != nil {
 		return fmt.Errorf("init sandbox manager: %w", err)
@@ -166,11 +185,13 @@ func run(args []string) error {
 		DB:        st,
 		Sandboxes: sbxMgr,
 		Overlays:  overlayMgr,
+		Cgroups:   cgMgr,
 		Driver:    rtDriver,
 	})
 	if err != nil {
 		return fmt.Errorf("init runtime controller: %w", err)
 	}
+	defer func() { _ = rtCtrl.Close() }()
 
 	runner, err := jobs.NewRunner(jobs.RunnerOptions{
 		Store:   st,

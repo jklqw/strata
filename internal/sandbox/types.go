@@ -141,3 +141,8 @@ type UIDRangeAllocator interface {
 	Allocate(ctx context.Context, sandboxID string) (slot int64, uidBase uint32, err error)
 	Release(ctx context.Context, sandboxID string) error
 }
+
+// LiveLimitsApplier updates kernel resource limits for active running or paused sandboxes (S035).
+type LiveLimitsApplier interface {
+	ApplyLimits(ctx context.Context, sandboxID string, limits Limits) error
+}
