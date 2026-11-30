@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -71,6 +72,8 @@ func run(args []string) error {
 	}
 	defer func() { _ = st.Close() }()
 
+	bus := events.NewBus(st, cfg.Events.Ring)
+
 	layerStore, err := layers.NewStore(layers.Options{
 		LayersDir: cfg.LayersDir(),
 		TmpDir:    cfg.TmpDir(),
@@ -80,10 +83,26 @@ func run(args []string) error {
 		return fmt.Errorf("init layer store: %w", err)
 	}
 
+	mountVerifier := layers.NewMountVerifier(layerStore, func(cbCtx context.Context, digest string, verifyErr error) {
+		logger.Error("SECURITY: refusing mount of tampered or unsealed layer",
+			slog.String("layer_digest", digest),
+			slog.String("error", verifyErr.Error()),
+		)
+		payload, _ := json.Marshal(map[string]string{
+			"layer_digest": digest,
+			"error":        verifyErr.Error(),
+		})
+		_, _ = bus.Publish(cbCtx, events.Event{
+			Type:    events.EventLayerTampered,
+			Payload: payload,
+		})
+	})
+
 	imageReg, err := images.NewRegistry(images.Options{
 		ImagesDir:  cfg.ImagesDir(),
 		LayerStore: layerStore,
 		DB:         st,
+		Verifier:   mountVerifier,
 	})
 	if err != nil {
 		return fmt.Errorf("init image registry: %w", err)
@@ -98,8 +117,6 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("init image builder: %w", err)
 	}
-
-	bus := events.NewBus(st, cfg.Events.Ring)
 
 	runner, err := jobs.NewRunner(jobs.RunnerOptions{
 		Store:   st,

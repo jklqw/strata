@@ -24,6 +24,7 @@ type Options struct {
 	ImagesDir  string
 	LayerStore *layers.Store
 	DB         *store.Store
+	Verifier   *layers.MountVerifier
 }
 
 // GCResult summarizes layers removed during explicit image garbage collection.
@@ -36,6 +37,7 @@ type Registry struct {
 	imagesDir  string
 	layerStore *layers.Store
 	db         *store.Store
+	verifier   *layers.MountVerifier
 }
 
 // NewRegistry initializes an image Registry under opts.ImagesDir.
@@ -51,11 +53,21 @@ func NewRegistry(opts Options) (*Registry, error) {
 	if err := os.MkdirAll(imagesDir, 0o755); err != nil { // #nosec G301 -- traverses images/<name>/<version>.json
 		return nil, fmt.Errorf("create images directory %q: %w", imagesDir, err)
 	}
+	verifier := opts.Verifier
+	if verifier == nil {
+		verifier = layers.NewMountVerifier(opts.LayerStore, nil)
+	}
 	return &Registry{
 		imagesDir:  imagesDir,
 		layerStore: opts.LayerStore,
 		db:         opts.DB,
+		verifier:   verifier,
 	}, nil
+}
+
+// Verifier returns the MountVerifier used for pre-mount layer integrity checks.
+func (r *Registry) Verifier() *layers.MountVerifier {
+	return r.verifier
 }
 
 // Register validates and persists an ordered [base, toolchains...] image manifest.
@@ -328,7 +340,100 @@ func (r *Registry) GC(ctx context.Context) (GCResult, error) {
 	if err != nil {
 		return GCResult{}, err
 	}
+	if r.verifier != nil {
+		for _, d := range deleted {
+			r.verifier.Invalidate(d)
+		}
+	}
 	return GCResult{DeletedLayers: deleted}, nil
+}
+
+// ResolveToolchain resolves a toolchain specifier ("name", "name@version", or 64-char digest)
+// to a stored toolchain layer Meta without yet trusting its on-disk tree (verified in PrepareMount).
+func (r *Registry) ResolveToolchain(ctx context.Context, rawRef string) (layers.Meta, error) {
+	trimmed := strings.TrimSpace(rawRef)
+	if layers.ValidateDigest(trimmed) == nil {
+		all, err := r.layerStore.List(ctx)
+		if err != nil {
+			return layers.Meta{}, err
+		}
+		for _, m := range all {
+			if m.Digest == trimmed {
+				if m.Kind != layers.KindToolchain {
+					return layers.Meta{}, fmt.Errorf("%w: layer %s has kind %q, want %q", ErrInvalidLayers, trimmed, m.Kind, layers.KindToolchain)
+				}
+				return m, nil
+			}
+		}
+		return layers.Meta{}, fmt.Errorf("%w: toolchain digest %s", layers.ErrNotFound, trimmed)
+	}
+
+	ref, err := ParseRef(trimmed)
+	if err != nil {
+		return layers.Meta{}, err
+	}
+	all, err := r.layerStore.List(ctx)
+	if err != nil {
+		return layers.Meta{}, err
+	}
+	var matches []layers.Meta
+	for _, m := range all {
+		if m.Kind != layers.KindToolchain || m.Name != ref.Name {
+			continue
+		}
+		if ref.HasVersion && m.Version != ref.Version {
+			continue
+		}
+		matches = append(matches, m)
+	}
+	if len(matches) == 0 {
+		return layers.Meta{}, fmt.Errorf("%w: toolchain %s", layers.ErrNotFound, trimmed)
+	}
+	slices.SortFunc(matches, func(a, b layers.Meta) int {
+		if c := CompareSemver(b.Version, a.Version); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Digest, b.Digest)
+	})
+	return matches[0], nil
+}
+
+// PrepareMount resolves imageRef and optional sandbox toolchains into an ordered [base, toolchains...]
+// stack, enforces <= MaxLayers (10), and verifies every layer via MountVerifier before returning
+// mountable diff paths. Any tampered or unsealed layer refuses the mount.
+func (r *Registry) PrepareMount(ctx context.Context, imageRef string, extraToolchains ...string) ([]layers.VerifiedMountLayer, error) {
+	m, err := r.Resolve(ctx, imageRef)
+	if err != nil {
+		return nil, err
+	}
+	if len(m.Layers) == 0 {
+		return nil, fmt.Errorf("%w: image %s has no layers", ErrInvalidLayers, m.Reference())
+	}
+
+	digests := make([]string, 0, len(m.Layers)+len(extraToolchains))
+	digests = append(digests, m.Layers...)
+	seen := make(map[string]struct{}, len(m.Layers)+len(extraToolchains))
+	for _, d := range m.Layers {
+		seen[d] = struct{}{}
+	}
+
+	for _, tcRef := range extraToolchains {
+		meta, err := r.ResolveToolchain(ctx, tcRef)
+		if err != nil {
+			return nil, fmt.Errorf("resolve toolchain %q: %w", tcRef, err)
+		}
+		if _, dup := seen[meta.Digest]; dup {
+			return nil, fmt.Errorf("%w: duplicate toolchain layer %q (%s)", ErrInvalidLayers, tcRef, meta.Digest)
+		}
+		seen[meta.Digest] = struct{}{}
+		digests = append(digests, meta.Digest)
+	}
+
+	if len(digests) > MaxLayers {
+		return nil, fmt.Errorf("%w: %d lower layers exceeds max %d", ErrTooManyLayers, len(digests), MaxLayers)
+	}
+
+	return r.verifier.VerifyStackBeforeMount(ctx, digests)
 }
 
 func (r *Registry) ensureNotUsedBySandbox(ctx context.Context, m Manifest) error {
