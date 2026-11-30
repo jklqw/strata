@@ -1,0 +1,28 @@
+api_version: strata.image/v1
+kind: toolchain
+name: node-lts
+version: "24.22.3"
+
+toolchain:
+  target_dir: /opt/strata/toolchains/node-lts
+  profile_d_name: strata-node-lts.sh
+  profile_d_script: |
+    export PATH="/opt/strata/toolchains/node-lts/bin${PATH:+:${PATH}}"
+  artifacts:
+    - arch: amd64
+      url: https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz
+      sha256: 4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb
+      sha256_source: https://nodejs.org/dist/latest-krypton/SHASUMS256.txt
+      filename: node-v24.22.3-linux-x64.tar.xz
+    - arch: arm64
+      url: https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-arm64.tar.xz
+      sha256: 6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c
+      sha256_source: https://nodejs.org/dist/latest-krypton/SHASUMS256.txt
+      filename: node-v24.22.3-linux-arm64.tar.xz
+  install_commands:
+    - tar --no-same-owner -xJf "${STRATA_DOWNLOAD_DIR}/${STRATA_ARCHIVE_0}" --strip-components=1 -C "${STRATA_TARGET_DIR}"
+  smoke_command: node --version && npm --version
+
+labels:
+  strata.toolchain.name: node-lts
+  strata.toolchain.version: "24.22.3"

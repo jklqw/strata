@@ -14,8 +14,8 @@
 - **Repository:** `strata` (greenfield Go single-host sandbox engine).
 - **Current branch:** `phase/02-images` (branched from `main` at `299c003` / tag `phase-01-done`).
 - **Current phase:** Phase S2 — Images & layers (`S021`–`S028`).
-- **Completed:** Phase S0 (`phase-00-done`), Phase S1 (`S012`–`S020`, merged `299c003`, tagged `phase-01-done`), HK1 (`7f558d6`), HK2 (`d1b5e33`), `S021` (`e41637e`), `S022` (`ba204b4`), `S023` (`447f18c`), `S024` (`3f94a8e`), `S025`.
-- **Next:** **S026** (`feat(toolchains): add composable toolchain layer recipes`) on `phase/02-images`.
+- **Completed:** Phase S0 (`phase-00-done`), Phase S1 (`S012`–`S020`, merged `299c003`, tagged `phase-01-done`), HK1 (`7f558d6`), HK2 (`d1b5e33`), `S021` (`e41637e`), `S022` (`ba204b4`), `S023` (`447f18c`), `S024` (`3f94a8e`), `S025` (`f529043`), `S026`.
+- **Next:** **S027** (`feat(images): verify layer digests before mount`) on `phase/02-images`.
 - **Selected Core Stack (`ADR-0001`..`0010`):**
   - Runtime: **`crun` (`runc`-compatible) + per-sandbox `userns` + idmapped OverlayFS** (`21.7 ms` p50, `10.2 MiB PSS` at `N=20`); `runsc --overlay2=none` optional secondary driver.
   - Quotas: **Dual XFS `prjquota` IDs** (`upper+work` shared `proj_sys` to prevent `EXDEV`, `home` on `proj_home`, `ENOSPC` / `9.38 ms` O(1)).

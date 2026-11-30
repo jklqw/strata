@@ -19,6 +19,7 @@ import (
 var (
 	sharedBaseOnce   sync.Once
 	sharedBaseRoot   string
+	sharedBaseDB     *store.Store
 	sharedBaseStore  *layers.Store
 	sharedBaseReg    *images.Registry
 	sharedBaseResult BuildResult
@@ -28,6 +29,9 @@ var (
 
 func TestMain(m *testing.M) {
 	code := m.Run()
+	if sharedBaseDB != nil {
+		_ = sharedBaseDB.Close()
+	}
 	if os.Getenv("STRATA_ITEST_CLEAN") == "1" && sharedBaseRoot != "" {
 		_ = exec.Command("chmod", "-R", "u+rwX", sharedBaseRoot).Run()
 		_ = os.RemoveAll(sharedBaseRoot)
@@ -71,7 +75,7 @@ func ensureSharedUbuntu2404Base(t *testing.T) (BuildResult, *layers.Store, *imag
 			sharedBaseErr = fmt.Errorf("open shared store: %w", err)
 			return
 		}
-		defer func() { _ = st.Close() }()
+		sharedBaseDB = st
 
 		ls, err := layers.NewStore(layers.Options{
 			LayersDir: filepath.Join(root, "layers"),
@@ -93,7 +97,7 @@ func ensureSharedUbuntu2404Base(t *testing.T) (BuildResult, *layers.Store, *imag
 		}
 
 		initBin := filepath.Join(root, "strata-init")
-		buildCmd := exec.Command("go", "build", "-ldflags=-s -w", "-o", initBin, "../../cmd/strata-init")
+		buildCmd := exec.Command("go", "build", "-buildvcs=false", "-trimpath", "-ldflags=-s -w", "-o", initBin, "../../cmd/strata-init")
 		buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 		if out, err := buildCmd.CombinedOutput(); err != nil {
 			sharedBaseErr = fmt.Errorf("build static strata-init: %w: %s", err, string(out))
@@ -120,12 +124,30 @@ func ensureSharedUbuntu2404Base(t *testing.T) (BuildResult, *layers.Store, *imag
 		force := os.Getenv("STRATA_ITEST_FORCE_REBUILD") == "1"
 		res, err := b.Build(ctx, recipe, BuildOptions{
 			ForceRebuild: force,
-			Register:     true,
+			Register:     false,
 		})
 		if err != nil {
 			sharedBaseErr = fmt.Errorf("build ubuntu-24.04 base: %w", err)
 			return
 		}
+
+		imgName := recipe.ImageName
+		if imgName == "" {
+			imgName = recipe.Name
+		}
+		m, err := reg.Register(ctx, images.RegisterInput{
+			Name:         imgName,
+			Version:      recipe.Version,
+			LayerDigests: []string{res.Layer.Digest},
+			Labels:       recipe.Labels,
+			Overwrite:    true,
+		})
+		if err != nil {
+			sharedBaseErr = fmt.Errorf("register ubuntu-24.04 base: %w", err)
+			return
+		}
+		res.Image = &m
+		_, _ = reg.GC(ctx)
 
 		sharedBaseStore = ls
 		sharedBaseReg = reg

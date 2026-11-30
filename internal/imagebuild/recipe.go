@@ -177,7 +177,7 @@ func (r Recipe) Validate() error {
 		if !strings.HasPrefix(r.Toolchain.TargetDir, "/opt/strata/toolchains/") || strings.Contains(r.Toolchain.TargetDir, "..") {
 			return fmt.Errorf("toolchain target_dir %q must stay under /opt/strata/toolchains/", r.Toolchain.TargetDir)
 		}
-		if strings.TrimSpace(r.Toolchain.ProfileDName) == "" || strings.ContainsAny(r.Toolchain.ProfileDName, "/\\..") {
+		if strings.TrimSpace(r.Toolchain.ProfileDName) == "" || strings.ContainsAny(r.Toolchain.ProfileDName, `/\`) || strings.Contains(r.Toolchain.ProfileDName, "..") {
 			return fmt.Errorf("invalid toolchain profile_d_name %q", r.Toolchain.ProfileDName)
 		}
 		if !strings.HasPrefix(r.Toolchain.ProfileDName, "strata-") || !strings.HasSuffix(r.Toolchain.ProfileDName, ".sh") {

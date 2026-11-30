@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,6 +53,7 @@ type BuilderOptions struct {
 	TmpDir           string
 	StrataInitBinary string
 	Runner           CommandRunner
+	HTTPClient       *http.Client
 
 	// Test hooks (nil in production).
 	isRootFn     func() bool
@@ -103,6 +105,7 @@ type Builder struct {
 	tmpDir           string
 	strataInitBinary string
 	runner           CommandRunner
+	httpClient       *http.Client
 	customRunner     bool
 
 	isRootFn     func() bool
@@ -182,6 +185,7 @@ func NewBuilder(opts BuilderOptions) (*Builder, error) {
 		tmpDir:           tmpDir,
 		strataInitBinary: strings.TrimSpace(opts.StrataInitBinary),
 		runner:           runner,
+		httpClient:       opts.HTTPClient,
 		customRunner:     customRunner,
 		isRootFn:         isRootFn,
 		mountBindFn:      mountBindFn,
@@ -203,7 +207,7 @@ func (b *Builder) Build(ctx context.Context, recipe Recipe, opts BuildOptions) (
 	case layers.KindBase:
 		return b.BuildBase(ctx, recipe, opts)
 	case layers.KindToolchain:
-		return BuildResult{}, fmt.Errorf("toolchain recipe builder (%s) is not yet enabled", recipe.Name)
+		return b.BuildToolchain(ctx, recipe, opts)
 	default:
 		return BuildResult{}, fmt.Errorf("unsupported recipe kind %q", recipe.Kind)
 	}

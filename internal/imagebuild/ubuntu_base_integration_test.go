@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -215,11 +216,21 @@ func mountIDMapBind(t *testing.T, srcDir, dstDir, idmap string) {
 
 func unmountTargetNow(t *testing.T, targetDir string) {
 	t.Helper()
-	if mounted, err := isMounted(targetDir); err == nil && mounted {
-		out, umErr := exec.Command("umount", targetDir).CombinedOutput()
-		if umErr != nil {
-			t.Fatalf("unmount %s: %v: %s", targetDir, umErr, string(out))
+	var lastOut []byte
+	var lastErr error
+	for attempt := 0; attempt < 10; attempt++ {
+		mounted, err := isMounted(targetDir)
+		if err != nil || !mounted {
+			return
 		}
+		lastOut, lastErr = exec.Command("umount", targetDir).CombinedOutput()
+		if lastErr == nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if mounted, err := isMounted(targetDir); err == nil && mounted {
+		t.Fatalf("unmount %s: %v: %s", targetDir, lastErr, string(lastOut))
 	}
 }
 
