@@ -30,8 +30,8 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S021** `feat(layers): add content-addressed immutable layer store` (2026-11-29, `e41637e`)
 - [x] **S022** `feat(images): add image manifests and registry` (2026-11-29, `ba204b4`)
 - [x] **S023** `feat(imagebuild): add recipe format and base builder` (2026-11-30, `447f18c`)
-- [x] **S024** `feat(imagebuild): add image build, ls, inspect and verify commands with SBOM` (2026-11-30)
-- [ ] **S025** `feat(images): add ubuntu-24.04 base recipe`
+- [x] **S024** `feat(imagebuild): add image build, ls, inspect and verify commands with SBOM` (2026-11-30, `3f94a8e`)
+- [x] **S025** `feat(images): add ubuntu-24.04 base recipe` (2026-11-30)
 - [ ] **S026** `feat(toolchains): add composable toolchain layer recipes`
 - [ ] **S027** `feat(images): verify layer digests before mount`
 - [ ] **S028** `docs(images): document images, layers and toolchains`

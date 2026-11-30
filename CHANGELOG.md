@@ -25,5 +25,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added image manifest format and registry (`internal/images`) enforcing semantic versions, <= 10-layer limits, base-first ordering, inspect/verify SBOM aggregation, sandbox-safe deletion, and layer GC (`S022`).
 - Added declarative `strata.image/v1` recipe format and resumable, cache-friendly `mmdebstrap` base layer builder (`internal/imagebuild`) using `--dpkgopt=force-unsafe-io` + pre-seal `syncFS()`, persistent APT cache bind mounts, temporary build drop-in cleanup, capability stripping, and `dpkg` SBOM extraction (`S023`).
 - Added image build/list/inspect/verify/rm/gc and layer list/inspect HTTP endpoints (`api/openapi.yaml`), Go client methods (`pkg/client`), `image.build` job handler (`internal/imagebuild`), and `strata image {build,ls,inspect,verify,rm,gc,layers}` CLI commands with SBOM output (`S024`).
+- Added `ubuntu-24.04@1.0.0` base layer recipe (`images/base/ubuntu-24.04.yaml`) containing the full section-8 package set, `C.UTF-8` locale, stripped `/usr/bin/ping` capabilities (`setcap -r`), and static `strata-init` placeholder binary (`cmd/strata-init`), verified via chroot, idmapped bind mount, and `crun` user-namespace smoke tests (`S025`).
 
 

@@ -65,5 +65,8 @@ Only record facts directly observed via commands, `--help`, or official document
 - **API & Image CLI Facts (`S024`, verified `2026-11-30`):**
   - `http.ServeMux` path parameters (`r.PathValue("id")`) are ONLY populated when invoking `mux.ServeHTTP(w, r)` directly. Calling a pre-resolved handler from `mux.Handler(r)` (`h.ServeHTTP(w, r)`) bypasses pattern matching and leaves `r.PathValue(...)` empty (`internal/api/server.go` updated to dispatch through `mux.ServeHTTP`).
   - Live VM `TestImageCLIAndAPIWithSBOMLiveVM` passed in `538.41s` (`cmd/strata` + `stratad` API Unix socket + `image.build` job + `ls` + `inspect --sbom` + `verify` + tampered `verify` `409` + `rm` + `gc` + zero leaks).
+- **Ubuntu 24.04 Base Recipe & `crun` Ancestor Traversal (`S025`, verified `2026-11-30`):**
+  - Cold `mmdebstrap` of `images/base/ubuntu-24.04.yaml` (all 25 section-8 packages incl. `build-essential` and `man-db`) + `ComputeTreeDigest` takes ~25 min (`1529s`) on the QEMU loopback XFS volume (`1.2 GiB` total used out of `20 GiB`). Caching the sealed base under `/var/lib/strata/cache/itest-ubuntu2404` keyed by `Recipe.CacheKey("strata-init:" + sha256)` reduces repeat `TestUbuntu2404BaseRecipeLiveVM` (`VerifyFull` + chroot + idmap + `crun`) to `8.28s`.
+  - When `crun` enters a child `userns` (`0:200000:65536`), `crun` calls `make <rootfs> private` (`MS_PRIVATE`), failing with `Permission denied` if any ancestor directory of `<rootfs>` (e.g., `/var/lib/strata/tmp` mode `0700` `root:root`) lacks execute (`x`) traversal permission for `uid_base`. Phase S3 (`S030`/`S032`) must ensure `rootfs` ancestors are traversable (e.g. `0711` data/sandbox dirs + `0700` owned by `uid_base`).
 
 
