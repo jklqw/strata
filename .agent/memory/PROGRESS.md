@@ -34,7 +34,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S025** `feat(images): add ubuntu-24.04 base recipe` (2026-11-30, `f529043`)
 - [x] **S026** `feat(toolchains): add composable toolchain layer recipes` (2026-11-30, `03b7f91`)
 - [x] **S027** `feat(images): verify layer digests before mount` (2026-11-30, `ac8b551`)
-- [x] **S028** `docs(images): document images, layers and toolchains` (2026-11-30)
+- [x] **S028** `docs(images): document images, layers and toolchains` (2026-11-30, `865e65c`)
 
 ## Phase S3 — Sandbox runtime (`phase/03-runtime`)
 - [ ] **S029** `feat(overlay): add overlay mount manager`
