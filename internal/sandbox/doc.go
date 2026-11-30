@@ -1,2 +1,2 @@
-// Package sandbox provides sandbox functionality for Strata.
+// Package sandbox manages sandbox models, spec validation, rooted directory layouts, and CRUD API handlers.
 package sandbox

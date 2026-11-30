@@ -1,0 +1,369 @@
+package sandbox_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jklqw/strata/internal/api"
+	"github.com/jklqw/strata/internal/config"
+	"github.com/jklqw/strata/internal/events"
+	"github.com/jklqw/strata/internal/images"
+	"github.com/jklqw/strata/internal/layers"
+	"github.com/jklqw/strata/internal/sandbox"
+	"github.com/jklqw/strata/internal/store"
+)
+
+func setupSandboxTestEnv(t *testing.T) (*sandbox.Manager, *store.Store, *config.Config, http.Handler) {
+	t.Helper()
+	ctx := context.Background()
+	root := t.TempDir()
+
+	cfg := config.Default()
+	cfg.DataDir = root
+	cfg.Limits.Max = config.SandboxLimitsConfig{
+		MemoryMB:       4096,
+		CPUMillis:      2000,
+		CPUBurstMillis: 4000,
+		PIDs:           1024,
+		DiskMB:         10240,
+		NetEgressKBps:  50000,
+	}
+
+	st, err := store.Open(ctx, cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	reqRoot := false
+	ls, err := layers.NewStore(layers.Options{
+		LayersDir:        cfg.LayersDir(),
+		TmpDir:           cfg.TmpDir(),
+		DB:               st,
+		RequireRootOwner: &reqRoot,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				_ = os.Chmod(p, 0o755)
+			}
+			return nil
+		})
+	})
+
+	reg, err := images.NewRegistry(images.Options{
+		ImagesDir:  cfg.ImagesDir(),
+		LayerStore: ls,
+		DB:         st,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	seal := func(name, version string, kind layers.Kind, rel, body string) layers.Meta {
+		stg, sErr := ls.NewStage(name)
+		if sErr != nil {
+			t.Fatal(sErr)
+		}
+		p := filepath.Join(stg.DiffDir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		m, sErr := ls.Seal(ctx, stg, layers.SealInput{Name: name, Version: version, Kind: kind})
+		if sErr != nil {
+			t.Fatal(sErr)
+		}
+		return m
+	}
+
+	base := seal("ubuntu-24.04", "1.0.0", layers.KindBase, "etc/os-release", "Ubuntu 24.04\n")
+	_ = seal("go", "1.27.4", layers.KindToolchain, "opt/strata/toolchains/go/bin/go", "go1.27.4\n")
+	if _, err := reg.Register(ctx, images.RegisterInput{
+		Name:         "ubuntu-24.04",
+		Version:      "1.0.0",
+		LayerDigests: []string{base.Digest},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	bus := events.NewBus(st, 100)
+	mgr, err := sandbox.NewManager(sandbox.Options{
+		Config:   cfg,
+		DB:       st,
+		Registry: reg,
+		Bus:      bus,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	sandbox.RegisterRoutes(mux, sandbox.HandlerOptions{Manager: mgr})
+	return mgr, st, cfg, mux
+}
+
+func TestSpecValidationNegativeCases(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mgr, _, _, _ := setupSandboxTestEnv(t)
+
+	badUsernames := []string{
+		"", "root", "ubuntu", "strata", "systemd-journal", "systemd-network",
+		"strata-admin", "strata_svc", "_apt", "daemon", "nobody",
+		"Alice", "1alice", "alice.bob", "alice/bob", "../alice",
+		strings.Repeat("a", 33),
+	}
+	for _, u := range badUsernames {
+		_, err := mgr.Create(ctx, sandbox.CreateRequest{
+			OwnerID:  "u_1",
+			Name:     "box1",
+			Username: u,
+			Image:    "ubuntu-24.04@1.0.0",
+		})
+		if !errors.Is(err, sandbox.ErrInvalidSpec) {
+			t.Fatalf("expected ErrInvalidSpec for username %q, got %v", u, err)
+		}
+	}
+
+	badNames := []string{"", "Box1", "-box", "box_1", "../box", strings.Repeat("b", 64)}
+	for _, n := range badNames {
+		_, err := mgr.Create(ctx, sandbox.CreateRequest{
+			OwnerID:  "u_1",
+			Name:     n,
+			Username: "alice",
+			Image:    "ubuntu-24.04@1.0.0",
+		})
+		if !errors.Is(err, sandbox.ErrInvalidSpec) {
+			t.Fatalf("expected ErrInvalidSpec for name %q, got %v", n, err)
+		}
+	}
+
+	for _, badUID := range []uint32{0, 500, 999, 65534} {
+		uid := badUID
+		_, err := mgr.Create(ctx, sandbox.CreateRequest{
+			OwnerID:  "u_1",
+			Name:     "box1",
+			Username: "alice",
+			UID:      &uid,
+			Image:    "ubuntu-24.04@1.0.0",
+		})
+		if !errors.Is(err, sandbox.ErrInvalidSpec) {
+			t.Fatalf("expected ErrInvalidSpec for uid=%d, got %v", badUID, err)
+		}
+	}
+
+	// Swap > 0 must be rejected.
+	if _, err := mgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID:  "u_1",
+		Name:     "box1",
+		Username: "alice",
+		Image:    "ubuntu-24.04@1.0.0",
+		Limits: &sandbox.Limits{
+			MemoryMB: 512, CPUMillis: 500, PIDs: 128, DiskMB: 512, SwapMB: 64,
+		},
+	}); !errors.Is(err, sandbox.ErrInvalidSpec) {
+		t.Fatalf("expected ErrInvalidSpec for swap_mb > 0, got %v", err)
+	}
+
+	// Exceeding host maximum memory limit rejected.
+	if _, err := mgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID:  "u_1",
+		Name:     "box1",
+		Username: "alice",
+		Image:    "ubuntu-24.04@1.0.0",
+		Limits: &sandbox.Limits{
+			MemoryMB: 8192, CPUMillis: 500, PIDs: 128, DiskMB: 512,
+		},
+	}); !errors.Is(err, sandbox.ErrLimitExceeded) {
+		t.Fatalf("expected ErrLimitExceeded for memory > max, got %v", err)
+	}
+
+	// Unknown toolchain and missing image rejected.
+	if _, err := mgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID:    "u_1",
+		Name:       "box1",
+		Username:   "alice",
+		Image:      "ubuntu-24.04@1.0.0",
+		Toolchains: []string{"nonexistent"},
+	}); !errors.Is(err, sandbox.ErrInvalidSpec) {
+		t.Fatalf("expected ErrInvalidSpec for unknown toolchain, got %v", err)
+	}
+	if _, err := mgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID:  "u_1",
+		Name:     "box1",
+		Username: "alice",
+		Image:    "ubuntu-99.99@1.0.0",
+	}); !errors.Is(err, sandbox.ErrInvalidSpec) {
+		t.Fatalf("expected ErrInvalidSpec for unknown image, got %v", err)
+	}
+}
+
+func TestCreateLayoutProjIDUIDSoftDeletePurgeAndAPI(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mgr, st, cfg, mux := setupSandboxTestEnv(t)
+
+	// Create first sandbox via HTTP API (without explicit UID -> starts at 10000).
+	reqBody := `{
+		"owner_id": "u_alice",
+		"name": "dev-box",
+		"username": "alice",
+		"image": "ubuntu-24.04",
+		"toolchains": ["go"],
+		"env": {"EDITOR": "vim"}
+	}`
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/sandboxes", strings.NewReader(reqBody))
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /v1/sandboxes = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var sb1 sandbox.Sandbox
+	if err := json.Unmarshal(rec.Body.Bytes(), &sb1); err != nil {
+		t.Fatal(err)
+	}
+	if sb1.UID != 10000 || sb1.Image != "ubuntu-24.04@1.0.0" || sb1.State != sandbox.StateStopped {
+		t.Fatalf("unexpected created sandbox: %+v", sb1)
+	}
+	if sb1.ProjIDSys == 0 || sb1.ProjIDHome == 0 || sb1.ProjIDSys == sb1.ProjIDHome {
+		t.Fatalf("expected distinct reserved dual proj IDs, got sys=%d home=%d", sb1.ProjIDSys, sb1.ProjIDHome)
+	}
+
+	// Verify directory layout exists beneath sandboxes/<id>.
+	sbDir := filepath.Join(cfg.SandboxesDir(), sb1.ID)
+	for _, rel := range []string{"upper", "work", "home", "rootfs", "idmap", "bundle", "etc", "logs", "spec.json", "state.json"} {
+		if _, err := os.Stat(filepath.Join(sbDir, rel)); err != nil {
+			t.Fatalf("expected %s to exist in sandbox dir: %v", rel, err)
+		}
+	}
+
+	// Duplicate active (owner_id, name) rejected with 409 Conflict.
+	recDup := httptest.NewRecorder()
+	mux.ServeHTTP(recDup, httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/sandboxes", strings.NewReader(reqBody)))
+	if recDup.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict on duplicate name, got %d: %s", recDup.Code, recDup.Body.String())
+	}
+
+	// PATCH immutable field (username) must return 400 immutable_field.
+	recImm := httptest.NewRecorder()
+	mux.ServeHTTP(recImm, httptest.NewRequestWithContext(ctx, http.MethodPatch, "/v1/sandboxes/"+sb1.ID, strings.NewReader(`{"username":"bob"}`)))
+	if recImm.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on immutable username patch, got %d: %s", recImm.Code, recImm.Body.String())
+	}
+	var apiErr api.ErrorResponse
+	_ = json.Unmarshal(recImm.Body.Bytes(), &apiErr)
+	if apiErr.Code != "immutable_field" {
+		t.Fatalf("expected code=immutable_field, got %q", apiErr.Code)
+	}
+
+	// Valid PATCH updates name and limits cleanly.
+	recPatch := httptest.NewRecorder()
+	mux.ServeHTTP(recPatch, httptest.NewRequestWithContext(ctx, http.MethodPatch, "/v1/sandboxes/"+sb1.ID, strings.NewReader(`{"name":"dev-box-2","limits":{"memory_mb":2048,"cpu_millis":1000,"pids":256,"disk_mb":4096,"swap_mb":0}}`)))
+	if recPatch.Code != http.StatusOK {
+		t.Fatalf("PATCH /v1/sandboxes/%s = %d: %s", sb1.ID, recPatch.Code, recPatch.Body.String())
+	}
+
+	// Create second sandbox for same owner -> UID must advance monotonically to 10001 and distinct proj IDs.
+	sb2, err := mgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID:  "u_alice",
+		Name:     "box2",
+		Username: "alice",
+		Image:    "ubuntu-24.04@1.0.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sb2.UID != 10001 {
+		t.Fatalf("second sandbox UID = %d, want 10001", sb2.UID)
+	}
+	if sb2.ProjIDSys <= sb1.ProjIDHome || sb2.ProjIDHome <= sb2.ProjIDSys {
+		t.Fatalf("expected non-overlapping proj IDs: sb1=(%d,%d) sb2=(%d,%d)", sb1.ProjIDSys, sb1.ProjIDHome, sb2.ProjIDSys, sb2.ProjIDHome)
+	}
+
+	// Soft-delete rejects running sandbox.
+	if _, err := mgr.UpdateState(ctx, sb1.ID, sandbox.StateRunning); err != nil {
+		t.Fatal(err)
+	}
+	recDelRun := httptest.NewRecorder()
+	mux.ServeHTTP(recDelRun, httptest.NewRequestWithContext(ctx, http.MethodDelete, "/v1/sandboxes/"+sb1.ID, nil))
+	if recDelRun.Code != http.StatusConflict {
+		t.Fatalf("expected 409 deleting running sandbox, got %d", recDelRun.Code)
+	}
+	if _, err := mgr.UpdateState(ctx, sb1.ID, sandbox.StateStopped); err != nil {
+		t.Fatal(err)
+	}
+
+	// Soft delete preserves local files and frees name for reuse.
+	recSoft := httptest.NewRecorder()
+	mux.ServeHTTP(recSoft, httptest.NewRequestWithContext(ctx, http.MethodDelete, "/v1/sandboxes/"+sb1.ID, nil))
+	if recSoft.Code != http.StatusOK {
+		t.Fatalf("soft DELETE = %d: %s", recSoft.Code, recSoft.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(sbDir, "home")); err != nil {
+		t.Fatalf("expected home dir preserved on soft delete: %v", err)
+	}
+	recGetDeleted := httptest.NewRecorder()
+	mux.ServeHTTP(recGetDeleted, httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/sandboxes/"+sb1.ID, nil))
+	if recGetDeleted.Code != http.StatusNotFound {
+		t.Fatalf("expected GET on soft-deleted sandbox to return 404, got %d", recGetDeleted.Code)
+	}
+
+	// Reusing freed name "dev-box-2" succeeds after soft delete.
+	reusedBody, _ := json.Marshal(sandbox.CreateRequest{
+		OwnerID:  "u_alice",
+		Name:     "dev-box-2",
+		Username: "alice",
+		Image:    "ubuntu-24.04@1.0.0",
+	})
+	recReuse := httptest.NewRecorder()
+	mux.ServeHTTP(recReuse, httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/sandboxes", bytes.NewReader(reusedBody)))
+	if recReuse.Code != http.StatusCreated {
+		t.Fatalf("reusing soft-deleted name failed: %d: %s", recReuse.Code, recReuse.Body.String())
+	}
+
+	// Hard purge (?purge=true) on soft-deleted sandbox removes directory and records audit event.
+	recPurge := httptest.NewRecorder()
+	mux.ServeHTTP(recPurge, httptest.NewRequestWithContext(ctx, http.MethodDelete, "/v1/sandboxes/"+sb1.ID+"?purge=true", nil))
+	if recPurge.Code != http.StatusOK {
+		t.Fatalf("purge DELETE = %d: %s", recPurge.Code, recPurge.Body.String())
+	}
+	if _, err := os.Stat(sbDir); !os.IsNotExist(err) {
+		t.Fatalf("expected sandbox dir %s removed on purge, err=%v", sbDir, err)
+	}
+	var auditCount int
+	if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM audit WHERE sandbox_id = ? AND action = 'sandbox.purge'`, sb1.ID).Scan(&auditCount); err != nil {
+		t.Fatal(err)
+	}
+	if auditCount != 1 {
+		t.Fatalf("expected 1 sandbox.purge audit entry, got %d", auditCount)
+	}
+
+	// Clean list query filtered by owner returns sb2 and reused box.
+	recList := httptest.NewRecorder()
+	mux.ServeHTTP(recList, httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/sandboxes?owner=u_alice", nil))
+	if recList.Code != http.StatusOK {
+		t.Fatalf("GET /v1/sandboxes = %d", recList.Code)
+	}
+	var listResp sandbox.ListResponse
+	if err := json.Unmarshal(recList.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(listResp.Sandboxes) != 2 {
+		t.Fatalf("expected 2 active sandboxes for u_alice, got %d", len(listResp.Sandboxes))
+	}
+}

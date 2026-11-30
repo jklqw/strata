@@ -1,0 +1,143 @@
+package sandbox
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// State represents the persisted lifecycle state of a sandbox.
+type State string
+
+const (
+	// StateCreating indicates sandbox creation is in progress.
+	StateCreating State = "creating"
+	// StateStopped indicates a warm sandbox with local disk state and no running container.
+	StateStopped State = "stopped"
+	// StateStarting indicates container startup is in progress.
+	StateStarting State = "starting"
+	// StateRunning indicates an active running container.
+	StateRunning State = "running"
+	// StatePausing indicates cgroup freeze is in progress.
+	StatePausing State = "pausing"
+	// StatePaused indicates a frozen container.
+	StatePaused State = "paused"
+	// StateStopping indicates container shutdown is in progress.
+	StateStopping State = "stopping"
+	// StateEvicting indicates warm-to-cold eviction is in progress.
+	StateEvicting State = "evicting"
+	// StateCold indicates local upper/home data was evicted and only durable checkpoints remain.
+	StateCold State = "cold"
+	// StateHydrating indicates cold-to-warm hydration is in progress.
+	StateHydrating State = "hydrating"
+	// StateDeleting indicates soft deletion has occurred while local/checkpoint state still exists.
+	StateDeleting State = "deleting"
+	// StateError indicates a failed lifecycle transition awaiting reconcile or intervention.
+	StateError State = "error"
+)
+
+var (
+	// ErrNotFound is returned when the requested sandbox does not exist.
+	ErrNotFound = errors.New("sandbox not found")
+	// ErrAlreadyExists is returned when an active sandbox already uses the same owner_id and name.
+	ErrAlreadyExists = errors.New("sandbox already exists")
+	// ErrInvalidSpec is returned when sandbox specification fields fail §9.1 validation.
+	ErrInvalidSpec = errors.New("invalid sandbox specification")
+	// ErrLimitExceeded is returned when requested limits exceed configured host maxima.
+	ErrLimitExceeded = errors.New("sandbox limits exceed host maximum")
+	// ErrConflict is returned when an operation conflicts with the sandbox's current state.
+	ErrConflict = errors.New("sandbox state conflict")
+	// ErrImmutableField is returned when attempting to modify immutable fields (username, image) via PATCH.
+	ErrImmutableField = errors.New("immutable sandbox field")
+)
+
+// Limits specifies per-sandbox resource limits (§9.1).
+type Limits struct {
+	MemoryMB       int64 `json:"memory_mb"`
+	CPUMillis      int64 `json:"cpu_millis"`
+	CPUBurstMillis int64 `json:"cpu_burst_millis"`
+	PIDs           int64 `json:"pids"`
+	DiskMB         int64 `json:"disk_mb"`
+	SwapMB         int64 `json:"swap_mb"`
+	NetEgressKBps  int64 `json:"net_egress_kbps"`
+}
+
+// IdlePolicy configures per-sandbox automatic freeze, stop, and eviction thresholds.
+type IdlePolicy struct {
+	StopAfterS   int `json:"stop_after_s"`
+	FreezeAfterS int `json:"freeze_after_s"`
+	EvictAfterS  int `json:"evict_after_s"`
+}
+
+// Hooks configures optional signed lifecycle webhook URLs (Appendix A.3).
+type Hooks struct {
+	PreStart  string `json:"pre_start,omitempty"`
+	PostStop  string `json:"post_stop,omitempty"`
+	SecretRef string `json:"secret_ref,omitempty"`
+}
+
+// Sandbox represents a persisted Strata sandbox and its resolved host allocations.
+type Sandbox struct {
+	ID               string            `json:"id"`
+	OwnerID          string            `json:"owner_id"`
+	Name             string            `json:"name"`
+	Username         string            `json:"username"`
+	UID              uint32            `json:"uid"`
+	Image            string            `json:"image"`
+	Toolchains       []string          `json:"toolchains,omitempty"`
+	Limits           Limits            `json:"limits"`
+	IdlePolicy       IdlePolicy        `json:"idle_policy"`
+	Env              map[string]string `json:"env,omitempty"`
+	Hooks            Hooks             `json:"hooks,omitempty"`
+	State            State             `json:"state"`
+	UsernsSlot       *int64            `json:"userns_slot,omitempty"`
+	UsernsUIDBase    uint32            `json:"userns_uid_base"`
+	ProjIDSys        uint32            `json:"proj_id_sys"`
+	ProjIDHome       uint32            `json:"proj_id_home"`
+	IPAddr           string            `json:"ip_addr,omitempty"`
+	KeepAlive        bool              `json:"keep_alive"`
+	LastCheckpointID string            `json:"last_checkpoint_id,omitempty"`
+	CreatedAt        time.Time         `json:"created_at"`
+	UpdatedAt        time.Time         `json:"updated_at"`
+	DeletedAt        *time.Time        `json:"deleted_at,omitempty"`
+}
+
+// CreateRequest defines the HTTP/manager input for creating a sandbox (§9.1).
+type CreateRequest struct {
+	OwnerID    string            `json:"owner_id"`
+	Name       string            `json:"name"`
+	Username   string            `json:"username"`
+	UID        *uint32           `json:"uid,omitempty"`
+	Image      string            `json:"image"`
+	Toolchains []string          `json:"toolchains,omitempty"`
+	Limits     *Limits           `json:"limits,omitempty"`
+	IdlePolicy *IdlePolicy       `json:"idle_policy,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	Hooks      *Hooks            `json:"hooks,omitempty"`
+	KeepAlive  bool              `json:"keep_alive,omitempty"`
+}
+
+// UpdateRequest defines mutable fields accepted by PATCH /v1/sandboxes/{id} (§14).
+// Username and Image are rejected if present in JSON.
+type UpdateRequest struct {
+	Name       *string           `json:"name,omitempty"`
+	Username   *string           `json:"username,omitempty"`
+	Image      *string           `json:"image,omitempty"`
+	Toolchains *[]string         `json:"toolchains,omitempty"`
+	Limits     *Limits           `json:"limits,omitempty"`
+	IdlePolicy *IdlePolicy       `json:"idle_policy,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	Hooks      *Hooks            `json:"hooks,omitempty"`
+	KeepAlive  *bool             `json:"keep_alive,omitempty"`
+}
+
+// ListFilter filters listed sandboxes.
+type ListFilter struct {
+	OwnerID string
+}
+
+// UIDRangeAllocator reserves and releases contiguous host UID/GID slices per sandbox (S031).
+type UIDRangeAllocator interface {
+	Allocate(ctx context.Context, sandboxID string) (slot int64, uidBase uint32, err error)
+	Release(ctx context.Context, sandboxID string) error
+}

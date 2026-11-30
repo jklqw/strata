@@ -22,6 +22,7 @@ import (
 	"github.com/jklqw/strata/internal/jobs"
 	"github.com/jklqw/strata/internal/layers"
 	"github.com/jklqw/strata/internal/log"
+	"github.com/jklqw/strata/internal/sandbox"
 	"github.com/jklqw/strata/internal/store"
 )
 
@@ -118,6 +119,16 @@ func run(args []string) error {
 		return fmt.Errorf("init image builder: %w", err)
 	}
 
+	sbxMgr, err := sandbox.NewManager(sandbox.Options{
+		Config:   cfg,
+		DB:       st,
+		Registry: imageReg,
+		Bus:      bus,
+	})
+	if err != nil {
+		return fmt.Errorf("init sandbox manager: %w", err)
+	}
+
 	runner, err := jobs.NewRunner(jobs.RunnerOptions{
 		Store:   st,
 		Bus:     bus,
@@ -162,6 +173,9 @@ func run(args []string) error {
 			Builder:    builder,
 			Runner:     runner,
 			RecipesDir: resolveRecipesDir(),
+		})
+		sandbox.RegisterRoutes(mux, sandbox.HandlerOptions{
+			Manager: sbxMgr,
 		})
 	})
 	if err := srv.Start(); err != nil {
