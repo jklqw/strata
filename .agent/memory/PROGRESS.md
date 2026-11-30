@@ -37,7 +37,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S028** `docs(images): document images, layers and toolchains` (2026-11-30, `865e65c`)
 
 ## Phase S3 — Sandbox runtime (`phase/03-runtime`)
-- [ ] **S029** `feat(overlay): add overlay mount manager`
+- [x] **S029** `feat(overlay): add overlay mount manager` (2026-11-30)
 - [ ] **S030** `feat(sandbox): add sandbox model, validation and create/delete API`
 - [ ] **S031** `feat(userns): add subid pool allocator and namespace setup`
 - [ ] **S032** `feat(oci): add OCI bundle generator with hardened defaults`
