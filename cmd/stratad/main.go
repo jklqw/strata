@@ -22,6 +22,8 @@ import (
 	"github.com/jklqw/strata/internal/jobs"
 	"github.com/jklqw/strata/internal/layers"
 	"github.com/jklqw/strata/internal/log"
+	"github.com/jklqw/strata/internal/overlay"
+	"github.com/jklqw/strata/internal/runtime"
 	"github.com/jklqw/strata/internal/sandbox"
 	"github.com/jklqw/strata/internal/store"
 	"github.com/jklqw/strata/internal/userns"
@@ -120,6 +122,14 @@ func run(args []string) error {
 		return fmt.Errorf("init image builder: %w", err)
 	}
 
+	overlayMgr, err := overlay.NewManager(overlay.Options{
+		DB:       st,
+		Registry: imageReg,
+	})
+	if err != nil {
+		return fmt.Errorf("init overlay manager: %w", err)
+	}
+
 	usernsPool, err := userns.NewPool(userns.PoolOptions{
 		DB:           st,
 		Pool:         cfg.Userns.Pool,
@@ -138,6 +148,28 @@ func run(args []string) error {
 	})
 	if err != nil {
 		return fmt.Errorf("init sandbox manager: %w", err)
+	}
+
+	rtRoot := cfg.Runtime.Root
+	if rtRoot == "" {
+		rtRoot = filepath.Join(cfg.DataDir, "runtime", cfg.Runtime.Driver)
+	}
+	rtDriver, err := runtime.NewCrunRuncDriver(runtime.CrunRuncOptions{
+		Driver:  cfg.Runtime.Driver,
+		Binary:  cfg.Runtime.Binary,
+		RootDir: rtRoot,
+	})
+	if err != nil {
+		return fmt.Errorf("init runtime driver: %w", err)
+	}
+	rtCtrl, err := runtime.NewController(runtime.ControllerOptions{
+		DB:        st,
+		Sandboxes: sbxMgr,
+		Overlays:  overlayMgr,
+		Driver:    rtDriver,
+	})
+	if err != nil {
+		return fmt.Errorf("init runtime controller: %w", err)
 	}
 
 	runner, err := jobs.NewRunner(jobs.RunnerOptions{
@@ -186,7 +218,8 @@ func run(args []string) error {
 			RecipesDir: resolveRecipesDir(),
 		})
 		sandbox.RegisterRoutes(mux, sandbox.HandlerOptions{
-			Manager: sbxMgr,
+			Manager:          sbxMgr,
+			LifecycleHandler: rtCtrl.HandleLifecycle,
 		})
 	})
 	if err := srv.Start(); err != nil {

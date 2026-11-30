@@ -139,3 +139,21 @@ func (c *Client) DeleteSandbox(ctx context.Context, id string, purge bool) (*San
 	}
 	return &out, nil
 }
+
+// StartSandbox calls POST /v1/sandboxes/{id}:start.
+func (c *Client) StartSandbox(ctx context.Context, id string) (*Sandbox, error) {
+	var out Sandbox
+	if err := c.DoJSON(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+":start", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// StopSandbox calls POST /v1/sandboxes/{id}:stop.
+func (c *Client) StopSandbox(ctx context.Context, id string) (*Sandbox, error) {
+	var out Sandbox
+	if err := c.DoJSON(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+":stop", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

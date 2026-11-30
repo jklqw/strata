@@ -40,8 +40,8 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S029** `feat(overlay): add overlay mount manager` (2026-11-30, `0096e2e`)
 - [x] **S030** `feat(sandbox): add sandbox model, validation and create/delete API` (2026-11-30, `40c3361`)
 - [x] **S031** `feat(userns): add subid pool allocator and namespace setup` (2026-11-30, `5dfeba9`)
-- [x] **S032** `feat(oci): add OCI bundle generator with hardened defaults` (2026-11-30)
-- [ ] **S033** `feat(runtime): add runtime driver interface with crun/runc implementation`
+- [x] **S032** `feat(oci): add OCI bundle generator with hardened defaults` (2026-11-30, `0db0766`)
+- [x] **S033** `feat(runtime): add runtime driver interface with crun/runc implementation` (2026-11-30)
 - [ ] **S034** `feat(init): add strata-init PID1 with user setup and zombie reaping`
 - [ ] **S035** `feat(cgroup): add cgroup v2 manager with OOM watcher`
 - [ ] **S036** `feat(lifecycle): add lifecycle state machine with reconcile on start`
