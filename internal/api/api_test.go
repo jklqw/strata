@@ -356,3 +356,76 @@ func writePEM(path, typ string, der []byte) error {
 	}
 	return os.WriteFile(path, buf.Bytes(), 0o600)
 }
+
+func TestUnixSocketModeAndNoGroupFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		unixGroup string
+	}{
+		{name: "empty group falls back to root-only", unixGroup: ""},
+		{name: "missing group falls back to root-only", unixGroup: "strata-nonexistent-group-test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logBuf bytes.Buffer
+			logger, err := log.New("warn", "json", &logBuf)
+			if err != nil {
+				t.Fatalf("log.New: %v", err)
+			}
+
+			sockPath := filepath.Join(t.TempDir(), "strata.sock")
+			cfg := testBaseConfig(t)
+			cfg.Listen.Unix = sockPath
+			cfg.Listen.UnixGroup = tc.unixGroup
+
+			srv, err := api.NewServer(api.ServerOptions{
+				Config: cfg,
+				Logger: logger,
+			})
+			if err != nil {
+				t.Fatalf("NewServer failed: %v", err)
+			}
+			if err := srv.Start(); err != nil {
+				t.Fatalf("Start failed: %v", err)
+			}
+			t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+
+			info, err := os.Lstat(sockPath)
+			if err != nil {
+				t.Fatalf("Lstat unix socket: %v", err)
+			}
+			perm := info.Mode().Perm()
+			if perm != 0o660 {
+				t.Fatalf("unix socket mode = %04o, want 0660 (must not be 0666)", perm)
+			}
+
+			if !strings.Contains(logBuf.String(), "falling back to root-only unix socket access") {
+				t.Fatalf("expected root-only fallback warning in logs, got: %s", logBuf.String())
+			}
+
+			// Verify non-root peer (even gid=0) is rejected with 403 while uid=0 succeeds.
+			nonRootReq := httptest.NewRequestWithContext(api.WithPeerIdentity(t.Context(), &api.PeerIdentity{
+				Transport: "unix",
+				HasUnixID: true,
+				UID:       1000,
+				GID:       0,
+			}), http.MethodGet, "/healthz", nil)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, nonRootReq)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("non-root status = %d, want 403 forbidden when no group is resolved", rec.Code)
+			}
+
+			rootReq := httptest.NewRequestWithContext(api.WithPeerIdentity(t.Context(), &api.PeerIdentity{
+				Transport: "unix",
+				HasUnixID: true,
+				UID:       0,
+				GID:       0,
+			}), http.MethodGet, "/healthz", nil)
+			rootRec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rootRec, rootReq)
+			if rootRec.Code != http.StatusOK {
+				t.Fatalf("root status = %d, want 200 ok; body=%s", rootRec.Code, rootRec.Body.String())
+			}
+		})
+	}
+}

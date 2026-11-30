@@ -14,8 +14,8 @@ Active blockers, workarounds/defaults chosen, and follow-up needed.
 - **Impact:** GitHub Actions hosted runners cannot execute privileged root/XFS/cgroup/netns integration tests directly without nested-virt/self-hosted setup.
 - **Chosen default / mitigation:** Added `.github/workflows/privileged.yml` as a manual/nightly stub gated by `RUNNER_PRIVILEGED=true`; gated integration tests (`STRATA_ITEST=1`) run locally inside the dev VM via `make vm-test`.
 
-## B003 — Offline npm registry blocks npx @redocly/cli OpenAPI lint
+## B003 — Offline npm registry blocks npx @redocly/cli OpenAPI lint [RESOLVED]
 - **Observed:** 2026-11-27 (`S015`, `S019`): `npx @redocly/cli lint api/openapi.yaml` timed out connecting to `registry.npmjs.org`.
-- **Impact:** Local external Redocly schema linting cannot run while offline.
-- **Chosen default / mitigation:** Validate `api/openapi.yaml` syntax and OpenAPI 3.1 top-level keys/paths/components locally with Python `yaml.safe_load` and document the limitation until CI/networked Redocly runs.
+- **Resolved:** 2026-11-29 (`phase/02-images`): Replaced `npx @redocly/cli` in `.github/workflows/ci.yml` with offline Go validation (`TestOpenAPISpecValidationOffline` in `internal/api/openapi_test.go`) powered by pinned `github.com/pb33f/libopenapi v0.44.0` + `github.com/pb33f/libopenapi-validator v0.16.5` (`govulncheck`: 0 vulnerabilities, zero network access required).
+
 

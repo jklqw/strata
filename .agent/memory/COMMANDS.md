@@ -23,4 +23,7 @@ All commands here were executed and verified on the noted date.
 - `CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ./cmd/strata ./pkg/client && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/strata ./pkg/client` — verified client/CLI cross-compilation (*verified on 2026-11-27*).
 - `python3 -c 'import yaml; d=yaml.safe_load(open("api/openapi.yaml")); print(sorted(d["paths"]))'` — parsed OpenAPI 3.1 YAML cleanly (`['/healthz', '/readyz', '/v1/events', '/v1/host', '/v1/jobs/{id}', '/v1/jobs/{id}:cancel']`) (*verified on 2026-11-27*).
 - `./scripts/vm.sh exec sudo /workspace/strata/bin/strata doctor --host unix:///run/strata/strata.sock --remote` — verified remote doctor checks against running `stratad` inside VM (*verified on 2026-11-27*).
+- `go test -count=1 -race -run TestOpenAPISpecValidationOffline ./internal/api` — offline OpenAPI 3.1 validation via `libopenapi` (`0.34s`, `B003` resolved) (*verified on 2026-11-30*).
+- `make lint && go test -count=1 -race ./... && make build vuln secrets` — `golangci-lint` `0` issues, all 15 tested Go packages pass uncached with `-race`, binaries built, `govulncheck` `0` vulns, `gitleaks` `43` commits `0` leaks (*verified on 2026-11-30*).
+- `make vm-test` — full privileged VM integration suite (`STRATA_ITEST=1 go test -v -p 1 -timeout=60m -tags=integration ./...`) passed across all 15 tested packages incl. `internal/imagebuild` (`1450.794s`) and `internal/layers` (*verified on 2026-11-30*).
 

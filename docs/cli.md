@@ -13,7 +13,9 @@
 | `--key <path>` | `STRATA_TLS_KEY` | `""` | mTLS client private key PEM path. |
 | `--token-file <path>` | `STRATA_TOKEN_FILE` | `""` | Bearer token file path for TLS TCP auth. |
 
-## Commands (Phase S1)
+## Commands (Phase S1–S2)
+
+See [`docs/images.md`](images.md) for base image recipes, composable toolchains, layer digest verification, and garbage-collection behavior.
 
 | Command | Description |
 |---|---|
@@ -21,6 +23,13 @@
 | `strata doctor [--config PATH] [--remote] [--data-dir DIR] [--runtime DRV] [--quota-mode MODE]` | Verifies host kernel (`>= 5.19`/`6.1`), overlay `X-mount.idmap`, cgroups v2, dual-projid XFS `prjquota`, `ip_forward`, `ping_group_range`, AppArmor userns state, runtime tools, and encryption-at-rest warning (exit `5` on failure). |
 | `strata host` | Displays host kernel, driver, quota mode, capacity, and capability check summary (`GET /v1/host`). |
 | `strata events [--owner ID] [--sandbox ID] [--type PREFIX] [--after SEQ] [--limit N]` | Streams live/resumed SSE events (`GET /v1/events`). |
+| `strata image build [--recipe PATH] [--force] [--no-register] [--wait=true\|false] [<name\|path>]` | Queues (and by default waits for) an immutable image build from a recipe (`POST /v1/images:build`). |
+| `strata image ls` | Lists registered image manifests (`GET /v1/images`). |
+| `strata image inspect [--sbom] [--limit N] <name[@version]>` | Shows image metadata, stacked layers, and dpkg/toolchain SBOMs (`GET /v1/images/{ref}`). |
+| `strata image verify <name[@version]>` | Runs full byte-level SHA-256 verification of all image layers (`POST /v1/images/{ref}:verify`). |
+| `strata image rm <name[@version]>` | Removes an image manifest if no active sandbox uses it (`DELETE /v1/images/{ref}`). |
+| `strata image gc` | Garbage-collects unreferenced immutable layers (`POST /v1/images:gc`). |
+| `strata image layers` | Lists sealed layers in the content-addressed layer store (`GET /v1/layers`). |
 | `strata completion <bash\|zsh\|fish>` | Outputs shell completion scripts. |
 
 ## Exit Codes

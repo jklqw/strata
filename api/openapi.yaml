@@ -178,6 +178,191 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /v1/images:
+    get:
+      operationId: listImages
+      summary: List registered images
+      responses:
+        "200":
+          description: Registered image manifests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImageListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /v1/images:build:
+    post:
+      operationId: buildImage
+      summary: Queue an asynchronous image layer build job
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BuildImageRequest"
+      responses:
+        "202":
+          description: Build job queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BuildJobResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/images:gc:
+    post:
+      operationId: gcImages
+      summary: Explicitly garbage-collect unreferenced immutable layers
+      responses:
+        "200":
+          description: Garbage collection summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GCResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /v1/images/{ref}:
+    get:
+      operationId: inspectImage
+      summary: Inspect image metadata, layers, and aggregated SBOM
+      parameters:
+        - name: ref
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Image details including layer metadata and SBOM
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImageDetails"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      operationId: deleteImage
+      summary: Delete an image manifest when no sandbox references it
+      parameters:
+        - name: ref
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Deleted image manifest
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImageManifest"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/images/{ref}:verify:
+    post:
+      operationId: verifyImage
+      summary: Perform full SHA-256 verification of every layer in an image
+      parameters:
+        - name: ref
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Verified image details and SBOM
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImageDetails"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/layers:
+    get:
+      operationId: listLayers
+      summary: List immutable sealed layers in the layer store
+      responses:
+        "200":
+          description: Stored immutable layers
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LayerListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /v1/layers/{digest}:
+    get:
+      operationId: inspectLayer
+      summary: Fast-verify and inspect metadata and SBOM for a sealed layer
+      parameters:
+        - name: digest
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[0-9a-f]{64}$"
+      responses:
+        "200":
+          description: Verified layer metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LayerMeta"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
 components:
   securitySchemes:
     mTLS:
@@ -373,6 +558,194 @@ components:
         finished_at:
           type: string
           format: date-time
+
+    LayerPackage:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - version
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        arch:
+          type: string
+
+    LayerSBOM:
+      type: object
+      additionalProperties: false
+      properties:
+        format:
+          type: string
+        packages:
+          type: array
+          items:
+            $ref: "#/components/schemas/LayerPackage"
+
+    LayerMeta:
+      type: object
+      additionalProperties: false
+      required:
+        - digest
+        - name
+        - version
+        - kind
+        - size_bytes
+        - file_count
+        - created_at
+      properties:
+        digest:
+          type: string
+        name:
+          type: string
+        version:
+          type: string
+        kind:
+          type: string
+          enum: [base, toolchain]
+        size_bytes:
+          type: integer
+          format: int64
+        file_count:
+          type: integer
+          format: int64
+        parent_digest:
+          type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        sbom:
+          $ref: "#/components/schemas/LayerSBOM"
+        created_at:
+          type: string
+          format: date-time
+
+    LayerListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - layers
+      properties:
+        layers:
+          type: array
+          items:
+            $ref: "#/components/schemas/LayerMeta"
+
+    ImageManifest:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - version
+        - base_digest
+        - layers
+        - created_at
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        version:
+          type: string
+        base_digest:
+          type: string
+        layers:
+          type: array
+          items:
+            type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+
+    ImageListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - images
+      properties:
+        images:
+          type: array
+          items:
+            $ref: "#/components/schemas/ImageManifest"
+
+    ImageDetails:
+      type: object
+      additionalProperties: false
+      required:
+        - manifest
+        - layers
+        - total_bytes
+        - verified
+      properties:
+        manifest:
+          $ref: "#/components/schemas/ImageManifest"
+        layers:
+          type: array
+          items:
+            $ref: "#/components/schemas/LayerMeta"
+        toolchains:
+          type: array
+          items:
+            type: string
+        total_bytes:
+          type: integer
+          format: int64
+        packages:
+          type: array
+          items:
+            $ref: "#/components/schemas/LayerPackage"
+        verified:
+          type: boolean
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+
+    BuildImageRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        recipe:
+          type: object
+        recipe_yaml:
+          type: string
+        recipe_ref:
+          type: string
+        force_rebuild:
+          type: boolean
+        register:
+          type: boolean
+
+    BuildJobResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - job_id
+        - job
+      properties:
+        job_id:
+          type: string
+        job:
+          $ref: "#/components/schemas/Job"
+
+    GCResult:
+      type: object
+      additionalProperties: false
+      required:
+        - deleted_layers
+      properties:
+        deleted_layers:
+          type: array
+          items:
+            type: string
 
     ErrorResponse:
       type: object

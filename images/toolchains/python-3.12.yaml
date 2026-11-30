@@ -1,0 +1,40 @@
+api_version: strata.image/v1
+kind: toolchain
+name: python-3.12
+version: "3.12.16"
+
+toolchain:
+  target_dir: /opt/strata/toolchains/python-3.12
+  profile_d_name: strata-python-3.12.sh
+  profile_d_script: |
+    export PATH="/opt/strata/toolchains/python-3.12/bin${PATH:+:${PATH}}"
+  artifacts:
+    - arch: amd64
+      url: https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.12.16%2B20261124-x86_64-unknown-linux-gnu-install_only.tar.gz
+      sha256: 6774c7f49ee21c1723f7ac91961a5bf9f3ee3ae6e4d82ff58bd358958b546461
+      sha256_source: https://github.com/astral-sh/python-build-standalone/releases/download/20261124/SHA256SUMS
+      filename: cpython-3.12.16-amd64.tar.gz
+    - arch: amd64
+      url: https://github.com/astral-sh/uv/releases/download/0.13.10/uv-x86_64-unknown-linux-gnu.tar.gz
+      sha256: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+      sha256_source: https://github.com/astral-sh/uv/releases/download/0.13.10/uv-x86_64-unknown-linux-gnu.tar.gz.sha256
+      filename: uv-0.13.10-amd64.tar.gz
+    - arch: arm64
+      url: https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.12.16%2B20261124-aarch64-unknown-linux-gnu-install_only.tar.gz
+      sha256: 2e6b3576f96d5b8861e4c265ea6db3d19eb24027bbd6c22f044544989444b20b
+      sha256_source: https://github.com/astral-sh/python-build-standalone/releases/download/20261124/SHA256SUMS
+      filename: cpython-3.12.16-arm64.tar.gz
+    - arch: arm64
+      url: https://github.com/astral-sh/uv/releases/download/0.13.10/uv-aarch64-unknown-linux-gnu.tar.gz
+      sha256: 14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2
+      sha256_source: https://github.com/astral-sh/uv/releases/download/0.13.10/uv-aarch64-unknown-linux-gnu.tar.gz.sha256
+      filename: uv-0.13.10-arm64.tar.gz
+  install_commands:
+    - tar --no-same-owner -xzf "${STRATA_DOWNLOAD_DIR}/cpython-3.12.16-${STRATA_ARCH}.tar.gz" --strip-components=1 -C "${STRATA_TARGET_DIR}"
+    - tar --no-same-owner -xzf "${STRATA_DOWNLOAD_DIR}/uv-0.13.10-${STRATA_ARCH}.tar.gz" --strip-components=1 -C "${STRATA_TARGET_DIR}/bin"
+  smoke_command: python3 --version && uv --version
+
+labels:
+  strata.toolchain.name: python-3.12
+  strata.toolchain.version: "3.12.16"
+  strata.toolchain.uv: "0.13.10"

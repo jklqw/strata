@@ -2,7 +2,7 @@
 
 **Strata** is a single-host Linux sandbox engine that creates many persistent Ubuntu sandboxes from one shared, read-only base image, stores per-sandbox system diffs and `/home/<username>` directories separately, enforces per-sandbox resource limits, reports per-sandbox usage, and backs up state as encrypted, deduplicated checkpoints in a pluggable `BlobStore`.
 
-> **Status:** Early development (Phase S0 — discovery & spike). See [`.agent/memory/PROGRESS.md`](.agent/memory/PROGRESS.md) for current progress.
+> **Status:** Active development (Phase S2 — images & layers). See [`docs/images.md`](docs/images.md) and [`.agent/memory/PROGRESS.md`](.agent/memory/PROGRESS.md) for current progress.
 
 ## Architecture Overview
 

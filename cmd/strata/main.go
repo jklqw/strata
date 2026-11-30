@@ -104,6 +104,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runDoctor(ctx, &opts, subArgs, stdout, stderr)
 	case "host":
 		return runHost(ctx, &opts, subArgs, stdout, stderr)
+	case "image":
+		return runImage(ctx, &opts, subArgs, stdout, stderr)
 	case "events":
 		return runEvents(ctx, &opts, subArgs, stdout, stderr)
 	case "completion":
@@ -422,7 +424,11 @@ func runCompletion(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stdout, `# bash completion for strata
 _strata_completions() {
   local cur="${COMP_WORDS[COMP_CWORD]}"
-  local cmds="version doctor host events completion help"
+  local cmds="version doctor host image events completion help"
+  if [ "${COMP_WORDS[1]:-}" = "image" ] && [ "${COMP_CWORD}" -eq 2 ]; then
+    COMPREPLY=( $(compgen -W "build ls inspect verify rm gc layers" -- "${cur}") )
+    return 0
+  fi
   COMPREPLY=( $(compgen -W "${cmds}" -- "${cur}") )
 }
 complete -F _strata_completions strata`)
@@ -431,14 +437,15 @@ complete -F _strata_completions strata`)
 		_, _ = fmt.Fprintln(stdout, `#compdef strata
 _strata() {
   local -a cmds
-  cmds=('version:Show client/daemon version' 'doctor:Check host prerequisites' 'host:Show host info' 'events:Stream events' 'completion:Generate shell completions' 'help:Show help')
+  cmds=('version:Show client/daemon version' 'doctor:Check host prerequisites' 'host:Show host info' 'image:Build, inspect, verify, and GC images' 'events:Stream events' 'completion:Generate shell completions' 'help:Show help')
   _describe 'command' cmds
 }
 compdef _strata strata`)
 		return ExitOK
 	case "fish":
 		_, _ = fmt.Fprintln(stdout, `# fish completion for strata
-complete -c strata -f -n "__fish_use_subcommand" -a "version doctor host events completion help"`)
+complete -c strata -f -n "__fish_use_subcommand" -a "version doctor host image events completion help"
+complete -c strata -f -n "__fish_seen_subcommand_from image" -a "build ls inspect verify rm gc layers"`)
 		return ExitOK
 	default:
 		_, _ = fmt.Fprintf(stderr, "strata completion: unsupported shell %q (expected bash, zsh, or fish)\n", args[0])
@@ -453,6 +460,7 @@ Commands:
   version      Show client (and optionally daemon) version
   doctor       Verify host kernel, overlay, cgroup v2, quota, sysctl, runtime and encryption
   host         Show host capability and capacity summary
+  image        Build, list, inspect, verify, delete, and GC images and layers
   events       Stream daemon and sandbox events (SSE)
   completion   Output shell completion script (bash|zsh|fish)
   help         Show this help message

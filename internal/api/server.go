@@ -84,7 +84,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	s.registerBaseRoutes()
 
 	var root http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h, pattern := mux.Handler(r)
+		_, pattern := mux.Handler(r)
 		if pattern == "" {
 			WriteError(w, r, http.StatusNotFound, "not_found", "endpoint not found", map[string]string{
 				"method": r.Method,
@@ -92,7 +92,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 			})
 			return
 		}
-		h.ServeHTTP(w, r)
+		mux.ServeHTTP(w, r)
 	})
 
 	root = s.sizeCapMiddleware(root)
@@ -101,6 +101,21 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	root = s.requestIDMiddleware(root)
 	root = s.recoverMiddleware(root)
 	s.handler = root
+
+	if opts.Config.Listen.Unix != "" && opts.UnixGIDOverride == nil {
+		grpName := strings.TrimSpace(opts.Config.Listen.UnixGroup)
+		switch grpName {
+		case "":
+			logger.Warn("listen.unix_group is empty; falling back to root-only unix socket access")
+		default:
+			if _, lookupErr := user.LookupGroup(grpName); lookupErr != nil {
+				logger.Warn("configured listen.unix_group not found; falling back to root-only unix socket access",
+					slog.String("unix_group", grpName),
+					slog.String("error", lookupErr.Error()),
+				)
+			}
+		}
+	}
 
 	return s, nil
 }
@@ -288,12 +303,20 @@ func (s *Server) bindUnixListener(sockPath string) (net.Listener, error) {
 		_ = ln.Close()
 		return nil, fmt.Errorf("chmod unix socket %q: %w", clean, err)
 	}
-	if os.Geteuid() == 0 && strings.TrimSpace(s.cfg.Listen.UnixGroup) != "" {
-		if grp, gErr := user.LookupGroup(s.cfg.Listen.UnixGroup); gErr == nil {
-			if gid, pErr := strconv.Atoi(grp.Gid); pErr == nil {
-				if cErr := os.Chown(clean, 0, gid); cErr != nil {
-					_ = ln.Close()
-					return nil, fmt.Errorf("chown unix socket %q to 0:%d: %w", clean, gid, cErr)
+	if os.Geteuid() == 0 {
+		switch {
+		case s.unixGIDOverride != nil:
+			if cErr := os.Chown(clean, 0, int(*s.unixGIDOverride)); cErr != nil {
+				_ = ln.Close()
+				return nil, fmt.Errorf("chown unix socket %q to 0:%d: %w", clean, *s.unixGIDOverride, cErr)
+			}
+		case strings.TrimSpace(s.cfg.Listen.UnixGroup) != "":
+			if grp, gErr := user.LookupGroup(strings.TrimSpace(s.cfg.Listen.UnixGroup)); gErr == nil {
+				if gid, pErr := strconv.Atoi(grp.Gid); pErr == nil {
+					if cErr := os.Chown(clean, 0, gid); cErr != nil {
+						_ = ln.Close()
+						return nil, fmt.Errorf("chown unix socket %q to 0:%d: %w", clean, gid, cErr)
+					}
 				}
 			}
 		}

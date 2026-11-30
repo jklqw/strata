@@ -1,0 +1,67 @@
+# Ubuntu 24.04 LTS ("noble") shared read-only base image recipe for Strata.
+#
+# Notes:
+# - Built with mmdebstrap --dpkgopt='force-unsafe-io' + pre-seal syncFS() inside an
+#   isolated build environment (see ADR-0009 / S023).
+# - Strips file capabilities (setcap -r) from /usr/bin/ping so ICMP echo works cleanly
+#   inside unprivileged user namespaces via net.ipv4.ping_group_range (S037) without
+#   granting CAP_NET_RAW (ADR-0001).
+# - Runtime /etc/hosts is intentionally NOT hardcoded to a sandbox hostname here;
+#   stratad generates and bind-mounts /etc/hosts (with 127.0.1.1 <hostname>) per sandbox
+#   so sudo resolves locally without warnings (S030/S032).
+# - Default mirror archive.ubuntu.com targets x86_64/amd64; arm64 builds should supply a
+#   ports.ubuntu.com mirror override.
+api_version: strata.image/v1
+kind: base
+name: ubuntu-24.04
+version: 1.0.0
+image_name: ubuntu-24.04
+
+base:
+  suite: noble
+  variant: minbase
+  mirror: http://archive.ubuntu.com/ubuntu
+  components:
+    - main
+    - universe
+  locale: C.UTF-8
+  packages:
+    - build-essential
+    - git
+    - curl
+    - wget
+    - ca-certificates
+    - openssh-client
+    - sudo
+    - nano
+    - vim-tiny
+    - tmux
+    - htop
+    - jq
+    - ripgrep
+    - unzip
+    - zip
+    - less
+    - locales
+    - tzdata
+    - procps
+    - iproute2
+    - iputils-ping
+    - dnsutils
+    - net-tools
+    - python3
+    - man-db
+  strip_caps:
+    - /usr/bin/ping
+  install_strata_init: true
+  strata_init_container_path: /sbin/strata-init
+  customize_commands:
+    - mkdir -p /opt/strata/toolchains /etc/profile.d && chmod 0755 /opt /opt/strata /opt/strata/toolchains /etc/profile.d
+
+labels:
+  org.opencontainers.image.title: Ubuntu 24.04 LTS Strata Base
+  org.opencontainers.image.version: "1.0.0"
+  strata.os: ubuntu-24.04
+  strata.locale: C.UTF-8
+  strata.ping.caps_stripped: "true"
+  strata.sudo.hosts_note: "requires runtime-generated /etc/hosts (S030/S032)"

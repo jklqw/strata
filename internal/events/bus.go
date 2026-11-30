@@ -25,6 +25,7 @@ const (
 	EventCheckpointCompleted = "checkpoint.completed"
 	EventCheckpointFailed    = "checkpoint.failed"
 	EventCheckpointCorrupt   = "checkpoint.corrupt"
+	EventLayerTampered       = "layer.tampered"
 	EventHydrateProgress     = "hydrate.progress"
 	EventQuotaDiskThreshold  = "quota.disk_threshold"
 	EventAbuseSuspect        = "abuse.suspect"

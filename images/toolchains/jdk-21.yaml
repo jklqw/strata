@@ -1,0 +1,29 @@
+api_version: strata.image/v1
+kind: toolchain
+name: jdk-21
+version: "21.0.13+1.2"
+
+toolchain:
+  target_dir: /opt/strata/toolchains/jdk-21
+  profile_d_name: strata-jdk-21.sh
+  profile_d_script: |
+    export JAVA_HOME="/opt/strata/toolchains/jdk-21"
+    export PATH="/opt/strata/toolchains/jdk-21/bin${PATH:+:${PATH}}"
+  artifacts:
+    - arch: amd64
+      url: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz
+      sha256: bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e
+      sha256_source: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz.sha256.txt
+      filename: temurin-jdk-21.0.13.1-amd64.tar.gz
+    - arch: arm64
+      url: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13.1_2.tar.gz
+      sha256: 8c72816a6b308842d5ed1f13e5826b69c567da4784f7238d7e800efa71fe54b1
+      sha256_source: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13.1_2.tar.gz.sha256.txt
+      filename: temurin-jdk-21.0.13.1-arm64.tar.gz
+  install_commands:
+    - tar --no-same-owner -xzf "${STRATA_DOWNLOAD_DIR}/temurin-jdk-21.0.13.1-${STRATA_ARCH}.tar.gz" --strip-components=1 -C "${STRATA_TARGET_DIR}"
+  smoke_command: java -version && javac -version
+
+labels:
+  strata.toolchain.name: jdk-21
+  strata.toolchain.version: "21.0.13+1.2"

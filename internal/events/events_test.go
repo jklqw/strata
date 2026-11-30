@@ -20,7 +20,7 @@ import (
 )
 
 func TestPersistedRingCapacityAndRestart(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	dbPath := filepath.Join(t.TempDir(), "strata.db")

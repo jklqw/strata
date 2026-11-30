@@ -1,0 +1,34 @@
+api_version: strata.image/v1
+kind: toolchain
+name: rust
+version: "1.100.1"
+
+toolchain:
+  target_dir: /opt/strata/toolchains/rust
+  profile_d_name: strata-rust.sh
+  profile_d_script: |
+    export RUSTUP_HOME="/opt/strata/toolchains/rust"
+    export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+    export PATH="/opt/strata/toolchains/rust/bin${PATH:+:${PATH}}"
+  artifacts:
+    - arch: amd64
+      url: https://static.rust-lang.org/dist/2026-11-27/rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz
+      sha256: cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea
+      sha256_source: https://static.rust-lang.org/dist/channel-rust-stable.toml
+      filename: rust-1.100.1-amd64.tar.xz
+    - arch: arm64
+      url: https://static.rust-lang.org/dist/2026-11-27/rust-1.100.1-aarch64-unknown-linux-gnu.tar.xz
+      sha256: 480fe52727ce7372f0b2597c24e462bb3f25d1dc534a05c3e003cf7254e69153
+      sha256_source: https://static.rust-lang.org/dist/channel-rust-stable.toml
+      filename: rust-1.100.1-arm64.tar.xz
+  install_commands:
+    - |
+      tmp_unpack=$(mktemp -d)
+      tar --no-same-owner -xJf "${STRATA_DOWNLOAD_DIR}/rust-1.100.1-${STRATA_ARCH}.tar.xz" --strip-components=1 -C "${tmp_unpack}"
+      sh "${tmp_unpack}/install.sh" --prefix="${STRATA_TARGET_DIR}" --without=rust-docs --disable-ldconfig
+      rm -rf "${tmp_unpack}"
+  smoke_command: rustc --version && cargo --version
+
+labels:
+  strata.toolchain.name: rust
+  strata.toolchain.version: "1.100.1"

@@ -27,14 +27,14 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S020** `test(harness): add gated integration harness and leak detector` (2026-11-27, `6bc3fd7`)
 
 ## Phase S2 — Images & layers (`phase/02-images`)
-- [ ] **S021** `feat(layers): add content-addressed immutable layer store`
-- [ ] **S022** `feat(images): add image manifests and registry`
-- [ ] **S023** `feat(imagebuild): add recipe format and base builder`
-- [ ] **S024** `feat(imagebuild): add image build, ls, inspect and verify commands with SBOM`
-- [ ] **S025** `feat(images): add ubuntu-24.04 base recipe`
-- [ ] **S026** `feat(toolchains): add composable toolchain layer recipes`
-- [ ] **S027** `feat(images): verify layer digests before mount`
-- [ ] **S028** `docs(images): document images, layers and toolchains`
+- [x] **S021** `feat(layers): add content-addressed immutable layer store` (2026-11-29, `e41637e`)
+- [x] **S022** `feat(images): add image manifests and registry` (2026-11-29, `ba204b4`)
+- [x] **S023** `feat(imagebuild): add recipe format and base builder` (2026-11-30, `447f18c`)
+- [x] **S024** `feat(imagebuild): add image build, ls, inspect and verify commands with SBOM` (2026-11-30, `3f94a8e`)
+- [x] **S025** `feat(images): add ubuntu-24.04 base recipe` (2026-11-30, `f529043`)
+- [x] **S026** `feat(toolchains): add composable toolchain layer recipes` (2026-11-30, `03b7f91`)
+- [x] **S027** `feat(images): verify layer digests before mount` (2026-11-30, `ac8b551`)
+- [x] **S028** `docs(images): document images, layers and toolchains` (2026-11-30, `865e65c`)
 
 ## Phase S3 — Sandbox runtime (`phase/03-runtime`)
 - [ ] **S029** `feat(overlay): add overlay mount manager`
