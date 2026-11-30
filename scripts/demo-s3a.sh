@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Phase S3 Session A live VM demonstration:
-# Boots stratad against an isolated XFS data directory backed by cached ubuntu-24.04@1.0.0 + go,
+# Boots stratad against an isolated XFS data directory backed by cached ubuntu-24.04@1.0.1 + go,
 # creates and starts a sandbox over the HTTP API, proves userns UID mapping + upper ownership +
 # seccomp enforcement + base layer immutability via crun exec, and cleanly stops & purges.
 
@@ -13,8 +13,8 @@ if [ "$(id -u)" -ne 0 ]; then
   echo "error: scripts/demo-s3a.sh must run as root inside the dev VM (sudo ./scripts/demo-s3a.sh)" >&2
   exit 1
 fi
-if [ ! -f "${CACHE_DIR}/images/ubuntu-24.04/1.0.0.json" ]; then
-  echo "error: cached ubuntu-24.04@1.0.0 not found in ${CACHE_DIR}" >&2
+if [ ! -f "${CACHE_DIR}/images/ubuntu-24.04/1.0.1.json" ]; then
+  echo "error: cached ubuntu-24.04@1.0.1 not found in ${CACHE_DIR}" >&2
   exit 1
 fi
 
@@ -88,10 +88,10 @@ if ! curl -sf --unix-socket "${SOCK}" http://localhost/readyz >/dev/null; then
   exit 1
 fi
 
-echo "[demo-s3a] Creating sandbox (ubuntu-24.04@1.0.0 + go)..."
+echo "[demo-s3a] Creating sandbox (ubuntu-24.04@1.0.1 + go)..."
 CREATE_JSON=$(curl -sf --unix-socket "${SOCK}" -X POST http://localhost/v1/sandboxes \
   -H 'Content-Type: application/json' \
-  -d '{"owner_id":"demo","name":"demo-s3a","username":"alice","image":"ubuntu-24.04@1.0.0","toolchains":["go"]}')
+  -d '{"owner_id":"demo","name":"demo-s3a","username":"alice","image":"ubuntu-24.04@1.0.1","toolchains":["go"]}')
 SANDBOX_ID=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["id"])' "${CREATE_JSON}")
 UID_BASE=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["userns_uid_base"])' "${CREATE_JSON}")
 echo "[demo-s3a] Created sandbox ${SANDBOX_ID} with uid_base=${UID_BASE}"
@@ -99,9 +99,10 @@ echo "[demo-s3a] Created sandbox ${SANDBOX_ID} with uid_base=${UID_BASE}"
 echo "[demo-s3a] Starting sandbox..."
 curl -sf --unix-socket "${SOCK}" -X POST "http://localhost/v1/sandboxes/${SANDBOX_ID}:start" >/dev/null
 
-echo "[demo-s3a] Checking container identity & uid_map:"
+echo "[demo-s3a] Checking container identity, uid_map & apt-get:"
 crun --root "${RT_ROOT}" exec "${SANDBOX_ID}" /usr/bin/id
 crun --root "${RT_ROOT}" exec "${SANDBOX_ID}" /bin/cat /proc/self/uid_map
+crun --root "${RT_ROOT}" exec "${SANDBOX_ID}" /usr/bin/apt-get --version | head -n 1
 crun --root "${RT_ROOT}" exec "${SANDBOX_ID}" /opt/strata/toolchains/go/bin/go version
 
 echo "[demo-s3a] Verifying seccomp blocks unshare inside container:"

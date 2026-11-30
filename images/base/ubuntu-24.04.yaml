@@ -14,7 +14,7 @@
 api_version: strata.image/v1
 kind: base
 name: ubuntu-24.04
-version: 1.0.0
+version: 1.0.1
 image_name: ubuntu-24.04
 
 base:
@@ -26,6 +26,9 @@ base:
     - universe
   locale: C.UTF-8
   packages:
+    - apt
+    - gpgv
+    - ubuntu-keyring
     - build-essential
     - git
     - curl
@@ -60,7 +63,7 @@ base:
 
 labels:
   org.opencontainers.image.title: Ubuntu 24.04 LTS Strata Base
-  org.opencontainers.image.version: "1.0.0"
+  org.opencontainers.image.version: "1.0.1"
   strata.os: ubuntu-24.04
   strata.locale: C.UTF-8
   strata.ping.caps_stripped: "true"

@@ -36,8 +36,8 @@ const cachedUbuntuDataDir = "/var/lib/strata/cache/itest-ubuntu2404"
 
 func TestCrunAndRuncDriverLifecycleVM(t *testing.T) {
 	h := testharness.Require(t)
-	if _, err := os.Stat(filepath.Join(cachedUbuntuDataDir, "images", "ubuntu-24.04", "1.0.0.json")); err != nil {
-		t.Skipf("cached ubuntu-24.04 image not present at %s: %v", cachedUbuntuDataDir, err)
+	if _, err := os.Stat(filepath.Join(cachedUbuntuDataDir, "images", "ubuntu-24.04", "1.0.1.json")); err != nil {
+		t.Skipf("cached ubuntu-24.04@1.0.1 image not present at %s: %v", cachedUbuntuDataDir, err)
 	}
 
 	drivers := []string{runtime.DriverCrun}
@@ -114,7 +114,7 @@ func TestCrunAndRuncDriverLifecycleVM(t *testing.T) {
 			if _, err := ovMgr.Mount(ctx, overlay.MountRequest{
 				SandboxID:  sbID,
 				SandboxDir: sbDir,
-				ImageRef:   "ubuntu-24.04@1.0.0",
+				ImageRef:   "ubuntu-24.04@1.0.1",
 				UIDBase:    uidBase,
 			}); err != nil {
 				t.Fatalf("overlay mount failed: %v", err)
@@ -207,8 +207,8 @@ func TestCrunAndRuncDriverLifecycleVM(t *testing.T) {
 
 func TestS3ALiveDaemonSandboxLifecycleVM(t *testing.T) {
 	h := testharness.Require(t)
-	if _, err := os.Stat(filepath.Join(cachedUbuntuDataDir, "images", "ubuntu-24.04", "1.0.0.json")); err != nil {
-		t.Skipf("cached ubuntu-24.04 image not present at %s: %v", cachedUbuntuDataDir, err)
+	if _, err := os.Stat(filepath.Join(cachedUbuntuDataDir, "images", "ubuntu-24.04", "1.0.1.json")); err != nil {
+		t.Skipf("cached ubuntu-24.04@1.0.1 image not present at %s: %v", cachedUbuntuDataDir, err)
 	}
 
 	ctx := context.Background()
@@ -331,12 +331,12 @@ func TestS3ALiveDaemonSandboxLifecycleVM(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Create sandbox via HTTP API using ubuntu-24.04@1.0.0 + go toolchain.
+	// 1. Create sandbox via HTTP API using ubuntu-24.04@1.0.1 + go toolchain.
 	sb, err := cli.CreateSandbox(ctx, client.CreateSandboxRequest{
 		OwnerID:    "u_s3a_demo",
 		Name:       "s3a-box",
 		Username:   "alice",
-		Image:      "ubuntu-24.04@1.0.0",
+		Image:      "ubuntu-24.04@1.0.1",
 		Toolchains: []string{"go"},
 	})
 	if err != nil {
@@ -370,7 +370,7 @@ func TestS3ALiveDaemonSandboxLifecycleVM(t *testing.T) {
 		return strings.TrimSpace(outB.String()), strings.TrimSpace(errB.String()), res.ExitCode
 	}
 
-	// 3. Verify container UID 0, /proc/self/uid_map, Go toolchain, apt-get & git work under seccomp.
+	// 3. Verify container UID 0, /proc/self/uid_map, Go toolchain, apt-get, dpkg & git work under seccomp.
 	if out, errOut, code := runExec("/usr/bin/id"); code != 0 || !strings.Contains(out, "uid=0(root) gid=0(root)") {
 		t.Fatalf("in-container id = %q err=%q (code=%d)", out, errOut, code)
 	}
@@ -381,6 +381,15 @@ func TestS3ALiveDaemonSandboxLifecycleVM(t *testing.T) {
 	}
 	if out, errOut, code := runExec("/opt/strata/toolchains/go/bin/go", "version"); code != 0 || !strings.Contains(out, "go version") {
 		t.Fatalf("go toolchain check = %q err=%q (code=%d)", out, errOut, code)
+	}
+	if out, errOut, code := runExec("/usr/bin/apt-get", "--version"); code != 0 || !strings.Contains(out, "apt ") {
+		t.Fatalf("apt-get --version failed (code=%d): stdout=%q stderr=%q", code, out, errOut)
+	}
+	if out, errOut, code := runExec("/usr/bin/gpgv", "--version"); code != 0 {
+		t.Fatalf("gpgv --version failed (code=%d): stdout=%q stderr=%q", code, out, errOut)
+	}
+	if out, errOut, code := runExec("/usr/bin/test", "-f", "/usr/share/keyrings/ubuntu-archive-keyring.gpg"); code != 0 {
+		t.Fatalf("ubuntu-archive-keyring missing (code=%d): stdout=%q stderr=%q", code, out, errOut)
 	}
 	if out, errOut, code := runExec("/usr/bin/dpkg", "--version"); code != 0 {
 		t.Fatalf("dpkg --version failed (code=%d) under seccomp: stdout=%q stderr=%q", code, out, errOut)
@@ -418,7 +427,7 @@ func TestS3ALiveDaemonSandboxLifecycleVM(t *testing.T) {
 		t.Fatalf("upper proof file host uid:gid = %d:%d, want %d:%d", statSys.Uid, statSys.Gid, sb.UsernsUIDBase, sb.UsernsUIDBase)
 	}
 
-	manifest, err := reg.Resolve(ctx, "ubuntu-24.04@1.0.0")
+	manifest, err := reg.Resolve(ctx, "ubuntu-24.04@1.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}

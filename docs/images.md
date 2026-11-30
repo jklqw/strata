@@ -92,11 +92,11 @@ Official base recipe: [`images/base/ubuntu-24.04.yaml`](../images/base/ubuntu-24
 - **Build environment:** Image builds run only as root inside an isolated Linux environment (`strata-dev` VM or dedicated build host), never on a developer workstation host.
 - **Speed & crash safety on loopback XFS:** `Builder.BuildBase` invokes `mmdebstrap` with `--dpkgopt=force-unsafe-io` (reducing 25-package XFS extraction time significantly vs `17m46s`), bind-mounts a persistent APT `.deb` cache (`--setup-hook`), strips temporary `99mmdebstrap` APT/dpkg drop-ins before sealing, and calls `syncFS()` prior to `Seal()`. Because unsealed stages are discarded on error and never published without `Seal()`, `force-unsafe-io` does not weaken sealed durability.
 - **Resumability & SBOM:** Completion of `mmdebstrap` saves a `mmdebstrap_done` resume record under `cache/build/resume/`. Before sealing, `ExtractDpkgSBOM` executes `dpkg-query --admindir=.../var/lib/dpkg -W` to store a full package SBOM (`format: "dpkg-query"`) in `meta.json`.
-- **Included configuration:**
-  - All 25 section-8 packages (`build-essential`, `git`, `curl`, `wget`, `ca-certificates`, `openssh-client`, `sudo`, `nano`, `vim-tiny`, `tmux`, `htop`, `jq`, `ripgrep`, `unzip`, `zip`, `less`, `locales`, `tzdata`, `procps`, `iproute2`, `iputils-ping`, `dnsutils`, `net-tools`, `python3`, `man-db`).
+- **Included configuration (`ubuntu-24.04@1.0.1`):**
+  - All 25 section-8 packages (`build-essential`, `git`, `curl`, `wget`, `ca-certificates`, `openssh-client`, `sudo`, `nano`, `vim-tiny`, `tmux`, `htop`, `jq`, `ripgrep`, `unzip`, `zip`, `less`, `locales`, `tzdata`, `procps`, `iproute2`, `iputils-ping`, `dnsutils`, `net-tools`, `python3`, `man-db`) plus `apt`, `gpgv`, and `ubuntu-keyring` so `apt-get update && apt-get install` works inside sandboxes. (Published as `1.0.1` rather than mutating immutable `1.0.0` layers.)
   - Default locale `C.UTF-8`.
   - File capabilities removed from `/usr/bin/ping` (`setcap -r`, verified absent via `Lgetxattr == ENODATA`) so unprivileged user-namespace sandboxes work with `net.ipv4.ping_group_range` (Phase S3).
-  - Static PID 1 binary placeholder installed at `/sbin/strata-init` (`cmd/strata-init`).
+  - Static PID 1 binary installed at `/sbin/strata-init` (`cmd/strata-init`).
   - `/home` is kept empty in the base image (runtime bind-mounts per-sandbox `home/`).
   - `/etc/hosts` is generated dynamically at container start (required for `sudo` host resolution without NSS warnings).
 
@@ -137,13 +137,13 @@ strata image ls
 strata image layers
 
 # Inspect aggregated layers and dpkg SBOM
-strata image inspect --sbom ubuntu-24.04@1.0.0
+strata image inspect --sbom ubuntu-24.04@1.0.1
 
 # Run full byte-level SHA-256 verification of every layer
-strata image verify ubuntu-24.04@1.0.0
+strata image verify ubuntu-24.04@1.0.1
 
 # Explicit cleanup only (never automatic; blocked while referenced)
-strata image rm ubuntu-24.04@1.0.0
+strata image rm ubuntu-24.04@1.0.1
 strata image gc
 ```
 

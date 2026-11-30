@@ -35,5 +35,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added committed hardened OCI seccomp profile (`deploy/seccomp.json` + `deploy/embed.go`) and OCI bundle generator (`internal/oci`) enforcing exact §9.4 capabilities (Docker default minus `NET_RAW`, `MKNOD`, `AUDIT_WRITE`, `SETFCAP`), explicit denial of dangerous syscalls with workload allowlist, device cgroup allowlist, masked/readonly kernel paths, `RLIMIT_NOFILE`/`RLIMIT_CORE=0`, bounded `/tmp` tmpfs (`min(25%, 512 MiB)`), `openat2`-rooted `/etc/{hostname,hosts,resolv.conf}` and `bundle/config.json` generation, zero foreign host mounts, and golden snapshot tests (`S032`).
 - Added runtime driver interface (`internal/runtime`) with `crun`/`runc` implementation (`Create`, `Start`, `Kill`, `Delete`, `State`, `Exec`, process-group timeout cancellation, console log capture), persistent `runtime_containers` intent tracking (`0004_runtime_containers.sql`), rollback-safe `Controller` wiring into `stratad` (`POST /v1/sandboxes/{id}:start`, `:stop`), OpenAPI updates, Go client methods, and S3A live VM verification script (`scripts/demo-s3a.sh`) (`S033`).
 
-
+### Fixed
+- Published immutable `ubuntu-24.04@1.0.1` base recipe (`images/base/ubuntu-24.04.yaml`) adding `apt`, `gpgv`, and `ubuntu-keyring` so `apt-get` works inside sandboxes without mutating `ubuntu-24.04@1.0.0`, and updated `docs/images.md`, integration tests, and `scripts/demo-s3a.sh` (`Refs: S025`).
 

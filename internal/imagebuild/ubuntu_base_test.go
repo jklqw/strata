@@ -20,7 +20,7 @@ func TestUbuntu2404BaseRecipeContract(t *testing.T) {
 	if r.Kind != layers.KindBase {
 		t.Fatalf("Kind = %q, want %q", r.Kind, layers.KindBase)
 	}
-	if r.Name != "ubuntu-24.04" || r.Version != "1.0.0" || r.ImageName != "ubuntu-24.04" {
+	if r.Name != "ubuntu-24.04" || r.Version != "1.0.1" || r.ImageName != "ubuntu-24.04" {
 		t.Fatalf("unexpected recipe identity: %+v", r)
 	}
 	if r.Base == nil {
@@ -40,6 +40,9 @@ func TestUbuntu2404BaseRecipeContract(t *testing.T) {
 	}
 
 	requiredPackages := []string{
+		"apt",
+		"gpgv",
+		"ubuntu-keyring",
 		"build-essential",
 		"git",
 		"curl",
@@ -119,7 +122,7 @@ func TestUbuntu2404BaseRecipeContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build(ubuntu-24.04): %v", err)
 	}
-	if res.Image == nil || res.Image.Name != "ubuntu-24.04" || res.Image.Version != "1.0.0" {
+	if res.Image == nil || res.Image.Name != "ubuntu-24.04" || res.Image.Version != "1.0.1" {
 		t.Fatalf("unexpected image result: %+v", res.Image)
 	}
 
