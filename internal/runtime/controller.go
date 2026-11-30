@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -130,6 +131,7 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 		SandboxID:  sb.ID,
 		SandboxDir: sbDir,
 		Username:   sb.Username,
+		UID:        sb.UID,
 		Hostname:   sb.Name,
 		UIDBase:    sb.UsernsUIDBase,
 		Limits:     sb.Limits,
@@ -141,6 +143,7 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 
 	pidFile := filepath.Join(sbDir, "logs", "init.pid")
 	consoleLog := filepath.Join(sbDir, "logs", "console.log")
+	consoleOffset := fileSizeOrZero(consoleLog)
 	nowNS := time.Now().UTC().UnixNano()
 
 	// 3. Record runtime_containers intent BEFORE invoking external runtime CLI (crash recovery).
@@ -165,6 +168,10 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 
 	if err := c.driver.Start(ctx, sb.ID); err != nil {
 		return nil, fmt.Errorf("start container: %w", err)
+	}
+
+	if err := c.waitForInitReady(ctx, sb.ID, consoleLog, consoleOffset); err != nil {
+		return nil, err
 	}
 
 	pid := 0
@@ -310,5 +317,55 @@ func writeControllerError(w http.ResponseWriter, r *http.Request, err error) {
 		api.WriteError(w, r, http.StatusRequestTimeout, "runtime_timeout", err.Error(), nil)
 	default:
 		api.WriteError(w, r, http.StatusInternalServerError, "runtime_error", err.Error(), nil)
+	}
+}
+
+func fileSizeOrZero(path string) int64 {
+	if st, err := os.Stat(filepath.Clean(path)); err == nil { // #nosec G304 -- daemon-owned sandbox console log
+		return st.Size()
+	}
+	return 0
+}
+
+func (c *Controller) waitForInitReady(ctx context.Context, sandboxID, consoleLog string, offset int64) error {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		delta := readLogDelta(consoleLog, offset, 16384)
+		if strings.Contains(delta, "strata-init: ready") {
+			return nil
+		}
+		st, err := c.driver.State(ctx, sandboxID)
+		if err != nil {
+			delta = readLogDelta(consoleLog, offset, 16384)
+			if strings.Contains(delta, "strata-init: ready") {
+				return nil
+			}
+			if delta != "" {
+				return fmt.Errorf("strata-init exited before ready (%w): %s", err, delta)
+			}
+			return fmt.Errorf("strata-init exited before ready: %w", err)
+		}
+		if st.Status == StatusStopped {
+			delta = readLogDelta(consoleLog, offset, 16384)
+			if strings.Contains(delta, "strata-init: ready") {
+				return nil
+			}
+			if delta != "" {
+				return fmt.Errorf("strata-init failed before ready: %s", delta)
+			}
+			return errors.New("strata-init stopped before becoming ready")
+		}
+		if time.Now().After(deadline) {
+			delta = readLogDelta(consoleLog, offset, 16384)
+			if delta != "" {
+				return fmt.Errorf("%w: timed out waiting for strata-init ready (%s)", ErrTimeout, delta)
+			}
+			return fmt.Errorf("%w: timed out waiting for strata-init ready", ErrTimeout)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 }

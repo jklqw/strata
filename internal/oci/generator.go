@@ -8,16 +8,15 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/jklqw/strata/internal/sandbox"
 )
 
 const (
-	// DefaultEntrypointBin is the temporary idle PID 1 command used before S034 wires strata-init.
-	DefaultEntrypointBin = "/bin/sleep"
-	// DefaultEntrypointArg keeps the container alive for exec/terminal sessions until S034.
-	DefaultEntrypointArg = "infinity"
+	// DefaultEntrypointBin is the static PID 1 init binary baked into Strata base images (§9.3).
+	DefaultEntrypointBin = "/sbin/strata-init"
 
 	// DefaultDNSServer is the bridge DNS forwarder IP configured in §9.6.
 	DefaultDNSServer = "10.88.0.1"
@@ -43,6 +42,7 @@ type BundleInput struct {
 	SandboxID    string
 	SandboxDir   string
 	Username     string
+	UID          uint32
 	Hostname     string
 	UIDBase      uint32
 	UIDRangeSize uint32
@@ -54,6 +54,16 @@ type BundleInput struct {
 	CgroupsPath  string
 	DNSServers   []string
 	Seccomp      *Seccomp
+}
+
+// DefaultInitArgs builds the default PID 1 strata-init argument vector for a sandbox user.
+func DefaultInitArgs(username string, uid uint32, hostname string) []string {
+	return []string{
+		DefaultEntrypointBin,
+		"--username", username,
+		"--uid", strconv.FormatUint(uint64(uid), 10),
+		"--hostname", hostname,
+	}
 }
 
 // GeneratedBundle describes the rendered OCI bundle and materialized host files under SandboxDir.
@@ -128,7 +138,7 @@ func BuildSpec(in BundleInput) (*Spec, error) {
 
 	args := slices.Clone(in.ProcessArgs)
 	if len(args) == 0 {
-		args = []string{DefaultEntrypointBin, DefaultEntrypointArg}
+		args = DefaultInitArgs(in.Username, in.UID, in.Hostname)
 	}
 	cwd := strings.TrimSpace(in.Cwd)
 	if cwd == "" {
@@ -378,6 +388,11 @@ func validateBundleInput(in *BundleInput) error {
 	in.SandboxDir = cleanDir
 
 	if err := sandbox.ValidateUsername(in.Username); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidBundleInput, err)
+	}
+	if in.UID == 0 {
+		in.UID = sandbox.DefaultOwnerStartUID
+	} else if err := sandbox.ValidateUID(in.UID); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidBundleInput, err)
 	}
 	if strings.TrimSpace(in.Hostname) == "" {

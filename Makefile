@@ -38,7 +38,11 @@ build: ## Build stratad, strata, and strata-init binaries
 	@mkdir -p $(BIN_DIR)
 	@for cmd in $(CMDS); do \
 		echo "Building $$cmd..."; \
-		$(GO) build -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$$cmd ./cmd/$$cmd; \
+		if [ "$$cmd" = "strata-init" ]; then \
+			CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$$cmd ./cmd/$$cmd; \
+		else \
+			$(GO) build -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$$cmd ./cmd/$$cmd; \
+		fi; \
 	done
 
 vuln: ## Run govulncheck

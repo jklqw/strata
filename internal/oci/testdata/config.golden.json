@@ -7,8 +7,13 @@
       "gid": 0
     },
     "args": [
-      "/bin/sleep",
-      "infinity"
+      "/sbin/strata-init",
+      "--username",
+      "alice",
+      "--uid",
+      "10000",
+      "--hostname",
+      "dev-box"
     ],
     "env": [
       "DEBIAN_FRONTEND=noninteractive",

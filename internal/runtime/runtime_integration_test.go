@@ -125,6 +125,7 @@ func TestCrunAndRuncDriverLifecycleVM(t *testing.T) {
 				SandboxID:  sbID,
 				SandboxDir: sbDir,
 				Username:   "alice",
+				UID:        10000,
 				Hostname:   "rt-" + drvName,
 				UIDBase:    uidBase,
 				Limits:     sandbox.Limits{MemoryMB: 512, PIDs: 256},
@@ -402,6 +403,15 @@ func TestS3ALiveDaemonSandboxLifecycleVM(t *testing.T) {
 	}
 	if out, errOut, code := runExec("/usr/bin/sudo", "--version"); code != 0 {
 		t.Fatalf("sudo --version failed (code=%d) under seccomp: stdout=%q stderr=%q", code, out, errOut)
+	}
+	var aliceOut, aliceErr bytes.Buffer
+	if aliceRes, aErr := rtCtrl.Exec(ctx, sb.ID, runtime.ExecOptions{
+		User:   fmt.Sprintf("%d:%d", sb.UID, sb.UID),
+		Args:   []string{"/usr/bin/sudo", "-n", "/usr/bin/id"},
+		Stdout: &aliceOut,
+		Stderr: &aliceErr,
+	}); aErr != nil || aliceRes.ExitCode != 0 || !strings.Contains(aliceOut.String(), "uid=0(root)") {
+		t.Fatalf("alice sudo -n id failed: res=%+v err=%v out=%q errOut=%q", aliceRes, aErr, aliceOut.String(), aliceErr.String())
 	}
 
 	// 4. Negative seccomp test: unshare MUST fail inside hardened container.

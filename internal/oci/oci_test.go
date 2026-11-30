@@ -137,6 +137,7 @@ func TestGenerateHardenedBundleAndSnapshot(t *testing.T) {
 		SandboxID:  "sb_snap01",
 		SandboxDir: sandboxRoot,
 		Username:   "alice",
+		UID:        10000,
 		Hostname:   "dev-box",
 		UIDBase:    200000,
 		Limits: sandbox.Limits{
@@ -150,6 +151,10 @@ func TestGenerateHardenedBundleAndSnapshot(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("oci.Generate failed: %v", err)
+	}
+	wantArgs := []string{"/sbin/strata-init", "--username", "alice", "--uid", "10000", "--hostname", "dev-box"}
+	if !slices.Equal(gen.Spec.Process.Args, wantArgs) {
+		t.Fatalf("process.args = %v, want %v", gen.Spec.Process.Args, wantArgs)
 	}
 
 	// Verify /etc generated files on disk.
@@ -252,6 +257,14 @@ func TestBundleNegativeValidationAndSymlinkDefense(t *testing.T) {
 		{
 			name: "uid_base_below_1000",
 			in:   oci.BundleInput{SandboxID: "sb_1", SandboxDir: sbDir, Username: "alice", Hostname: "box", UIDBase: 500},
+		},
+		{
+			name: "container_uid_below_1000",
+			in:   oci.BundleInput{SandboxID: "sb_1", SandboxDir: sbDir, Username: "alice", UID: 500, Hostname: "box", UIDBase: 200000},
+		},
+		{
+			name: "container_uid_above_60000",
+			in:   oci.BundleInput{SandboxID: "sb_1", SandboxDir: sbDir, Username: "alice", UID: 65000, Hostname: "box", UIDBase: 200000},
 		},
 		{
 			name: "reserved_username_root",
