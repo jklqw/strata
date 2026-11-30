@@ -193,7 +193,7 @@ func TestBuildBaseMockLifecycleCacheResumeAndCleanup(t *testing.T) {
 				}
 				diffDir := args[len(args)-2]
 				for _, rel := range []string{
-					"usr/bin", "usr/sbin", "etc/dpkg/dpkg.cfg.d",
+					"usr/bin", "usr/sbin", "etc/dpkg/dpkg.cfg.d", "etc/apt/apt.conf.d",
 					"var/lib/dpkg", "var/lib/apt/lists", "var/cache/apt/archives/partial", "home/stale",
 				} {
 					if err := os.MkdirAll(filepath.Join(diffDir, rel), 0o755); err != nil {
@@ -207,6 +207,9 @@ func TestBuildBaseMockLifecycleCacheResumeAndCleanup(t *testing.T) {
 					return nil, err
 				}
 				if err := os.WriteFile(filepath.Join(diffDir, "etc/dpkg/dpkg.cfg.d/99mmdebstrap"), []byte("force-unsafe-io\nno-debsig\n"), 0o644); err != nil {
+					return nil, err
+				}
+				if err := os.WriteFile(filepath.Join(diffDir, "etc/apt/apt.conf.d/99mmdebstrap"), []byte("Acquire::ForceIPv4 \"true\";\nAcquire::Retries \"3\";\nAcquire::http::Timeout \"30\";\n"), 0o644); err != nil {
 					return nil, err
 				}
 				if err := os.WriteFile(filepath.Join(diffDir, "var/cache/apt/archives/fake.deb"), []byte("deb"), 0o644); err != nil {
@@ -275,6 +278,9 @@ func TestBuildBaseMockLifecycleCacheResumeAndCleanup(t *testing.T) {
 	}
 	if strings.Contains(string(dpkgCfg), "force-unsafe-io") || !strings.Contains(string(dpkgCfg), "no-debsig") {
 		t.Fatalf("unexpected 99mmdebstrap content: %q", string(dpkgCfg))
+	}
+	if _, err := os.Stat(filepath.Join(diffDir, "etc/apt/apt.conf.d/99mmdebstrap")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected temporary apt 99mmdebstrap removed, err=%v", err)
 	}
 	if _, err := os.Stat(filepath.Join(diffDir, "var/cache/apt/archives/fake.deb")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected temporary deb removed from archives, err=%v", err)

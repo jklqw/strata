@@ -42,7 +42,7 @@ func TestImageCLIAndAPIWithSBOMLiveVM(t *testing.T) {
 		_ = os.RemoveAll(workRoot)
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
 	defer cancel()
 
 	// Compile the strata CLI binary to test CLI image commands end-to-end against the Unix socket API.

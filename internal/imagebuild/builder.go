@@ -555,6 +555,8 @@ func buildMmdebstrapArgs(recipe Recipe, diffDir, aptCacheDir string) []string {
 		// Safe because unsealed stages are discarded on failure and syncFS() flushes cleanly before Seal().
 		"--dpkgopt=force-unsafe-io",
 		`--aptopt=Acquire::ForceIPv4 "true"`,
+		`--aptopt=Acquire::Retries "3"`,
+		`--aptopt=Acquire::http::Timeout "30"`,
 		"--skip=essential/unlink",
 		"--skip=cleanup/apt/cache",
 		"--setup-hook=" + setupHook,
@@ -570,7 +572,16 @@ func stripTemporaryMmdebstrapDpkgOpt(root *os.Root) error {
 	if err := stripOptFile(root, "etc/dpkg/dpkg.cfg.d/99mmdebstrap", "force-unsafe-io"); err != nil {
 		return err
 	}
-	return stripOptFile(root, "etc/apt/apt.conf.d/99mmdebstrap", `Acquire::ForceIPv4 "true"`)
+	for _, substr := range []string{
+		`Acquire::ForceIPv4 "true"`,
+		`Acquire::Retries "3"`,
+		`Acquire::http::Timeout "30"`,
+	} {
+		if err := stripOptFile(root, "etc/apt/apt.conf.d/99mmdebstrap", substr); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func stripOptFile(root *os.Root, relPath, dropSubstring string) error {
