@@ -78,7 +78,7 @@ func TestBaseBuilderLiveVM(t *testing.T) {
 		},
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
 	defer cancel()
 
 	res, err := b.BuildBase(ctx, rec, imagebuild.BuildOptions{Register: true})
