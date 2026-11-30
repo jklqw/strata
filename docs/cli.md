@@ -13,7 +13,9 @@
 | `--key <path>` | `STRATA_TLS_KEY` | `""` | mTLS client private key PEM path. |
 | `--token-file <path>` | `STRATA_TOKEN_FILE` | `""` | Bearer token file path for TLS TCP auth. |
 
-## Commands (Phase S1)
+## Commands (Phase S1–S2)
+
+See [`docs/images.md`](images.md) for base image recipes, composable toolchains, layer digest verification, and garbage-collection behavior.
 
 | Command | Description |
 |---|---|
