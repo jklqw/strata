@@ -195,3 +195,9 @@ type IPAllocator interface {
 	AllocateIP(ctx context.Context, sandboxID string) (string, error)
 	ReleaseIP(ctx context.Context, sandboxID string) error
 }
+
+// QuotaAllocator reserves and releases dual persistent XFS/ext4 project IDs per sandbox (S042).
+type QuotaAllocator interface {
+	Allocate(ctx context.Context, sandboxID string) (projSys, projHome uint32, err error)
+	Release(ctx context.Context, sandboxID string) error
+}

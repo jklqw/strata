@@ -1015,6 +1015,33 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /v1/sandboxes/{id}/quota:
+    get:
+      summary: Query live disk and inode quota accounting for sandbox system diff and home
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Per-sandbox disk quota usage and current elastic hard limits
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QuotaUsage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "501":
+          description: Filesystem project quota unsupported on this platform/filesystem
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
 components:
   securitySchemes:
     mTLS:
@@ -1903,4 +1930,62 @@ components:
           type: boolean
         entries_deleted:
           type: integer
+
+    QuotaUsage:
+      type: object
+      additionalProperties: false
+      required:
+        - sandbox_id
+        - proj_id_sys
+        - proj_id_home
+        - system_diff_bytes
+        - home_bytes
+        - total_bytes
+        - limit_bytes
+        - system_inodes
+        - home_inodes
+        - inode_limit
+        - sys_hard_bytes
+        - home_hard_bytes
+        - usage_pct
+        - mode
+      properties:
+        sandbox_id:
+          type: string
+        proj_id_sys:
+          type: integer
+        proj_id_home:
+          type: integer
+        system_diff_bytes:
+          type: integer
+          format: int64
+        home_bytes:
+          type: integer
+          format: int64
+        total_bytes:
+          type: integer
+          format: int64
+        limit_bytes:
+          type: integer
+          format: int64
+        system_inodes:
+          type: integer
+          format: int64
+        home_inodes:
+          type: integer
+          format: int64
+        inode_limit:
+          type: integer
+          format: int64
+        sys_hard_bytes:
+          type: integer
+          format: int64
+        home_hard_bytes:
+          type: integer
+          format: int64
+        usage_pct:
+          type: integer
+        mode:
+          type: string
+          enum: [xfs-prjquota, ext4-prjquota, soft-du]
 

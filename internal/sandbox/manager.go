@@ -20,24 +20,28 @@ import (
 
 // Options configures a sandbox Manager.
 type Options struct {
-	Config        *config.Config
-	DB            *store.Store
-	Registry      *images.Registry
-	Bus           *events.Bus
-	Userns        UIDRangeAllocator
-	IPAM          IPAllocator
-	LimitsApplier LiveLimitsApplier
+	Config            *config.Config
+	DB                *store.Store
+	Registry          *images.Registry
+	Bus               *events.Bus
+	Userns            UIDRangeAllocator
+	IPAM              IPAllocator
+	Quota             QuotaAllocator
+	LimitsApplier     LiveLimitsApplier
+	DiskLimitsApplier LiveLimitsApplier
 }
 
 // Manager manages sandbox persistence, §9.1 validation, rooted directory layouts, and CRUD lifecycle.
 type Manager struct {
-	cfg           *config.Config
-	db            *store.Store
-	registry      *images.Registry
-	bus           *events.Bus
-	userns        UIDRangeAllocator
-	ipam          IPAllocator
-	limitsApplier LiveLimitsApplier
+	cfg               *config.Config
+	db                *store.Store
+	registry          *images.Registry
+	bus               *events.Bus
+	userns            UIDRangeAllocator
+	ipam              IPAllocator
+	quota             QuotaAllocator
+	limitsApplier     LiveLimitsApplier
+	diskLimitsApplier LiveLimitsApplier
 }
 
 // NewManager constructs a sandbox Manager.
@@ -49,13 +53,15 @@ func NewManager(opts Options) (*Manager, error) {
 		return nil, errors.New("sandbox manager requires non-nil sqlite store")
 	}
 	return &Manager{
-		cfg:           opts.Config,
-		db:            opts.DB,
-		registry:      opts.Registry,
-		bus:           opts.Bus,
-		userns:        opts.Userns,
-		ipam:          opts.IPAM,
-		limitsApplier: opts.LimitsApplier,
+		cfg:               opts.Config,
+		db:                opts.DB,
+		registry:          opts.Registry,
+		bus:               opts.Bus,
+		userns:            opts.Userns,
+		ipam:              opts.IPAM,
+		quota:             opts.Quota,
+		limitsApplier:     opts.LimitsApplier,
+		diskLimitsApplier: opts.DiskLimitsApplier,
 	}, nil
 }
 
@@ -69,9 +75,19 @@ func (m *Manager) SetIPAllocator(alloc IPAllocator) {
 	m.ipam = alloc
 }
 
+// SetQuotaAllocator sets the persistent dual project-ID quota allocator (S042).
+func (m *Manager) SetQuotaAllocator(alloc QuotaAllocator) {
+	m.quota = alloc
+}
+
 // SetLimitsApplier sets the live cgroup limits applier (used when wiring S035 cgroup Manager).
 func (m *Manager) SetLimitsApplier(applier LiveLimitsApplier) {
 	m.limitsApplier = applier
+}
+
+// SetDiskLimitsApplier sets the persistent disk quota limits applier (applied on stopped/paused/running PATCH).
+func (m *Manager) SetDiskLimitsApplier(applier LiveLimitsApplier) {
+	m.diskLimitsApplier = applier
 }
 
 // SandboxDir returns the host root directory path for sandbox id.
@@ -204,6 +220,26 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 		}
 	}
 
+	var (
+		allocProjSys  uint32
+		allocProjHome uint32
+		needQuota     bool
+	)
+	if m.quota != nil {
+		allocProjSys, allocProjHome, err = m.quota.Allocate(ctx, sbID)
+		if err != nil {
+			rollbackIP()
+			rollbackUserns()
+			return nil, fmt.Errorf("allocate sandbox quota project ids: %w", err)
+		}
+		needQuota = true
+	}
+	rollbackQuota := func() {
+		if needQuota && m.quota != nil {
+			_ = m.quota.Release(context.WithoutCancel(ctx), sbID)
+		}
+	}
+
 	var sb *Sandbox
 	txErr := m.db.Tx(ctx, func(tx *sql.Tx) error {
 		var dup int
@@ -244,22 +280,25 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 			}
 		}
 
-		// Dual XFS project ID placeholders (ADR-0004): reserve distinct proj_id_sys & proj_id_home.
-		// Actual XFS chattr/quotactl enforcement is implemented in S042.
-		var maxProj int64
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(MAX(proj_id_sys, proj_id_home)), 0) FROM sandboxes`).Scan(&maxProj); err != nil {
-			return fmt.Errorf("query max proj id: %w", err)
+		projSys := allocProjSys
+		projHome := allocProjHome
+		if !needQuota {
+			// Fallback placeholder when QuotaAllocator is not wired.
+			var maxProj int64
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(MAX(proj_id_sys, proj_id_home)), 0) FROM sandboxes`).Scan(&maxProj); err != nil {
+				return fmt.Errorf("query max proj id: %w", err)
+			}
+			baseProj := int64(m.cfg.Quota.ProjIDBase)
+			if baseProj < 1 {
+				baseProj = 10000
+			}
+			nextProj := maxProj + 1
+			if nextProj < baseProj {
+				nextProj = baseProj
+			}
+			projSys = uint32(nextProj)      // #nosec G115 -- monotonic positive quota proj id
+			projHome = uint32(nextProj + 1) // #nosec G115 -- monotonic positive quota proj id
 		}
-		baseProj := int64(m.cfg.Quota.ProjIDBase)
-		if baseProj < 1 {
-			baseProj = 10000
-		}
-		nextProj := maxProj + 1
-		if nextProj < baseProj {
-			nextProj = baseProj
-		}
-		projSys := uint32(nextProj)      // #nosec G115 -- monotonic positive quota proj id
-		projHome := uint32(nextProj + 1) // #nosec G115 -- monotonic positive quota proj id
 
 		if !needUserns {
 			// Fallback placeholder before S031 pool is wired (deterministic non-overlapping slot offset).
@@ -348,6 +387,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 		return nil
 	})
 	if txErr != nil {
+		rollbackQuota()
 		rollbackIP()
 		rollbackUserns()
 		return nil, txErr
@@ -356,6 +396,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 	if err := ensureLayout(m.cfg.SandboxesDir(), sb.ID, sb.UsernsUIDBase, sb.UID); err != nil {
 		_ = removeSandboxDir(m.cfg.SandboxesDir(), sb.ID)
 		_, _ = m.db.DB().ExecContext(context.WithoutCancel(ctx), `DELETE FROM sandboxes WHERE id = ?`, sb.ID)
+		rollbackQuota()
 		rollbackIP()
 		rollbackUserns()
 		return nil, fmt.Errorf("create sandbox layout: %w", err)
@@ -363,9 +404,20 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 	if err := m.syncDiskFiles(sb); err != nil {
 		_ = removeSandboxDir(m.cfg.SandboxesDir(), sb.ID)
 		_, _ = m.db.DB().ExecContext(context.WithoutCancel(ctx), `DELETE FROM sandboxes WHERE id = ?`, sb.ID)
+		rollbackQuota()
 		rollbackIP()
 		rollbackUserns()
 		return nil, fmt.Errorf("write sandbox spec/state files: %w", err)
+	}
+	if m.diskLimitsApplier != nil {
+		if qErr := m.diskLimitsApplier.ApplyLimits(ctx, sb.ID, sb.Limits); qErr != nil {
+			_ = removeSandboxDir(m.cfg.SandboxesDir(), sb.ID)
+			_, _ = m.db.DB().ExecContext(context.WithoutCancel(ctx), `DELETE FROM sandboxes WHERE id = ?`, sb.ID)
+			rollbackQuota()
+			rollbackIP()
+			rollbackUserns()
+			return nil, fmt.Errorf("initialize sandbox disk quota: %w", qErr)
+		}
 	}
 
 	if m.bus != nil {
@@ -580,8 +632,8 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (*Sa
 	if err != nil {
 		return nil, err
 	}
-	if req.Limits != nil && m.limitsApplier != nil && (updated.State == StateRunning || updated.State == StatePaused) {
-		if lErr := m.limitsApplier.ApplyLimits(ctx, updated.ID, updated.Limits); lErr != nil {
+	if req.Limits != nil {
+		rollbackLimits := func() {
 			prevJSON, _ := json.Marshal(prevLimits)
 			_ = m.db.Tx(context.WithoutCancel(ctx), func(tx *sql.Tx) error {
 				_, rErr := tx.ExecContext(context.WithoutCancel(ctx),
@@ -589,7 +641,21 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (*Sa
 					string(prevJSON), prevUpdatedAt.UnixNano(), updated.ID)
 				return rErr
 			})
-			return nil, fmt.Errorf("apply live limits: %w", lErr)
+		}
+		if m.limitsApplier != nil && (updated.State == StateRunning || updated.State == StatePaused) {
+			if lErr := m.limitsApplier.ApplyLimits(ctx, updated.ID, updated.Limits); lErr != nil {
+				rollbackLimits()
+				return nil, fmt.Errorf("apply live limits: %w", lErr)
+			}
+		}
+		if m.diskLimitsApplier != nil && (updated.State == StateRunning || updated.State == StatePaused || updated.State == StateStopped) {
+			if qErr := m.diskLimitsApplier.ApplyLimits(ctx, updated.ID, updated.Limits); qErr != nil {
+				if m.limitsApplier != nil && (updated.State == StateRunning || updated.State == StatePaused) {
+					_ = m.limitsApplier.ApplyLimits(context.WithoutCancel(ctx), updated.ID, prevLimits)
+				}
+				rollbackLimits()
+				return nil, fmt.Errorf("apply disk quota limits: %w", qErr)
+			}
 		}
 	}
 	_ = m.syncDiskFiles(updated)
@@ -777,6 +843,11 @@ func (m *Manager) Delete(ctx context.Context, id string, purge bool) (*Sandbox, 
 		if m.ipam != nil {
 			if ipErr := m.ipam.ReleaseIP(ctx, target.ID); ipErr != nil {
 				return nil, fmt.Errorf("release ipam allocation on purge: %w", ipErr)
+			}
+		}
+		if m.quota != nil {
+			if qErr := m.quota.Release(ctx, target.ID); qErr != nil {
+				return nil, fmt.Errorf("release quota allocation on purge: %w", qErr)
 			}
 		}
 	} else {

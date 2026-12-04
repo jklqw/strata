@@ -307,3 +307,30 @@ func (c *Client) Exec(ctx context.Context, id string, reqBody ExecRequest) (Exec
 	}
 	return res, nil
 }
+
+// QuotaUsage mirrors GET /v1/sandboxes/{id}/quota output (S042).
+type QuotaUsage struct {
+	SandboxID       string `json:"sandbox_id"`
+	ProjIDSys       uint32 `json:"proj_id_sys"`
+	ProjIDHome      uint32 `json:"proj_id_home"`
+	SystemDiffBytes uint64 `json:"system_diff_bytes"`
+	HomeBytes       uint64 `json:"home_bytes"`
+	TotalBytes      uint64 `json:"total_bytes"`
+	LimitBytes      uint64 `json:"limit_bytes"`
+	SystemInodes    uint64 `json:"system_inodes"`
+	HomeInodes      uint64 `json:"home_inodes"`
+	InodeLimit      uint64 `json:"inode_limit"`
+	SysHardBytes    uint64 `json:"sys_hard_bytes"`
+	HomeHardBytes   uint64 `json:"home_hard_bytes"`
+	UsagePct        int    `json:"usage_pct"`
+	Mode            string `json:"mode"`
+}
+
+// GetSandboxQuota queries per-sandbox home_bytes, system_diff_bytes, and enforced limits.
+func (c *Client) GetSandboxQuota(ctx context.Context, id string) (*QuotaUsage, error) {
+	var out QuotaUsage
+	if err := c.DoJSON(ctx, "GET", "/v1/sandboxes/"+url.PathEscape(id)+"/quota", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

@@ -30,6 +30,7 @@ import (
 	"github.com/jklqw/strata/internal/nft"
 	"github.com/jklqw/strata/internal/overlay"
 	stratapty "github.com/jklqw/strata/internal/pty"
+	"github.com/jklqw/strata/internal/quota"
 	"github.com/jklqw/strata/internal/runtime"
 	"github.com/jklqw/strata/internal/sandbox"
 	"github.com/jklqw/strata/internal/store"
@@ -186,18 +187,35 @@ func run(args []string) error {
 	}
 	defer func() { _ = netMgr.Close() }()
 
+	quotaMgr, err := quota.NewManager(quota.Options{
+		Mode:         cfg.Quota.Mode,
+		DataDir:      cfg.DataDir,
+		SandboxesDir: cfg.SandboxesDir(),
+		ProjIDBase:   cfg.Quota.ProjIDBase,
+		DB:           st,
+		Bus:          bus,
+		Logger:       logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init quota manager: %w", err)
+	}
+	defer func() { _ = quotaMgr.Close() }()
+
 	sbxMgr, err := sandbox.NewManager(sandbox.Options{
-		Config:        cfg,
-		DB:            st,
-		Registry:      imageReg,
-		Bus:           bus,
-		Userns:        usernsPool,
-		IPAM:          netMgr.IPAM(),
-		LimitsApplier: compositeLimitsApplier{cg: cgMgr, net: netMgr},
+		Config:            cfg,
+		DB:                st,
+		Registry:          imageReg,
+		Bus:               bus,
+		Userns:            usernsPool,
+		IPAM:              netMgr.IPAM(),
+		Quota:             quotaMgr,
+		LimitsApplier:     compositeLimitsApplier{cg: cgMgr, net: netMgr},
+		DiskLimitsApplier: quotaMgr,
 	})
 	if err != nil {
 		return fmt.Errorf("init sandbox manager: %w", err)
 	}
+	quotaMgr.SetSandboxes(sbxMgr)
 
 	rtRoot := cfg.Runtime.Root
 	if rtRoot == "" {
@@ -217,6 +235,7 @@ func run(args []string) error {
 		Overlays:     overlayMgr,
 		Cgroups:      cgMgr,
 		Net:          netMgr,
+		Quota:        quotaMgr,
 		Driver:       rtDriver,
 		Bus:          bus,
 		Logger:       logger,
@@ -231,6 +250,7 @@ func run(args []string) error {
 		logger.Warn("startup runtime reconcile reported errors", slog.String("error", recErr.Error()))
 	}
 	rtCtrl.RunReconcileLoop(ctx, 30*time.Second)
+	quotaMgr.StartLoop(ctx)
 
 	runner, err := jobs.NewRunner(jobs.RunnerOptions{
 		Store:   st,
@@ -281,6 +301,7 @@ func run(args []string) error {
 	homeSvc, err := stratahome.NewService(stratahome.Options{
 		SandboxesDir: cfg.SandboxesDir(),
 		Sandboxes:    sbxMgr,
+		Quota:        quotaMgr,
 		Logger:       logger,
 	})
 	if err != nil {
@@ -318,6 +339,7 @@ func run(args []string) error {
 		strataexec.RegisterRoutes(mux, execSvc)
 		stratapty.RegisterRoutes(mux, ptySvc)
 		stratahome.RegisterRoutes(mux, homeSvc)
+		quota.RegisterRoutes(mux, quotaMgr)
 	})
 	if err := srv.Start(); err != nil {
 		return fmt.Errorf("start api server: %w", err)

@@ -66,10 +66,17 @@ type SandboxProvider interface {
 	TouchActivity(ctx context.Context, id string, at time.Time) error
 }
 
+// QuotaController hooks disk quota rebalancing and soft-du checks around Home API mutations (S042).
+type QuotaController interface {
+	BeforeWrite(ctx context.Context, sb *sandbox.Sandbox) error
+	AfterMutation(ctx context.Context, sandboxID string)
+}
+
 // Options configures the daemon-mediated Home service.
 type Options struct {
 	SandboxesDir        string
 	Sandboxes           SandboxProvider
+	Quota               QuotaController
 	MaxFileBytes        int64
 	DefaultTreePageSize int
 	MaxTreePageSize     int

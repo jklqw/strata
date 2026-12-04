@@ -45,6 +45,11 @@ type NetworkManager interface {
 	Reconcile(ctx context.Context, activeIDs map[string]bool) error
 }
 
+// QuotaManager ensures per-sandbox project ID inheritance and XFS/ext4/soft-du limits (S042).
+type QuotaManager interface {
+	EnsureSandbox(ctx context.Context, sb *sandbox.Sandbox) error
+}
+
 var (
 	_ CgroupManager  = (*cgroup.Manager)(nil)
 	_ NetworkManager = (*stratanet.Manager)(nil)
@@ -57,6 +62,7 @@ type ControllerOptions struct {
 	Overlays     *overlay.Manager
 	Cgroups      CgroupManager
 	Net          NetworkManager
+	Quota        QuotaManager
 	Driver       Driver
 	Bus          *events.Bus
 	Logger       *slog.Logger
@@ -78,6 +84,7 @@ type Controller struct {
 	overlays     *overlay.Manager
 	cgroups      CgroupManager
 	net          NetworkManager
+	quota        QuotaManager
 	driver       Driver
 	bus          *events.Bus
 	logger       *slog.Logger
@@ -114,6 +121,7 @@ func NewController(opts ControllerOptions) (*Controller, error) {
 		overlays:     opts.Overlays,
 		cgroups:      opts.Cgroups,
 		net:          opts.Net,
+		quota:        opts.Quota,
 		driver:       opts.Driver,
 		bus:          opts.Bus,
 		logger:       logger,
@@ -227,6 +235,12 @@ func (c *Controller) startLocked(ctx context.Context, sandboxID string) (*sandbo
 
 	if err := c.fault("start.after_transition", sb.ID); err != nil {
 		return nil, err
+	}
+
+	if c.quota != nil {
+		if qErr := c.quota.EnsureSandbox(ctx, sb); qErr != nil {
+			return nil, fmt.Errorf("ensure sandbox disk quota: %w", qErr)
+		}
 	}
 
 	// 1. Verify sealed layers and mount idmapped lowers + overlay rootfs.

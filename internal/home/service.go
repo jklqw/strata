@@ -18,6 +18,7 @@ import (
 type Service struct {
 	sandboxesDir        string
 	sandboxes           SandboxProvider
+	quota               QuotaController
 	maxFileBytes        int64
 	defaultTreePageSize int
 	maxTreePageSize     int
@@ -80,6 +81,7 @@ func NewService(opts Options) (*Service, error) {
 	return &Service{
 		sandboxesDir:        filepath.Clean(opts.SandboxesDir),
 		sandboxes:           opts.Sandboxes,
+		quota:               opts.Quota,
 		maxFileBytes:        maxFile,
 		defaultTreePageSize: defPage,
 		maxTreePageSize:     maxPage,
@@ -188,6 +190,16 @@ func (s *Service) PutFile(ctx context.Context, sandboxID, relPath string, body i
 	if err != nil {
 		return FileMeta{}, err
 	}
+	if s.quota != nil {
+		if qErr := s.quota.BeforeWrite(ctx, sb); qErr != nil {
+			var qe interface{ QuotaExceeded() bool }
+			if errors.As(qErr, &qe) && qe.QuotaExceeded() {
+				return FileMeta{}, fmt.Errorf("%w: %w", ErrQuotaExceeded, qErr)
+			}
+			return FileMeta{}, qErr
+		}
+		defer s.quota.AfterMutation(context.WithoutCancel(ctx), sandboxID)
+	}
 	uid, gid := mappedOwner(sb)
 	meta, err := writeFileLinux(s.sandboxesDir, sandboxID, segs, cleanRel, uid, gid, body, opts, s.maxFileBytes)
 	if err != nil {
@@ -209,6 +221,9 @@ func (s *Service) Delete(ctx context.Context, sandboxID, relPath string, recursi
 	res, err := deletePathLinux(s.sandboxesDir, sandboxID, segs, cleanRel, recursive, s.maxDepth, s.maxDeleteEntries)
 	if err != nil {
 		return DeleteResult{}, err
+	}
+	if s.quota != nil {
+		s.quota.AfterMutation(context.WithoutCancel(ctx), sandboxID)
 	}
 	s.touchActivity(ctx, sandboxID)
 	return res, nil
