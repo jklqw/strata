@@ -772,20 +772,80 @@ func (c *Controller) resolveSandboxesDir(all []*sandbox.Sandbox) string {
 	return ""
 }
 
-// Exec runs a synchronous command inside a running sandbox container.
+// Exec runs a synchronous command inside a running sandbox container after verifying
+// container state and strata-init readiness, retrying only on proven transient runtime races.
 func (c *Controller) Exec(ctx context.Context, sandboxID string, opts ExecOptions) (ExecResult, error) {
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return ExecResult{}, err
 	}
-	sb, err := c.sandboxes.Get(ctx, sandboxID)
-	if err != nil {
+	if err := c.waitForExecReady(ctx, sandboxID); err != nil {
 		return ExecResult{}, err
 	}
-	if sb.State != sandbox.StateRunning {
-		return ExecResult{}, fmt.Errorf("%w: sandbox %s is %s (must be running)", sandbox.ErrConflict, sandboxID, sb.State)
-	}
 	opts.ContainerID = sandboxID
-	return c.driver.Exec(ctx, opts)
+
+	const maxAttempts = 4
+	backoff := 25 * time.Millisecond
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		res, err := c.driver.Exec(ctx, opts)
+		if err == nil || !errors.Is(err, ErrTransient) {
+			return res, err
+		}
+		if attempt == maxAttempts || ctx.Err() != nil {
+			return res, err
+		}
+		// Only retry when persisted + live state confirm the sandbox container is still running.
+		if rErr := c.waitForExecReady(ctx, sandboxID); rErr != nil {
+			return ExecResult{}, err
+		}
+		select {
+		case <-ctx.Done():
+			return ExecResult{}, ctx.Err()
+		case <-time.After(backoff):
+		}
+		backoff *= 2
+	}
+	return ExecResult{}, fmt.Errorf("exec %s: exhausted retries", sandboxID)
+}
+
+func (c *Controller) waitForExecReady(ctx context.Context, sandboxID string) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		sb, err := c.sandboxes.Get(ctx, sandboxID)
+		if err != nil {
+			return err
+		}
+		if sb.State == sandbox.StateRunning {
+			if st, sErr := c.driver.State(ctx, sandboxID); sErr == nil {
+				switch st.Status {
+				case StatusRunning:
+					if sbDir, dErr := c.sandboxes.SandboxDir(sandboxID); dErr == nil {
+						consoleLog := filepath.Join(sbDir, "logs", "console.log")
+						if _, statErr := os.Stat(consoleLog); statErr == nil {
+							if rErr := c.waitForInitReady(ctx, sandboxID, consoleLog, 0); rErr != nil {
+								return rErr
+							}
+						}
+					}
+					return nil
+				case StatusStopped, StatusPaused:
+					return fmt.Errorf("%w: sandbox %s runtime status is %s", sandbox.ErrConflict, sandboxID, st.Status)
+				}
+			} else if errors.Is(sErr, ErrNotFound) {
+				return fmt.Errorf("%w: sandbox %s container is not present in runtime root", sandbox.ErrConflict, sandboxID)
+			}
+		} else if sb.State != sandbox.StateStarting {
+			return fmt.Errorf("%w: sandbox %s is %s (must be running)", sandbox.ErrConflict, sandboxID, sb.State)
+		}
+
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%w: timed out waiting for sandbox %s exec readiness (state=%s)", ErrTimeout, sandboxID, sb.State)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 // HandleLifecycle implements sandbox.LifecycleHandler for POST /v1/sandboxes/{id}:start|stop|restart|pause|resume.

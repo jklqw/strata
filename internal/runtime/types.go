@@ -30,6 +30,8 @@ var (
 	ErrInvalidConfig = errors.New("invalid runtime configuration")
 	// ErrTimeout indicates a runtime command timed out or was cancelled.
 	ErrTimeout = errors.New("runtime operation timed out")
+	// ErrTransient indicates a transient OCI runtime state/config read failure on an active container.
+	ErrTransient = errors.New("transient runtime state error")
 )
 
 // CreateOptions parameterizes OCI runtime create.

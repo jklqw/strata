@@ -654,6 +654,28 @@ type readyFakeDriver struct {
 	consoleLog map[string]string
 	kills      []string
 	deletes    []string
+	stateFn    func(ctx context.Context, containerID string) (*runtime.ContainerState, error)
+	execFn     func(ctx context.Context, opts runtime.ExecOptions) (runtime.ExecResult, error)
+}
+
+func (d *readyFakeDriver) State(ctx context.Context, containerID string) (*runtime.ContainerState, error) {
+	d.mu.Lock()
+	fn := d.stateFn
+	d.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, containerID)
+	}
+	return d.CrunRuncDriver.State(ctx, containerID)
+}
+
+func (d *readyFakeDriver) Exec(ctx context.Context, opts runtime.ExecOptions) (runtime.ExecResult, error) {
+	d.mu.Lock()
+	fn := d.execFn
+	d.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, opts)
+	}
+	return d.CrunRuncDriver.Exec(ctx, opts)
 }
 
 func (d *readyFakeDriver) Create(ctx context.Context, opts runtime.CreateOptions) error {
@@ -1214,5 +1236,180 @@ func TestControllerReconcile(t *testing.T) {
 			strings.Contains(mp, sbMidStart.ID) || strings.Contains(mp, sbMidPause.ID) || strings.Contains(mp, sbMidStop.ID) {
 			t.Fatalf("leftover non-active sandbox mount after reconcile: %q", mp)
 		}
+	}
+}
+
+func TestCrunRuncDriverExecErrorClassificationAndControllerReadinessRetry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	// Part 1: CrunRuncDriver.Exec classifies ErrTransient and ErrNotFound even when opts.Stderr is provided.
+	bin := filepath.Join(tmp, "fake-crun-err")
+	script := `#!/bin/sh
+set -eu
+for a in "$@"; do :; done
+case "$*" in
+  *transient-err*)
+    echo "2026-12-04T00:00:00Z: error loading config.json" >&2
+    exit 1
+    ;;
+  *notfound-err*)
+    echo "container does not exist" >&2
+    exit 1
+    ;;
+  *guest-fail-3*)
+    echo "guest cmd error" >&2
+    exit 3
+    ;;
+  *)
+    echo "ok"
+    exit 0
+    ;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	drv, err := runtime.NewCrunRuncDriver(runtime.CrunRuncOptions{
+		Driver:  runtime.DriverCrun,
+		Binary:  bin,
+		RootDir: filepath.Join(tmp, "rt"),
+		Timeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var stderrBuf bytes.Buffer
+	if _, err := drv.Exec(ctx, runtime.ExecOptions{
+		ContainerID: "sb_1",
+		Args:        []string{"transient-err"},
+		Stderr:      &stderrBuf,
+	}); !errors.Is(err, runtime.ErrTransient) {
+		t.Fatalf("expected ErrTransient with opts.Stderr set, got %v (stderr=%q)", err, stderrBuf.String())
+	}
+
+	stderrBuf.Reset()
+	if _, err := drv.Exec(ctx, runtime.ExecOptions{
+		ContainerID: "sb_1",
+		Args:        []string{"notfound-err"},
+		Stderr:      &stderrBuf,
+	}); !errors.Is(err, runtime.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound with opts.Stderr set, got %v (stderr=%q)", err, stderrBuf.String())
+	}
+
+	stderrBuf.Reset()
+	res, err := drv.Exec(ctx, runtime.ExecOptions{
+		ContainerID: "sb_1",
+		Args:        []string{"guest-fail-3"},
+		Stderr:      &stderrBuf,
+	})
+	if err != nil || res.ExitCode != 3 || !strings.Contains(stderrBuf.String(), "guest cmd error") {
+		t.Fatalf("expected ExitCode=3 nil err for guest failure, got res=%+v err=%v stderr=%q", res, err, stderrBuf.String())
+	}
+
+	// Part 2: Controller.Exec waits for running state & strata-init ready, retries only on ErrTransient.
+	h := newControllerTestHarness(t, nil)
+	sb, err := h.sbxMgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID:  "u_exec",
+		Name:     "exec-retry",
+		Username: "alice",
+		Image:    "ubuntu-24.04@1.0.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.ctrl.Exec(ctx, sb.ID, runtime.ExecOptions{Args: []string{"/bin/true"}}); !errors.Is(err, sandbox.ErrConflict) {
+		t.Fatalf("expected ErrConflict when sandbox is stopped, got %v", err)
+	}
+
+	if _, err := h.sbxMgr.TransitionState(ctx, sb.ID, sandbox.StateStopped, sandbox.StateStarting); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.sbxMgr.TransitionState(ctx, sb.ID, sandbox.StateStarting, sandbox.StateRunning); err != nil {
+		t.Fatal(err)
+	}
+	sbDir, err := h.sbxMgr.SandboxDir(sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consoleLog := filepath.Join(sbDir, "logs", "console.log")
+	if err := os.MkdirAll(filepath.Dir(consoleLog), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(consoleLog, []byte("booting\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stMu sync.Mutex
+	curState := runtime.StatusCreated
+	h.drv.mu.Lock()
+	h.drv.stateFn = func(_ context.Context, id string) (*runtime.ContainerState, error) {
+		stMu.Lock()
+		defer stMu.Unlock()
+		return &runtime.ContainerState{ID: id, PID: 777, Status: curState}, nil
+	}
+	var attempts int
+	h.drv.execFn = func(_ context.Context, opts runtime.ExecOptions) (runtime.ExecResult, error) {
+		stMu.Lock()
+		attempts++
+		n := attempts
+		stMu.Unlock()
+		if len(opts.Args) > 0 && opts.Args[0] == "/bin/fail2" {
+			return runtime.ExecResult{ExitCode: 2}, nil
+		}
+		if n == 1 {
+			return runtime.ExecResult{}, fmt.Errorf("%w: crun exec: error loading config.json", runtime.ErrTransient)
+		}
+		return runtime.ExecResult{ExitCode: 0}, nil
+	}
+	h.drv.mu.Unlock()
+
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		stMu.Lock()
+		curState = runtime.StatusRunning
+		stMu.Unlock()
+		_ = os.WriteFile(consoleLog, []byte("booting\nstrata-init: ready\n"), 0o600)
+	}()
+
+	if _, err := h.ctrl.Exec(ctx, sb.ID, runtime.ExecOptions{Args: []string{"/bin/id"}}); err != nil {
+		t.Fatalf("Controller.Exec failed after readiness transition + transient retry: %v", err)
+	}
+	stMu.Lock()
+	gotAttempts := attempts
+	stMu.Unlock()
+	if gotAttempts != 2 {
+		t.Fatalf("expected 2 exec attempts (1 transient + 1 success), got %d", gotAttempts)
+	}
+
+	// Normal guest non-zero exit code must NOT trigger retries.
+	stMu.Lock()
+	attempts = 0
+	stMu.Unlock()
+	resFail, err := h.ctrl.Exec(ctx, sb.ID, runtime.ExecOptions{Args: []string{"/bin/fail2"}})
+	if err != nil || resFail.ExitCode != 2 {
+		t.Fatalf("expected ExitCode=2 nil err, got res=%+v err=%v", resFail, err)
+	}
+	stMu.Lock()
+	gotAttempts = attempts
+	stMu.Unlock()
+	if gotAttempts != 1 {
+		t.Fatalf("expected non-zero guest command exit not to retry, got %d attempts", gotAttempts)
+	}
+
+	// If container stops while returning ErrTransient, retry must abort immediately.
+	h.drv.mu.Lock()
+	h.drv.execFn = func(_ context.Context, _ runtime.ExecOptions) (runtime.ExecResult, error) {
+		stMu.Lock()
+		curState = runtime.StatusStopped
+		stMu.Unlock()
+		return runtime.ExecResult{}, fmt.Errorf("%w: error loading config.json", runtime.ErrTransient)
+	}
+	h.drv.mu.Unlock()
+	if _, err := h.ctrl.Exec(ctx, sb.ID, runtime.ExecOptions{Args: []string{"/bin/id"}}); !errors.Is(err, runtime.ErrTransient) {
+		t.Fatalf("expected aborted transient error when container stopped, got %v", err)
 	}
 }

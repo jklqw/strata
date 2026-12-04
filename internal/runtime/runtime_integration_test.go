@@ -844,3 +844,240 @@ func TestLifecyclePauseResumeRestartAndReconcileKill9VM(t *testing.T) {
 	_ = os.RemoveAll(workRoot)
 	h.AssertClean(t)
 }
+
+func TestExecStressImmediatelyAfterLifecycleTransitionsVM(t *testing.T) {
+	h := testharness.Require(t)
+	if _, err := os.Stat(filepath.Join(cachedUbuntuDataDir, "images", "ubuntu-24.04", "1.0.1.json")); err != nil {
+		t.Skipf("cached ubuntu-24.04@1.0.1 image not present at %s: %v", cachedUbuntuDataDir, err)
+	}
+
+	ctx := context.Background()
+	dataDir := os.Getenv("STRATA_DATA_DIR")
+	if dataDir == "" {
+		dataDir = "/var/lib/strata"
+	}
+	if err := os.MkdirAll(filepath.Join(dataDir, "tmp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	workRoot, err := os.MkdirTemp(filepath.Join(dataDir, "tmp"), "itest-exec-stress-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(workRoot, 0o711)
+	t.Cleanup(func() { _ = os.RemoveAll(workRoot) })
+
+	if err := os.MkdirAll(filepath.Join(workRoot, "layers"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(workRoot, "images"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(workRoot, "tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mountROBind := func(src, dst string) {
+		if out, err := exec.Command("mount", "--bind", src, dst).CombinedOutput(); err != nil {
+			t.Fatalf("mount --bind %s -> %s: %v: %s", src, dst, err, out)
+		}
+		if out, err := exec.Command("mount", "-o", "remount,ro,bind", dst).CombinedOutput(); err != nil {
+			_ = exec.Command("umount", "-l", dst).Run()
+			t.Fatalf("remount ro %s: %v: %s", dst, err, out)
+		}
+	}
+	mountROBind(filepath.Join(cachedUbuntuDataDir, "layers"), filepath.Join(workRoot, "layers"))
+	mountROBind(filepath.Join(cachedUbuntuDataDir, "images"), filepath.Join(workRoot, "images"))
+	unmountImageBinds := func() {
+		_ = exec.Command("umount", filepath.Join(workRoot, "images")).Run()
+		_ = exec.Command("umount", filepath.Join(workRoot, "layers")).Run()
+	}
+	t.Cleanup(unmountImageBinds)
+
+	rtRoot := filepath.Join(workRoot, "runtime")
+	sockPath := filepath.Join(workRoot, "strata.sock")
+	daemonLogPath := filepath.Join(workRoot, "stratad.log")
+	cfgPath := filepath.Join(workRoot, "config.yaml")
+	cfgYAML := fmt.Sprintf(`data_dir: %s
+listen:
+  unix: %s
+  unix_group: ""
+runtime:
+  driver: crun
+  root: %s
+quota:
+  mode: soft-du
+`, workRoot, sockPath, rtRoot)
+	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stratadBin := filepath.Join(workRoot, "stratad")
+	// #nosec G204 -- controlled test build of cmd/stratad
+	buildCmd := exec.CommandContext(ctx, resolveGoBinary(), "build", "-o", stratadBin, "./cmd/stratad")
+	buildCmd.Dir = repoRoot
+	if out, bErr := buildCmd.CombinedOutput(); bErr != nil {
+		t.Fatalf("build stratad: %v:\n%s", bErr, out)
+	}
+
+	cmd := exec.Command(stratadBin, "-config", cfgPath)
+	logFile, err := os.OpenFile(daemonLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	if err := cmd.Start(); err != nil {
+		_ = logFile.Close()
+		t.Fatal(err)
+	}
+	daemonStopped := false
+	stopDaemon := func() {
+		if daemonStopped {
+			return
+		}
+		daemonStopped = true
+		if cmd.Process != nil {
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				_ = cmd.Process.Kill()
+				<-done
+			}
+		}
+		_ = logFile.Close()
+	}
+	t.Cleanup(stopDaemon)
+
+	cli, err := client.New(client.Options{Host: sockPath, Timeout: 30 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readyCtx, readyCancel := context.WithTimeout(ctx, 20*time.Second)
+	defer readyCancel()
+	for {
+		if _, err := cli.Readyz(readyCtx); err == nil {
+			break
+		}
+		if readyCtx.Err() != nil {
+			logRaw, _ := os.ReadFile(daemonLogPath)
+			t.Fatalf("stratad ready timeout: %v\nlog:\n%s", readyCtx.Err(), logRaw)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	sb, err := cli.CreateSandbox(ctx, client.CreateSandboxRequest{
+		OwnerID:  "u_exec_stress",
+		Name:     "exec-stress",
+		Username: "alice",
+		Image:    "ubuntu-24.04@1.0.1",
+	})
+	if err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = cli.StopSandbox(context.Background(), sb.ID)
+		_, _ = cli.DeleteSandbox(context.Background(), sb.ID, true)
+	})
+
+	drv, err := runtime.NewCrunRuncDriver(runtime.CrunRuncOptions{
+		Driver:  runtime.DriverCrun,
+		RootDir: rtRoot,
+		Timeout: 15 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	captureDiagnostics := func(phase string, iter int, execErr error) {
+		stateOut, sErr := exec.Command("crun", "--root", rtRoot, "state", sb.ID).CombinedOutput()
+		rtEntries, _ := os.ReadDir(filepath.Join(rtRoot, sb.ID))
+		var rtNames []string
+		for _, e := range rtEntries {
+			rtNames = append(rtNames, e.Name())
+		}
+		bundlePath := filepath.Join(workRoot, "sandboxes", sb.ID, "bundle")
+		bEntries, _ := os.ReadDir(bundlePath)
+		var bNames []string
+		for _, e := range bEntries {
+			bNames = append(bNames, e.Name())
+		}
+		logRaw, _ := os.ReadFile(daemonLogPath)
+		t.Fatalf("%s iter=%d exec failed: %v\ncrun state (err=%v):\n%s\nrtRoot/%s=%v\nbundle=%v\nstratad.log:\n%s",
+			phase, iter, execErr, sErr, stateOut, sb.ID, rtNames, bNames, logRaw)
+	}
+
+	runExecBurst := func(phase string, n int) {
+		for i := 0; i < n; i++ {
+			var outBuf, errBuf bytes.Buffer
+			res, eErr := drv.Exec(ctx, runtime.ExecOptions{
+				ContainerID: sb.ID,
+				Args:        []string{"/usr/bin/id", "-u"},
+				Stdout:      &outBuf,
+				Stderr:      &errBuf,
+			})
+			if eErr != nil || res.ExitCode != 0 || strings.TrimSpace(outBuf.String()) != "0" {
+				captureDiagnostics(phase, i, fmt.Errorf("err=%v code=%d out=%q errOut=%q", eErr, res.ExitCode, outBuf.String(), errBuf.String()))
+			}
+		}
+	}
+
+	// Phase 1: Immediate N=50 exec after initial Start.
+	if _, err := cli.StartSandbox(ctx, sb.ID); err != nil {
+		t.Fatalf("StartSandbox: %v", err)
+	}
+	runExecBurst("after-start", 50)
+
+	// Log what files crun actually stores in rtRoot/<id> for root-cause verification.
+	if stEntries, err := os.ReadDir(filepath.Join(rtRoot, sb.ID)); err == nil {
+		var names []string
+		for _, e := range stEntries {
+			names = append(names, e.Name())
+		}
+		t.Logf("crun state dir entries %s/%s: %v", rtRoot, sb.ID, names)
+	}
+
+	// Phase 2: Immediate N=50 exec after Pause -> Resume.
+	if _, err := cli.PauseSandbox(ctx, sb.ID); err != nil {
+		t.Fatalf("PauseSandbox: %v", err)
+	}
+	if _, err := cli.ResumeSandbox(ctx, sb.ID); err != nil {
+		t.Fatalf("ResumeSandbox: %v", err)
+	}
+	runExecBurst("after-pause-resume", 50)
+
+	// Phase 3: Immediate N=50 exec after Restart.
+	if _, err := cli.RestartSandbox(ctx, sb.ID); err != nil {
+		t.Fatalf("RestartSandbox: %v", err)
+	}
+	runExecBurst("after-restart", 50)
+
+	// Phase 4: Rapid Stop -> Start -> immediate exec cycles.
+	for cycle := 0; cycle < 5; cycle++ {
+		if _, err := cli.StopSandbox(ctx, sb.ID); err != nil {
+			t.Fatalf("cycle %d StopSandbox: %v", cycle, err)
+		}
+		if _, err := cli.StartSandbox(ctx, sb.ID); err != nil {
+			t.Fatalf("cycle %d StartSandbox: %v", cycle, err)
+		}
+		runExecBurst(fmt.Sprintf("stop-start-cycle-%d", cycle), 10)
+	}
+
+	// Phase 5: Clean teardown.
+	if _, err := cli.StopSandbox(ctx, sb.ID); err != nil {
+		t.Fatalf("StopSandbox: %v", err)
+	}
+	if _, err := cli.DeleteSandbox(ctx, sb.ID, true); err != nil {
+		t.Fatalf("DeleteSandbox: %v", err)
+	}
+	stopDaemon()
+	unmountImageBinds()
+	_ = os.RemoveAll(workRoot)
+	h.AssertClean(t)
+}

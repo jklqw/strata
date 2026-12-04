@@ -116,9 +116,12 @@ SB1=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["id"])' "${SB1_
 curl -sf --unix-socket "${SOCK}" -X POST "http://localhost/v1/sandboxes/${SB1}:start" >/dev/null
 
 echo "[demo-s3b] Verifying S034 strata-init PID 1, alice user, sudo -n, and apt-get:"
-tr '\0' ' ' < /dev/null || true
-crun --root "${RT_ROOT}" exec "${SB1}" /usr/bin/tr '\0' ' ' </dev/null >/dev/null 2>&1 || true
-crun --root "${RT_ROOT}" exec "${SB1}" /usr/bin/head -n 1 /proc/1/comm
+if ! crun --root "${RT_ROOT}" exec "${SB1}" /usr/bin/head -n 1 /proc/1/comm; then
+  crun --root "${RT_ROOT}" state "${SB1}" >&2 || true
+  ls -la "${RT_ROOT}/${SB1}" >&2 || true
+  cat "${WORK_DIR}/stratad.log" >&2 || true
+  exit 1
+fi
 crun --root "${RT_ROOT}" exec "${SB1}" /usr/bin/id alice
 crun --root "${RT_ROOT}" exec --user 10000:10000 "${SB1}" /usr/bin/sudo -n /usr/bin/id
 crun --root "${RT_ROOT}" exec "${SB1}" /usr/bin/apt-get --version | head -n 1

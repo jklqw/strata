@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -319,16 +321,17 @@ func (d *CrunRuncDriver) Exec(ctx context.Context, opts ExecOptions) (ExecResult
 	cmd.Cancel = func() error { return killProcessGroup(cmd.Process) }
 	cmd.WaitDelay = defaultCommandWaitDelay
 
-	var stdoutBuf, stderrBuf bytes.Buffer
+	errTail := newLimitedBuffer(8192)
+	var stdoutBuf bytes.Buffer
 	if opts.Stdout != nil {
 		cmd.Stdout = opts.Stdout
 	} else {
 		cmd.Stdout = &stdoutBuf
 	}
 	if opts.Stderr != nil {
-		cmd.Stderr = opts.Stderr
+		cmd.Stderr = io.MultiWriter(opts.Stderr, errTail)
 	} else {
-		cmd.Stderr = &stderrBuf
+		cmd.Stderr = errTail
 	}
 
 	err := cmd.Run()
@@ -344,9 +347,12 @@ func (d *CrunRuncDriver) Exec(ctx context.Context, opts ExecOptions) (ExecResult
 
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		errText := strings.TrimSpace(stderrBuf.String())
+		errText := strings.TrimSpace(errTail.String())
 		if isNotFoundOutput(errText) {
 			return ExecResult{}, fmt.Errorf("%w: %s", ErrNotFound, opts.ContainerID)
+		}
+		if isTransientExecOutput(errText) {
+			return ExecResult{}, fmt.Errorf("%w: %s exec %s: %s", ErrTransient, d.driver, opts.ContainerID, errText)
 		}
 		return ExecResult{ExitCode: exitErr.ExitCode()}, nil
 	}
@@ -411,6 +417,43 @@ func isNotFoundOutput(raw string) bool {
 	return strings.Contains(low, "does not exist") ||
 		strings.Contains(low, "not found") ||
 		strings.Contains(low, "no such file")
+}
+
+func isTransientExecOutput(raw string) bool {
+	low := strings.ToLower(raw)
+	return strings.Contains(low, "error loading config.json") ||
+		strings.Contains(low, "container is not running") ||
+		strings.Contains(low, "cannot exec in a stopped container")
+}
+
+type limitedBuffer struct {
+	mu  sync.Mutex
+	max int
+	buf bytes.Buffer
+}
+
+func newLimitedBuffer(maxBytes int) *limitedBuffer {
+	return &limitedBuffer{max: maxBytes}
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.buf.Len() < b.max {
+		rem := b.max - b.buf.Len()
+		if len(p) <= rem {
+			_, _ = b.buf.Write(p)
+		} else {
+			_, _ = b.buf.Write(p[:rem])
+		}
+	}
+	return len(p), nil
+}
+
+func (b *limitedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func formatSignal(sig syscall.Signal) string {
