@@ -448,6 +448,30 @@ func (m *Manager) TeardownSandbox(ctx context.Context, sandboxID string) error {
 	return errors.Join(errs...)
 }
 
+// ApplyLimits dynamically updates tc bandwidth shaping when limits.net_egress_kbps changes on a running sandbox.
+func (m *Manager) ApplyLimits(ctx context.Context, sandboxID string, limits sandbox.Limits) error {
+	if err := sandbox.ValidateID(sandboxID); err != nil {
+		return err
+	}
+	rec, ok, err := m.getNetRecord(ctx, sandboxID)
+	if err != nil || !ok {
+		return err
+	}
+	m.mu.Lock()
+	policy := m.policy
+	m.mu.Unlock()
+	if policy != nil {
+		if updater, has := policy.(BandwidthUpdater); has && rec.HostVeth != "" {
+			if err := updater.UpdateBandwidth(ctx, sandboxID, rec.HostVeth, limits.NetEgressKBps); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = m.db.DB().ExecContext(ctx, `UPDATE sandbox_net SET tc_kbps = ?, updated_at = ? WHERE sandbox_id = ?`,
+		limits.NetEgressKBps, time.Now().UTC().UnixNano(), sandboxID)
+	return err
+}
+
 // Reconcile cleans up leaked sandbox_net DB rows, orphan strata-* netns files, and orphan st-* veths,
 // and ensures host firewall policy matches active sandboxes.
 func (m *Manager) Reconcile(ctx context.Context, activeIDs map[string]bool) error {

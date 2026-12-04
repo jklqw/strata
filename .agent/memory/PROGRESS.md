@@ -46,7 +46,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S035** `feat(cgroup): add cgroup v2 manager with OOM watcher` (2026-11-30, `a8dbd02`)
 - [x] **S036** `feat(lifecycle): add lifecycle state machine with reconcile on start` (2026-12-04, `28bbc61`)
 - [x] **S037** `feat(net): add bridge, veth, IPAM and DNS` (2026-12-04)
-- [ ] **S038** `feat(net): add nftables policy, bandwidth shaping and conntrack limits`
+- [x] **S038** `feat(net): add nftables policy, bandwidth shaping and conntrack limits` (2026-12-04)
 - [ ] **S039** `feat(exec): add streamed non-interactive exec API`
 - [ ] **S040** `feat(pty): add WebSocket terminal with resize, signals and session grace`
 - [ ] **S041** `feat(home): add home directory lifecycle and daemon-mediated Home API`

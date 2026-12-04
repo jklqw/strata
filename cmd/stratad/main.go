@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -24,6 +25,7 @@ import (
 	"github.com/jklqw/strata/internal/layers"
 	"github.com/jklqw/strata/internal/log"
 	stratanet "github.com/jklqw/strata/internal/net"
+	"github.com/jklqw/strata/internal/nft"
 	"github.com/jklqw/strata/internal/overlay"
 	"github.com/jklqw/strata/internal/runtime"
 	"github.com/jklqw/strata/internal/sandbox"
@@ -158,11 +160,20 @@ func run(args []string) error {
 		return fmt.Errorf("init userns pool: %w", err)
 	}
 
+	nftMgr, err := nft.NewManager(nft.Options{
+		Config: cfg,
+		Logger: logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init nftables/tc policy manager: %w", err)
+	}
+
 	netMgr, err := stratanet.NewManager(stratanet.Options{
 		Config:       cfg,
 		DB:           st,
 		Logger:       logger,
 		SandboxesDir: cfg.SandboxesDir(),
+		Policy:       nftMgr,
 	})
 	if err != nil {
 		return fmt.Errorf("init network manager: %w", err)
@@ -179,7 +190,7 @@ func run(args []string) error {
 		Bus:           bus,
 		Userns:        usernsPool,
 		IPAM:          netMgr.IPAM(),
-		LimitsApplier: cgMgr,
+		LimitsApplier: compositeLimitsApplier{cg: cgMgr, net: netMgr},
 	})
 	if err != nil {
 		return fmt.Errorf("init sandbox manager: %w", err)
@@ -328,4 +339,24 @@ func cleanAbsEnvPath(key string) string {
 		return ""
 	}
 	return abs
+}
+
+type compositeLimitsApplier struct {
+	cg  sandbox.LiveLimitsApplier
+	net sandbox.LiveLimitsApplier
+}
+
+func (c compositeLimitsApplier) ApplyLimits(ctx context.Context, sandboxID string, limits sandbox.Limits) error {
+	var errs []error
+	if c.cg != nil {
+		if err := c.cg.ApplyLimits(ctx, sandboxID, limits); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if c.net != nil {
+		if err := c.net.ApplyLimits(ctx, sandboxID, limits); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }

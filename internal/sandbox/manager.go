@@ -461,6 +461,8 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (*Sa
 	}
 
 	var updated *Sandbox
+	var prevLimits Limits
+	var prevUpdatedAt time.Time
 	err := m.db.Tx(ctx, func(tx *sql.Tx) error {
 		sb, err := scanSandboxRow(tx.QueryRowContext(ctx, selectSandboxBase+` WHERE id = ? AND deleted_at IS NULL`, id))
 		if err != nil {
@@ -469,6 +471,8 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (*Sa
 			}
 			return err
 		}
+		prevLimits = sb.Limits
+		prevUpdatedAt = sb.UpdatedAt
 
 		if req.Name != nil {
 			if err := ValidateName(*req.Name); err != nil {
@@ -570,16 +574,23 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (*Sa
 		); err != nil {
 			return fmt.Errorf("update sandbox: %w", err)
 		}
-		if req.Limits != nil && m.limitsApplier != nil && (sb.State == StateRunning || sb.State == StatePaused) {
-			if lErr := m.limitsApplier.ApplyLimits(ctx, sb.ID, sb.Limits); lErr != nil {
-				return fmt.Errorf("apply live limits: %w", lErr)
-			}
-		}
 		updated = sb
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	if req.Limits != nil && m.limitsApplier != nil && (updated.State == StateRunning || updated.State == StatePaused) {
+		if lErr := m.limitsApplier.ApplyLimits(ctx, updated.ID, updated.Limits); lErr != nil {
+			prevJSON, _ := json.Marshal(prevLimits)
+			_ = m.db.Tx(context.WithoutCancel(ctx), func(tx *sql.Tx) error {
+				_, rErr := tx.ExecContext(context.WithoutCancel(ctx),
+					`UPDATE sandboxes SET limits_json = ?, updated_at = ? WHERE id = ?`,
+					string(prevJSON), prevUpdatedAt.UnixNano(), updated.ID)
+				return rErr
+			})
+			return nil, fmt.Errorf("apply live limits: %w", lErr)
+		}
 	}
 	_ = m.syncDiskFiles(updated)
 	return updated, nil

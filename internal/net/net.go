@@ -30,6 +30,11 @@ type PolicyApplier interface {
 	TeardownAll(ctx context.Context) error
 }
 
+// BandwidthUpdater optionally updates live tc shaping on an active sandbox veth.
+type BandwidthUpdater interface {
+	UpdateBandwidth(ctx context.Context, sandboxID, hostVeth string, netEgressKBps int64) error
+}
+
 // Options configures the host network, IPAM, and DNS Manager.
 type Options struct {
 	Config       *config.Config

@@ -32,4 +32,33 @@ Strata implements isolated sandbox networking on Linux using **pure L3 routed po
 
 - On `InitHost`, `stratad` records the prior value of `/proc/sys/net/ipv4/ip_forward` and enables `1` if needed for routed outbound NAT.
 - On clean daemon shutdown (`Close`) with zero active sandboxes remaining, `stratad` stops the DNS listener, removes `strata0`, and restores the original `net.ipv4.ip_forward` value.
-- `Controller.Reconcile` and `net.Manager.Reconcile` sweep any leftover `sandbox_net` rows, orphan `/run/netns/strata-*` namespaces, and orphan `st-*` veth devices after a `SIGKILL` crash.
+- `Controller.Reconcile` and `net.Manager.Reconcile` sweep any leftover `sandbox_net` rows, orphan `/run/netns/strata-*` namespaces, and orphan `st-*` veth devices after a `SIGKILL` crash, and reconcile `table inet strata` (removing it when zero sandboxes remain active).
+
+## Firewall Policy (`table inet strata`) & Host Coexistence
+
+`internal/nft` owns **exclusively** `table inet strata` and updates it atomically via `nft -f -` (`add table inet strata` + `delete table inet strata` + fresh table definition). Global `flush ruleset` is never called, and foreign host firewall tables (e.g., UFW, Docker, operator nftables) are never modified.
+
+- **`set strata_veths`:** Dynamic interface set listing active `st-*` host veth devices.
+- **`chain prerouting` (`priority -150`):**
+  - Drops non-IPv4 packets (`meta nfproto != ipv4`) from any `@strata_veths` interface.
+  - Enforces strict per-veth anti-spoofing (`ether saddr != <peerMAC>` and `ip saddr != <sandboxIP>`).
+  - Enforces per-sandbox new-connection rate limiting (`limit rate over <abuse.conn_rate_per_s>/second`) and concurrent conntrack caps (`ct state new add @strata_connlimit { ip saddr ct count over <max_conntrack> }`).
+- **`chain input` (`priority -10`):**
+  - Drops all sandbox-to-host traffic except `established,related` and DNS queries to `<gatewayIP>:53` (UDP/TCP).
+- **`chain forward` (`priority -10`):**
+  - Allows `established,related` return packets.
+  - Drops sandbox-to-sandbox forwarding (`iifname @strata_veths oifname @strata_veths drop`).
+  - Drops `net.blocked_ports` (default TCP/UDP `25, 465, 587` to block SMTP spam) before any allow rules.
+  - Permits `net.allow_private` CIDRs only toward non-sandbox egress (`oifname != @strata_veths`).
+  - Drops private, loopback, CGNAT, multicast, reserved, and cloud-metadata IPv4 ranges (`169.254.0.0/16`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `127.0.0.0/8`, `0.0.0.0/8`, `224.0.0.0/4`, `240.0.0.0/4`).
+  - Accepts remaining public internet egress (`oifname != @strata_veths`).
+- **`chain postrouting` (`priority 100 / srcnat`):**
+  - Masquerades outbound sandbox internet traffic (`ip saddr <net.cidr> oifname != @strata_veths masquerade`).
+
+## Bandwidth Shaping (`tc`) & Live Limit Updates
+
+- Each sandbox's `limits.net_egress_kbps` is enforced symmetrically on its host veth via `tc`:
+  - Egress toward sandbox: `tc qdisc replace dev <veth> root tbf rate <kbps>kbit burst <burst> latency 50ms`
+  - Ingress from sandbox: `tc qdisc replace dev <veth> ingress` + `u32` police filter at `<kbps>kbit` with `drop`.
+- `PATCH /v1/sandboxes/{id}` with updated `limits.net_egress_kbps` invokes `net.Manager.ApplyLimits` -> `nft.Manager.UpdateBandwidth` live without restarting the container (running outside the SQLite update transaction with compensating rollback on failure).
+
