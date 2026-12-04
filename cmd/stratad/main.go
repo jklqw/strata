@@ -29,6 +29,7 @@ import (
 	stratanet "github.com/jklqw/strata/internal/net"
 	"github.com/jklqw/strata/internal/nft"
 	"github.com/jklqw/strata/internal/overlay"
+	strataports "github.com/jklqw/strata/internal/ports"
 	stratapty "github.com/jklqw/strata/internal/pty"
 	"github.com/jklqw/strata/internal/quota"
 	"github.com/jklqw/strata/internal/runtime"
@@ -298,6 +299,17 @@ func run(args []string) error {
 	rtCtrl.RegisterStopHook(ptySvc.CloseSandbox)
 	defer func() { _ = ptySvc.Close(context.Background()) }()
 
+	portsSvc, err := strataports.NewService(strataports.Options{
+		Sandboxes: sbxMgr,
+		PIDFinder: rtCtrl,
+		Logger:    logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init ports service: %w", err)
+	}
+	rtCtrl.RegisterStopHook(portsSvc.CloseSandbox)
+	defer func() { _ = portsSvc.Close() }()
+
 	homeSvc, err := stratahome.NewService(stratahome.Options{
 		SandboxesDir: cfg.SandboxesDir(),
 		Sandboxes:    sbxMgr,
@@ -338,6 +350,7 @@ func run(args []string) error {
 		})
 		strataexec.RegisterRoutes(mux, execSvc)
 		stratapty.RegisterRoutes(mux, ptySvc)
+		strataports.RegisterRoutes(mux, portsSvc)
 		stratahome.RegisterRoutes(mux, homeSvc)
 		quota.RegisterRoutes(mux, quotaMgr)
 	})

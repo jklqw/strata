@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -1108,4 +1109,44 @@ func (c *Controller) waitForInitReady(ctx context.Context, sandboxID, consoleLog
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
+}
+
+// VerifiedInitPID returns the sandbox container's live PID 1 after verifying DB state, runtime state,
+// and /proc/<pid>/comm + /proc/<pid>/cmdline belong to this sandbox's strata-init process.
+func (c *Controller) VerifiedInitPID(ctx context.Context, sandboxID string) (int, error) {
+	if err := sandbox.ValidateID(sandboxID); err != nil {
+		return 0, err
+	}
+	sb, err := c.sandboxes.Get(ctx, sandboxID)
+	if err != nil {
+		return 0, err
+	}
+	if sb.State != sandbox.StateRunning {
+		return 0, fmt.Errorf("%w: sandbox %s is %s (must be running)", sandbox.ErrConflict, sandboxID, sb.State)
+	}
+	st, err := c.driver.State(ctx, sandboxID)
+	if err != nil {
+		return 0, fmt.Errorf("%w: query container state for %s: %w", sandbox.ErrConflict, sandboxID, err)
+	}
+	if st.Status != StatusRunning || st.PID <= 0 {
+		return 0, fmt.Errorf("%w: sandbox %s runtime status=%s pid=%d", sandbox.ErrConflict, sandboxID, st.Status, st.PID)
+	}
+
+	pidStr := strconv.Itoa(st.PID)
+	commRaw, err := os.ReadFile(filepath.Join("/proc", pidStr, "comm")) // #nosec G304 -- trusted runtime PID
+	if err != nil {
+		return 0, fmt.Errorf("%w: read pid %d comm: %w", sandbox.ErrConflict, st.PID, err)
+	}
+	if strings.TrimSpace(string(commRaw)) != "strata-init" {
+		return 0, fmt.Errorf("%w: pid %d comm %q is not strata-init", sandbox.ErrConflict, st.PID, strings.TrimSpace(string(commRaw)))
+	}
+	cmdRaw, err := os.ReadFile(filepath.Join("/proc", pidStr, "cmdline")) // #nosec G304 -- trusted runtime PID
+	if err != nil {
+		return 0, fmt.Errorf("%w: read pid %d cmdline: %w", sandbox.ErrConflict, st.PID, err)
+	}
+	parts := strings.Split(strings.TrimRight(string(cmdRaw), "\x00"), "\x00")
+	if len(parts) == 0 || filepath.Base(parts[0]) != "strata-init" {
+		return 0, fmt.Errorf("%w: pid %d cmdline mismatch", sandbox.ErrConflict, st.PID)
+	}
+	return st.PID, nil
 }

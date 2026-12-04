@@ -51,7 +51,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S040** `feat(pty): add WebSocket terminal with resize, signals and session grace` (2026-12-04)
 - [x] **S041** `feat(home): add home directory lifecycle and daemon-mediated Home API` (2026-12-04, `4109ea9`)
 - [x] **S042** `feat(disk): add disk quota enforcement and usage measurement` (2026-12-05)
-- [ ] **S043** `feat(ports): add listening-port discovery and TCP-over-WebSocket tunnel`
+- [x] **S043** `feat(ports): add listening-port discovery and TCP-over-WebSocket tunnel` (2026-12-05)
 - [ ] **S044** `feat(cli): add sandbox management commands`
 - [ ] **S045** `feat(logs): add console log capture and exec audit trail`
 - [ ] **S046** `test(runtime): add lifecycle, persistence, isolation and limits integration suite`

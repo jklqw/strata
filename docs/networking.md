@@ -62,3 +62,13 @@ Strata implements isolated sandbox networking on Linux using **pure L3 routed po
   - Ingress from sandbox: `tc qdisc replace dev <veth> ingress` + `u32` police filter at `<kbps>kbit` with `drop`.
 - `PATCH /v1/sandboxes/{id}` with updated `limits.net_egress_kbps` invokes `net.Manager.ApplyLimits` -> `nft.Manager.UpdateBandwidth` live without restarting the container (running outside the SQLite update transaction with compensating rollback on failure).
 
+## Port Discovery & TCP-over-WebSocket Tunneling
+
+- **Discovery (`GET /v1/sandboxes/{id}/ports`):**
+  - Resolves the sandbox's verified `strata-init` PID 1 via `runtime.Controller.VerifiedInitPID` (checking DB state, live driver status, `/proc/<pid>/comm == "strata-init"`, and `/proc/<pid>/cmdline` argv0/flags) and reads `/proc/<pid>/net/tcp` and `/proc/<pid>/net/tcp6` (filtering `st == 0A` `LISTEN` sockets, little-endian IPv4/IPv6 decoding).
+- **Tunnel (`GET /v1/sandboxes/{id}/ports/{port}/tunnel`):**
+  - Strictly resolves the dial IP **only** from the sandbox's persisted `ip_addr` database record (rejecting loopback/link-local/unspecified/IPv6 and rejecting client query override attempts such as `?host=`, `?ip=`, `?target=`). Port is validated within `1..65535`.
+  - Protected by dial timeouts (`5s`), per-sandbox concurrent tunnel cap (`16`, HTTP `429`), idle timeout (`5m` default, configurable up to `1h`), bidirectional token-bucket rate limits (`10 MiB/s` default) with backpressure, TCP `CloseWrite` half-close propagation on clean WS close, debounced `last_activity_at` updates, and immediate teardown via `runtime.Controller.RegisterStopHook(portsSvc.CloseSandbox)` on sandbox stop.
+  - Because `nft` `chain input` accepts `ct state established,related` while trailing-dropping new packets from `@strata_veths`, **host-initiated** tunnels into `<sandboxIP>:<port>` succeed while **sandbox-initiated** connections to host sockets (other than `<gwIP>:53`) remain blocked.
+
+

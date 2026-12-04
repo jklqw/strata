@@ -1042,6 +1042,73 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /v1/sandboxes/{id}/ports:
+    get:
+      summary: Discover listening TCP/TCP6 ports inside a running sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Active listening sockets inside the sandbox network namespace
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PortsListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}/ports/{port}/tunnel:
+    get:
+      summary: Open a bidirectional binary TCP-over-WebSocket tunnel to a sandbox port
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: port
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 65535
+        - name: idle_timeout
+          in: query
+          required: false
+          description: Optional idle timeout duration (e.g. 60s), capped at 1h
+          schema:
+            type: string
+      responses:
+        "101":
+          description: WebSocket upgraded binary tunnel stream
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          description: Maximum concurrent tunnels reached for this sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Upstream TCP dial into sandbox failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
 components:
   securitySchemes:
     mTLS:
@@ -1988,4 +2055,46 @@ components:
         mode:
           type: string
           enum: [xfs-prjquota, ext4-prjquota, soft-du]
+
+    ListeningPort:
+      type: object
+      additionalProperties: false
+      required:
+        - port
+        - protocol
+        - address
+        - state
+      properties:
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        protocol:
+          type: string
+          enum: [tcp, tcp6]
+        address:
+          type: string
+        state:
+          type: string
+        inode:
+          type: integer
+          format: int64
+        uid:
+          type: integer
+          format: int64
+
+    PortsListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - sandbox_id
+        - ports
+      properties:
+        sandbox_id:
+          type: string
+        ports:
+          type: array
+          items:
+            $ref: "#/components/schemas/ListeningPort"
+
 
