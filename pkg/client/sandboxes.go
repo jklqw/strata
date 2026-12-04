@@ -1,7 +1,12 @@
 package client
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -54,6 +59,7 @@ type Sandbox struct {
 	IPAddr           string            `json:"ip_addr,omitempty"`
 	KeepAlive        bool              `json:"keep_alive"`
 	LastCheckpointID string            `json:"last_checkpoint_id,omitempty"`
+	LastActivityAt   *time.Time        `json:"last_activity_at,omitempty"`
 	CreatedAt        time.Time         `json:"created_at"`
 	UpdatedAt        time.Time         `json:"updated_at"`
 	DeletedAt        *time.Time        `json:"deleted_at,omitempty"`
@@ -183,4 +189,121 @@ func (c *Client) ResumeSandbox(ctx context.Context, id string) (*Sandbox, error)
 		return nil, err
 	}
 	return &out, nil
+}
+
+// ExecRequest parameterizes POST /v1/sandboxes/{id}/exec.
+type ExecRequest struct {
+	Cmd      []string          `json:"cmd"`
+	Env      map[string]string `json:"env,omitempty"`
+	Cwd      string            `json:"cwd,omitempty"`
+	User     string            `json:"user,omitempty"`
+	TimeoutS int               `json:"timeout_s,omitempty"`
+	TTY      bool              `json:"tty,omitempty"`
+}
+
+// ExecEvent represents one streamed NDJSON frame returned by POST /v1/sandboxes/{id}/exec.
+type ExecEvent struct {
+	Type       string    `json:"type"`
+	Data       []byte    `json:"data,omitempty"`
+	Stream     string    `json:"stream,omitempty"`
+	LimitBytes int64     `json:"limit_bytes,omitempty"`
+	ExitCode   *int      `json:"exit_code,omitempty"`
+	DurationMS int64     `json:"duration_ms,omitempty"`
+	TimedOut   bool      `json:"timed_out,omitempty"`
+	Code       string    `json:"code,omitempty"`
+	Message    string    `json:"message,omitempty"`
+	TS         time.Time `json:"ts"`
+}
+
+// ExecResult aggregates streamed output and terminal status returned by Client.Exec.
+type ExecResult struct {
+	Stdout     []byte
+	Stderr     []byte
+	ExitCode   int
+	DurationMS int64
+	TimedOut   bool
+	Truncated  bool
+}
+
+// ExecStream invokes POST /v1/sandboxes/{id}/exec (NDJSON) and passes each frame to fn.
+func (c *Client) ExecStream(ctx context.Context, id string, reqBody ExecRequest, fn func(ExecEvent) error) error {
+	if fn == nil {
+		return errors.New("exec callback must not be nil")
+	}
+	raw, err := json.Marshal(reqBody)
+	if err != nil {
+		return fmt.Errorf("encode exec request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/sandboxes/"+url.PathEscape(id)+"/exec", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/x-ndjson")
+	if c.bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+c.bearerToken)
+	}
+
+	resp, err := c.sseClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return parseAPIError(resp)
+	}
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var ev ExecEvent
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			return fmt.Errorf("decode exec event JSON: %w", err)
+		}
+		if err := fn(ev); err != nil {
+			return err
+		}
+	}
+	if err := scanner.Err(); err != nil && !errors.Is(err, context.Canceled) {
+		return fmt.Errorf("read exec stream: %w", err)
+	}
+	return nil
+}
+
+// Exec runs POST /v1/sandboxes/{id}/exec to completion and collects stdout, stderr, and exit metadata.
+func (c *Client) Exec(ctx context.Context, id string, reqBody ExecRequest) (ExecResult, error) {
+	var res ExecResult
+	res.ExitCode = -1
+	var execErr string
+	err := c.ExecStream(ctx, id, reqBody, func(ev ExecEvent) error {
+		switch ev.Type {
+		case "stdout":
+			res.Stdout = append(res.Stdout, ev.Data...)
+		case "stderr":
+			res.Stderr = append(res.Stderr, ev.Data...)
+		case "truncated":
+			res.Truncated = true
+		case "error":
+			execErr = ev.Message
+		case "exit":
+			if ev.ExitCode != nil {
+				res.ExitCode = *ev.ExitCode
+			}
+			res.DurationMS = ev.DurationMS
+			res.TimedOut = ev.TimedOut
+		}
+		return nil
+	})
+	if err != nil {
+		return res, err
+	}
+	if execErr != "" && !res.TimedOut && res.ExitCode < 0 {
+		return res, errors.New(execErr)
+	}
+	return res, nil
 }

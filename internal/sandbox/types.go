@@ -139,6 +139,7 @@ type Sandbox struct {
 	IPAddr           string            `json:"ip_addr,omitempty"`
 	KeepAlive        bool              `json:"keep_alive"`
 	LastCheckpointID string            `json:"last_checkpoint_id,omitempty"`
+	LastActivityAt   *time.Time        `json:"last_activity_at,omitempty"`
 	CreatedAt        time.Time         `json:"created_at"`
 	UpdatedAt        time.Time         `json:"updated_at"`
 	DeletedAt        *time.Time        `json:"deleted_at,omitempty"`

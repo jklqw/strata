@@ -18,6 +18,7 @@ import (
 	"github.com/jklqw/strata/internal/cgroup"
 	"github.com/jklqw/strata/internal/config"
 	"github.com/jklqw/strata/internal/events"
+	strataexec "github.com/jklqw/strata/internal/exec"
 	"github.com/jklqw/strata/internal/host"
 	"github.com/jklqw/strata/internal/imagebuild"
 	"github.com/jklqw/strata/internal/images"
@@ -255,6 +256,15 @@ func run(args []string) error {
 		}
 	}
 
+	execSvc, err := strataexec.NewService(strataexec.Options{
+		Sandboxes: sbxMgr,
+		Runner:    rtCtrl,
+		Logger:    logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init exec service: %w", err)
+	}
+
 	srv, err := api.NewServer(api.ServerOptions{
 		Config:     cfg,
 		Logger:     logger,
@@ -278,6 +288,7 @@ func run(args []string) error {
 			Manager:          sbxMgr,
 			LifecycleHandler: rtCtrl.HandleLifecycle,
 		})
+		strataexec.RegisterRoutes(mux, execSvc)
 	})
 	if err := srv.Start(); err != nil {
 		return fmt.Errorf("start api server: %w", err)

@@ -296,7 +296,14 @@ func (d *CrunRuncDriver) Exec(ctx context.Context, opts ExecOptions) (ExecResult
 		return ExecResult{}, fmt.Errorf("%w: exec args cannot be empty", ErrInvalidConfig)
 	}
 
-	args := []string{"--root", d.rootDir, "exec"}
+	pidDir, pErr := os.MkdirTemp("", "strata-exec-*")
+	if pErr != nil {
+		return ExecResult{}, fmt.Errorf("create exec pid dir: %w", pErr)
+	}
+	defer func() { _ = os.RemoveAll(pidDir) }()
+	pidFile := filepath.Join(pidDir, "exec.pid")
+
+	args := []string{"--root", d.rootDir, "exec", "--pid-file", pidFile}
 	if strings.TrimSpace(opts.Cwd) != "" {
 		args = append(args, "--cwd", opts.Cwd)
 	}
@@ -318,7 +325,19 @@ func (d *CrunRuncDriver) Exec(ctx context.Context, opts ExecOptions) (ExecResult
 	// #nosec G204 G702 -- validated runtime binary with strict argument slice (never shell)
 	cmd := exec.CommandContext(runCtx, d.binary, args...)
 	configureChildProcessGroup(cmd)
-	cmd.Cancel = func() error { return killProcessGroup(cmd.Process) }
+	cleanupExecTree := func() {
+		if raw, rErr := os.ReadFile(pidFile); rErr == nil { // #nosec G304 -- private 0700 temp file created above
+			if execPID, aErr := strconv.Atoi(strings.TrimSpace(string(raw))); aErr == nil && execPID > 0 {
+				if st, sErr := d.State(context.WithoutCancel(ctx), opts.ContainerID); sErr == nil && st != nil && st.PID > 0 {
+					killExecTree(execPID, st.PID)
+				}
+			}
+		}
+	}
+	cmd.Cancel = func() error {
+		cleanupExecTree()
+		return killProcessGroup(cmd.Process)
+	}
 	cmd.WaitDelay = defaultCommandWaitDelay
 
 	errTail := newLimitedBuffer(8192)
@@ -335,6 +354,9 @@ func (d *CrunRuncDriver) Exec(ctx context.Context, opts ExecOptions) (ExecResult
 	}
 
 	err := cmd.Run()
+	if runCtx.Err() != nil {
+		cleanupExecTree()
+	}
 	if err == nil {
 		return ExecResult{ExitCode: 0}, nil
 	}

@@ -188,3 +188,28 @@ func TestClientSandboxLifecycleMethods(t *testing.T) {
 		t.Fatalf("StopSandbox = %+v, err=%v", sb, err)
 	}
 }
+
+func TestClientExec(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/sandboxes/sbx_1/exec", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = w.Write([]byte(`{"type":"stdout","data":"b2sK","ts":"2026-12-04T00:00:00Z"}` + "\n"))
+		_, _ = w.Write([]byte(`{"type":"stderr","data":"d2Fybgo=","ts":"2026-12-04T00:00:00Z"}` + "\n"))
+		_, _ = w.Write([]byte(`{"type":"exit","exit_code":3,"duration_ms":5,"ts":"2026-12-04T00:00:00Z"}` + "\n"))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	c, err := client.New(client.Options{Host: ts.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Exec(t.Context(), "sbx_1", client.ExecRequest{Cmd: []string{"/bin/echo", "ok"}})
+	if err != nil {
+		t.Fatalf("Client.Exec: %v", err)
+	}
+	if string(res.Stdout) != "ok\n" || string(res.Stderr) != "warn\n" || res.ExitCode != 3 {
+		t.Fatalf("unexpected Exec result: out=%q err=%q code=%d", res.Stdout, res.Stderr, res.ExitCode)
+	}
+}

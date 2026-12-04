@@ -825,11 +825,32 @@ func (m *Manager) syncDiskFiles(sb *Sandbox) error {
 	return writeFileBeneath(m.cfg.SandboxesDir(), sb.ID, "state.json", stateRaw, 0o600)
 }
 
+// TouchActivity updates last_activity_at for an active sandbox (called by exec and PTY sessions).
+func (m *Manager) TouchActivity(ctx context.Context, id string, at time.Time) error {
+	if err := ValidateID(id); err != nil {
+		return err
+	}
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	res, err := m.db.DB().ExecContext(ctx,
+		`UPDATE sandboxes SET last_activity_at = ? WHERE id = ? AND deleted_at IS NULL`,
+		at.UTC().UnixNano(), id,
+	)
+	if err != nil {
+		return err
+	}
+	if n, rErr := res.RowsAffected(); rErr == nil && n == 0 {
+		return fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	return nil
+}
+
 const selectSandboxBase = `
 	SELECT id, owner_id, name, username, uid, image, toolchains_json,
 	       limits_json, idle_policy_json, env_json, hooks_json,
 	       state, userns_slot, userns_uid_base, proj_id_sys, proj_id_home,
-	       ip_addr, keep_alive, last_checkpoint_id, created_at, updated_at, deleted_at
+	       ip_addr, keep_alive, last_checkpoint_id, last_activity_at, created_at, updated_at, deleted_at
 	FROM sandboxes`
 
 type scannable interface {
@@ -845,6 +866,7 @@ func scanSandboxRow(row scannable) (*Sandbox, error) {
 		slot                         sql.NullInt64
 		uidBase, projSys, projHome   int64
 		keepAlive                    int
+		lastActNS                    sql.NullInt64
 		createdNS, updatedNS         int64
 		deletedNS                    sql.NullInt64
 	)
@@ -852,7 +874,7 @@ func scanSandboxRow(row scannable) (*Sandbox, error) {
 		&sb.ID, &sb.OwnerID, &sb.Name, &sb.Username, &uid, &sb.Image,
 		&tcJSON, &limJSON, &idleJSON, &envJSON, &hooksJSON,
 		&stateStr, &slot, &uidBase, &projSys, &projHome,
-		&sb.IPAddr, &keepAlive, &sb.LastCheckpointID, &createdNS, &updatedNS, &deletedNS,
+		&sb.IPAddr, &keepAlive, &sb.LastCheckpointID, &lastActNS, &createdNS, &updatedNS, &deletedNS,
 	); err != nil {
 		return nil, err
 	}
@@ -881,6 +903,10 @@ func scanSandboxRow(row scannable) (*Sandbox, error) {
 	sb.ProjIDSys = uint32(max(projSys, 0))     // #nosec G115 -- validated quota id
 	sb.ProjIDHome = uint32(max(projHome, 0))   // #nosec G115 -- validated quota id
 	sb.KeepAlive = keepAlive != 0
+	if lastActNS.Valid {
+		la := time.Unix(0, lastActNS.Int64).UTC()
+		sb.LastActivityAt = &la
+	}
 	sb.CreatedAt = time.Unix(0, createdNS).UTC()
 	sb.UpdatedAt = time.Unix(0, updatedNS).UTC()
 	if deletedNS.Valid {

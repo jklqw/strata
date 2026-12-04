@@ -23,3 +23,14 @@ Strata drives `crun` (default, ADR-0001) or `runc` directly using argument vecto
 - [`CrunRuncDriver.Exec`](../internal/runtime/crun_runc.go) now always tees up to 8 KiB of `stderr` via a bounded buffer regardless of `opts.Stderr`, surfacing `ErrNotFound` and `ErrTransient` cleanly.
 - [`Controller.Exec`](../internal/runtime/controller.go) waits for `StateRunning`, live `StatusRunning`, and `strata-init: ready` in `console.log` before executing, and performs bounded exponential-backoff retries **only** when `ErrTransient` is returned while live container state remains `StatusRunning`. Non-zero guest exit codes and stopped containers fail immediately without retry.
 - `scripts/demo-s3b.sh` was cleaned of stray `tr` invocations and now captures `crun state` + `stratad.log` if exec fails.
+
+## Streamed Non-Interactive Exec (`POST /v1/sandboxes/{id}/exec`)
+
+`internal/exec` exposes `POST /v1/sandboxes/{id}/exec` accepting `{cmd[], env, cwd, user?, timeout_s, tty:false}`:
+
+- **Argument-vector only (`cmd[]`):** Never wrapped in `sh -c` by `stratad`. Rejects `tty: true` (directing callers to WebSocket `/terminal`), invalid `env` keys/values, non-absolute `cwd`, unverified/unknown `user` specs, and out-of-range `timeout_s` (default `30s`, max `600s`).
+- **Default user & resolution:** When `user` is omitted (or matches `sandbox.username`), commands execute as the sandbox's unprivileged `uid:uid`; `"root"` resolves to `"0:0"`; explicit numeric `uid[:gid]` is validated within `[0..65534]`.
+- **Stream formats:** Emits base64-encoded binary-safe `stdout` / `stderr` frames followed by `truncated` (once if combined output exceeds `4 MiB` by default), `error` (`exec_timeout` / `exec_failed`), and terminal `exit` (`exit_code`, `duration_ms`, `timed_out`) frames as **NDJSON** (`application/x-ndjson`, default) or **SSE** (`text/event-stream` via `Accept: text/event-stream` or `?format=sse`).
+- **Process-tree cleanup:** `CrunRuncDriver.Exec` passes `--pid-file` to `crun`/`runc exec` and on timeout or client disconnect walks container-PID-namespace-verified descendants in `/proc` (`killExecTree`, never signaling `strata-init` PID 1) alongside killing the runtime process group so backgrounded child processes cannot leak inside the sandbox.
+- **Activity tracking:** Exec invocations update `sandboxes.last_activity_at` (`TouchActivity`) for downstream idle detection.
+
