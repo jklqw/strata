@@ -9,20 +9,23 @@ Strata drives `crun` (default, ADR-0001) or `runc` directly using argument vecto
 - **Bundle dir:** `<data_dir>/sandboxes/<id>/bundle/config.json` (generated via `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`).
 - **Runtime state root:** `<data_dir>/runtime/<driver>/<id>/` (`--root`). `crun create` copies the bundle spec into `<rt_root>/<id>/config.json` alongside `<rt_root>/<id>/status` and `<rt_root>/<id>/seccomp.bpf`.
 
-## `crun exec: error loading config.json` Root Cause & Fix
+## `crun exec: error loading config.json` Flake (**MITIGATED**)
 
-**Observed symptom:** On the first run of `scripts/demo-s3b.sh` immediately after a cold VM boot, `crun --root <rt_root> exec <id> ...` exited with `error loading config.json` right after sandbox startup.
+**Observed symptom:** On the first run of `scripts/demo-s3b.sh` immediately after a cold VM boot, `crun --root <rt_root> exec <id> ...` exited with `error loading config.json` right after sandbox startup. Subsequent runs and `N=50` post-transition exec stress tests (`TestExecStressImmediatelyAfterLifecycleTransitionsVM`) passed cleanly without reproducing the original cold-boot failure.
 
-**Root cause:**
-1. Empirical probing in `strata-dev` (`crun 1.14.1`) established that `crun exec` resolves `<rt_root>/<id>/status` first and then reads **`<rt_root>/<id>/config.json`** (NOT `<bundle>/config.json`). When `<rt_root>/<id>/status` exists while `<rt_root>/<id>/config.json` is not yet readable/flushed or fails loading during a state transition, `crun exec` fails with `error loading config.json`.
-2. In `internal/runtime`, two gaps amplified state/readiness races during exec:
-   - `CrunRuncDriver.Exec` previously only inspected `stderr` when callers passed `opts.Stderr == nil`. Whenever callers passed a custom `Stderr` stream/buffer, runtime-level failures from `crun` (including `error loading config.json`, `container is not running`, and missing containers) were masked as normal guest `ExitCode: 1, err: nil`.
-   - `Controller.Exec` previously checked only SQLite persisted state (`running`) without verifying live `Driver.State == running` and `strata-init: ready` in `<sbDir>/logs/console.log`, and had no bounded retry for proven transient state-load errors while live container state remained `running`.
+**Status & what is proven vs. not proven:**
+1. **Proven:** `crun 1.14.1` `exec` resolves `<rt_root>/<id>/status` first and then reads **`<rt_root>/<id>/config.json`** (NOT `<bundle>/config.json`). Previously, `CrunRuncDriver.Exec` discarded `stderr` classification whenever `opts.Stderr != nil` (masking runtime `error loading config.json` / missing-container errors as guest `ExitCode: 1`), and `Controller.Exec` checked only SQLite state instead of live `Driver.State == running` + `strata-init: ready`.
+2. **NOT proven (open):** The underlying reason `<rt_root>/<id>/config.json` was missing or unreadable right after the cold VM boot is **not proven** (e.g., cold loopback XFS / page-cache ordering or `crun` state visibility latency). Therefore this issue is recorded as **MITIGATED** (also tracked in `.agent/memory/BLOCKERS.md` `B004`), not root-caused to closure.
 
-**Fix:**
-- [`CrunRuncDriver.Exec`](../internal/runtime/crun_runc.go) now always tees up to 8 KiB of `stderr` via a bounded buffer regardless of `opts.Stderr`, surfacing `ErrNotFound` and `ErrTransient` cleanly.
-- [`Controller.Exec`](../internal/runtime/controller.go) waits for `StateRunning`, live `StatusRunning`, and `strata-init: ready` in `console.log` before executing, and performs bounded exponential-backoff retries **only** when `ErrTransient` is returned while live container state remains `StatusRunning`. Non-zero guest exit codes and stopped containers fail immediately without retry.
-- `scripts/demo-s3b.sh` was cleaned of stray `tr` invocations and now captures `crun state` + `stratad.log` if exec fails.
+**Mitigation:**
+- [`CrunRuncDriver.Exec`](../internal/runtime/crun_runc.go) always tees up to 8 KiB of `stderr` via a bounded buffer regardless of `opts.Stderr`, surfacing `ErrNotFound` and `ErrTransient` cleanly.
+- [`Controller.Exec`](../internal/runtime/controller.go) and `Controller.ExecPTY` wait for `StateRunning`, live `StatusRunning`, and `strata-init: ready` in `console.log` before executing, and perform bounded exponential-backoff retries **only** on classified `ErrTransient` errors while live container state remains `StatusRunning`. Non-zero guest exit codes and stopped containers fail immediately without retry.
+
+**What to capture if it ever recurs:**
+1. Directory listing and `stat` output for `<rt_root>/<id>/` (`status`, `config.json`, `seccomp.bpf`) plus the contents of `status`.
+2. `crun --root <rt_root> state <id>` output and `<sbDir>/logs/console.log`.
+3. `stratad` stderr/logs with microsecond timestamps around `:start` and `exec`.
+4. `dmesg -T | tail -n 50` inside the host/VM to check for loopback XFS writeback stalls or AppArmor denials.
 
 ## Streamed Non-Interactive Exec (`POST /v1/sandboxes/{id}/exec`)
 
