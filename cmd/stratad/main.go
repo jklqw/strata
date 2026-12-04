@@ -19,6 +19,7 @@ import (
 	"github.com/jklqw/strata/internal/config"
 	"github.com/jklqw/strata/internal/events"
 	strataexec "github.com/jklqw/strata/internal/exec"
+	stratahome "github.com/jklqw/strata/internal/home"
 	"github.com/jklqw/strata/internal/host"
 	"github.com/jklqw/strata/internal/imagebuild"
 	"github.com/jklqw/strata/internal/images"
@@ -277,6 +278,20 @@ func run(args []string) error {
 	rtCtrl.RegisterStopHook(ptySvc.CloseSandbox)
 	defer func() { _ = ptySvc.Close(context.Background()) }()
 
+	homeSvc, err := stratahome.NewService(stratahome.Options{
+		SandboxesDir: cfg.SandboxesDir(),
+		Sandboxes:    sbxMgr,
+		Logger:       logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init home service: %w", err)
+	}
+	if removed, cleanErr := homeSvc.CleanupAllTempFiles(ctx); cleanErr != nil {
+		logger.Warn("home staging file cleanup completed with warnings", slog.String("err", cleanErr.Error()))
+	} else if removed > 0 {
+		logger.Info("cleaned stale home staging temp files", slog.Int("count", removed))
+	}
+
 	srv, err := api.NewServer(api.ServerOptions{
 		Config:     cfg,
 		Logger:     logger,
@@ -302,6 +317,7 @@ func run(args []string) error {
 		})
 		strataexec.RegisterRoutes(mux, execSvc)
 		stratapty.RegisterRoutes(mux, ptySvc)
+		stratahome.RegisterRoutes(mux, homeSvc)
 	})
 	if err := srv.Start(); err != nil {
 		return fmt.Errorf("start api server: %w", err)

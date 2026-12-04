@@ -722,6 +722,299 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /v1/sandboxes/{id}/home/tree:
+    get:
+      summary: List entries under a sandbox home directory using cursor pagination
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: prefix
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+        - name: max_depth
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 64
+        - name: recursive
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+      responses:
+        "200":
+          description: Paged directory tree entries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeTreeResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}/home/files/{path}:
+    get:
+      summary: Stream a regular file from sandbox home with ETag and byte Range support
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: path
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Range
+          in: header
+          required: false
+          schema:
+            type: string
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Full regular file byte stream
+          headers:
+            ETag:
+              schema:
+                type: string
+            Accept-Ranges:
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "206":
+          description: Partial byte range response
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "304":
+          description: Not modified (ETag matched If-None-Match)
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          description: File exceeds maximum streaming download cap
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "415":
+          description: Target is a symlink or special file (FIFO, socket, device)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "416":
+          description: Invalid or unsatisfiable byte range
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      summary: Atomically stream-upload a regular file into sandbox home
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: path
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: mode
+          in: query
+          required: false
+          schema:
+            type: string
+            example: "0644"
+        - name: mkdirs
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: Existing file atomically replaced
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeFileMeta"
+        "201":
+          description: New file atomically created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeFileMeta"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "412":
+          description: Precondition failed (If-Match / If-None-Match)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Upload exceeds maximum home file size
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "415":
+          description: Target path traverses a symlink or collides with special file
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "507":
+          description: Disk quota or space exceeded (ENOSPC/EDQUOT)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      summary: Delete a file, symlink, or directory from sandbox home
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: path
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: recursive
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Deletion completed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeDeleteResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}/home:move:
+    post:
+      summary: Atomically move/rename a path within sandbox home
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HomeMoveRequest"
+      responses:
+        "200":
+          description: Move succeeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeMoveResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}/home/events:
+    get:
+      summary: Stream debounced filesystem change events (and resync_required on overflow) as SSE
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Server-Sent Events stream of home directory changes
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
 components:
   securitySchemes:
     mTLS:
@@ -1468,3 +1761,146 @@ components:
         request_id:
           type: string
           example: req_0123456789abcdef01234567
+
+    HomeTreeEntry:
+      type: object
+      additionalProperties: false
+      required:
+        - path
+        - name
+        - type
+        - size
+        - mode
+        - mtime
+      properties:
+        path:
+          type: string
+        raw_path_b64:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+          enum: [file, dir, symlink, fifo, socket, char, block, unknown]
+        size:
+          type: integer
+          format: int64
+        mode:
+          type: string
+        mtime:
+          type: string
+          format: date-time
+        etag:
+          type: string
+        symlink_target:
+          type: string
+        symlink_target_b64:
+          type: string
+        flags:
+          type: array
+          items:
+            type: string
+        unsupported:
+          type: boolean
+
+    HomeTreeResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - entries
+        - truncated
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/HomeTreeEntry"
+        next_cursor:
+          type: string
+        truncated:
+          type: boolean
+        warnings:
+          type: array
+          items:
+            type: string
+
+    HomeFileMeta:
+      type: object
+      additionalProperties: false
+      required:
+        - path
+        - size
+        - mode
+        - mtime
+        - etag
+        - uid
+        - gid
+      properties:
+        path:
+          type: string
+        size:
+          type: integer
+          format: int64
+        mode:
+          type: string
+        mtime:
+          type: string
+          format: date-time
+        etag:
+          type: string
+        uid:
+          type: integer
+        gid:
+          type: integer
+        created:
+          type: boolean
+        nlink:
+          type: integer
+        hardlinks:
+          type: boolean
+
+    HomeMoveRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - from
+        - to
+      properties:
+        from:
+          type: string
+        to:
+          type: string
+        overwrite:
+          type: boolean
+        mkdirs:
+          type: boolean
+
+    HomeMoveResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - from
+        - to
+        - entry
+      properties:
+        from:
+          type: string
+        to:
+          type: string
+        entry:
+          $ref: "#/components/schemas/HomeTreeEntry"
+
+    HomeDeleteResult:
+      type: object
+      additionalProperties: false
+      required:
+        - path
+        - deleted
+        - entries_deleted
+      properties:
+        path:
+          type: string
+        deleted:
+          type: boolean
+        entries_deleted:
+          type: integer
+

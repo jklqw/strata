@@ -49,7 +49,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S038** `feat(net): add nftables policy, bandwidth shaping and conntrack limits` (2026-12-04)
 - [x] **S039** `feat(exec): add streamed non-interactive exec API` (2026-12-04, `3b9929b`)
 - [x] **S040** `feat(pty): add WebSocket terminal with resize, signals and session grace` (2026-12-04)
-- [ ] **S041** `feat(home): add home directory lifecycle and daemon-mediated Home API`
+- [x] **S041** `feat(home): add home directory lifecycle and daemon-mediated Home API` (2026-12-04)
 - [ ] **S042** `feat(disk): add disk quota enforcement and usage measurement`
 - [ ] **S043** `feat(ports): add listening-port discovery and TCP-over-WebSocket tunnel`
 - [ ] **S044** `feat(cli): add sandbox management commands`

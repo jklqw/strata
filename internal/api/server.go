@@ -385,6 +385,10 @@ func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
 func (s *Server) sizeCapMiddleware(next http.Handler) http.Handler {
 	maxBytes := s.cfg.Listen.MaxRequestBytes
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && isHomeFileRoute(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if r.ContentLength > maxBytes {
 			WriteError(w, r, http.StatusRequestEntityTooLarge, "payload_too_large", "request Content-Length exceeds maximum allowed size", map[string]int64{
 				"limit_bytes": maxBytes,
@@ -396,4 +400,16 @@ func (s *Server) sizeCapMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func isHomeFileRoute(urlPath string) bool {
+	trimmed := strings.TrimPrefix(urlPath, "/v1/sandboxes/")
+	if trimmed == urlPath || trimmed == "" {
+		return false
+	}
+	id, rest, ok := strings.Cut(trimmed, "/")
+	if !ok || id == "" {
+		return false
+	}
+	return strings.HasPrefix(rest, "home/files/")
 }
