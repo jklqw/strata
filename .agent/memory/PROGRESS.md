@@ -50,10 +50,10 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S039** `feat(exec): add streamed non-interactive exec API` (2026-12-04, `3b9929b`)
 - [x] **S040** `feat(pty): add WebSocket terminal with resize, signals and session grace` (2026-12-04)
 - [x] **S041** `feat(home): add home directory lifecycle and daemon-mediated Home API` (2026-12-04, `4109ea9`)
-- [x] **S042** `feat(disk): add disk quota enforcement and usage measurement` (2026-12-05)
-- [x] **S043** `feat(ports): add listening-port discovery and TCP-over-WebSocket tunnel` (2026-12-05)
-- [x] **S044** `feat(cli): add sandbox management commands` (2026-12-05)
-- [x] **S045** `feat(logs): add console log capture and exec audit trail` (2026-12-05)
+- [x] **S042** `feat(disk): add disk quota enforcement and usage measurement` (2026-12-05, `418b481`; plus `ADR-0012` `bf9178a`)
+- [x] **S043** `feat(ports): add listening-port discovery and TCP-over-WebSocket tunnel` (2026-12-05, `90b63a2`)
+- [x] **S044** `feat(cli): add sandbox management commands` (2026-12-05, `c970eb4`)
+- [x] **S045** `feat(logs): add console log capture and exec audit trail` (2026-12-05, `5818416`)
 - [ ] **S046** `test(runtime): add lifecycle, persistence, isolation and limits integration suite`
 - [ ] **S047** `test(security): add container escape and isolation test suite`
 - [ ] **S048** `docs(runtime): document runtime, isolation model and initial security notes`

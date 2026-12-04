@@ -13,15 +13,15 @@
 ## State of the World (<= 80 lines)
 - **Repository:** `strata` (greenfield Go single-host sandbox engine).
 - **Current branch:** `phase/03-runtime` (branched from `main` at `a04c80b` / tag `phase-02-done`). Do NOT merge until Phase S3 completes (`S048`).
-- **Current phase:** Phase S3 Session C (`ADR-0011`, `S037`–`S040`) **COMPLETE**; Session D starts with `S041` (`feat(home): add home directory lifecycle and daemon-mediated Home API`).
-- **Completed:** `phase-00-done`, `phase-01-done`, `phase-02-done` (`a04c80b`), `S029` (`0096e2e`), `S030` (`40c3361`), `S031` (`5dfeba9`), `S032` (`0db0766`), `S033` (`4b0b83e`), Step 0 fixes, `S034` (`ceb6679`), `S035` (`a8dbd02`), `S036` (`28bbc61`), `fix(runtime)` (`273f777`), `ADR-0011` (`95a5524`), `S037` (`49f0a99`), `S038` (`673cbe6`), `S039` (`3b9929b`), `S040` (`120b89b`).
-- **Next:** `S041` (Home API), `S042` (disk quota & accounting), `S043` (ports discovery & tunnel), `S044`–`S048`.
-- **Selected Core Stack (`ADR-0001`..`0011`):**
+- **Current phase:** Phase S3 Session D (`S041`–`S045` + `ADR-0012`) **COMPLETE**; Session E starts with `S046` (`test(runtime): add lifecycle, persistence, isolation and limits integration suite`).
+- **Completed:** `phase-00-done`, `phase-01-done`, `phase-02-done` (`a04c80b`), `S029`–`S036`, `fix(runtime)` (`273f777`), `ADR-0011` (`95a5524`), `S037` (`49f0a99`), `S038` (`673cbe6`), `S039` (`3b9929b`), `S040` (`120b89b`), `da67592` (housekeeping), `S041` (`4109ea9`), `ADR-0012` (`bf9178a`), `S042` (`418b481`), `S043` (`90b63a2`), `S044` (`c970eb4`), `S045` (`5818416`).
+- **Next:** `S046` (comprehensive runtime/lifecycle/persistence/isolation/limits suite), `S047` (container escape & security suite), `S048` (runtime & security docs + Phase S3 report/merge gate).
+- **Selected Core Stack (`ADR-0001`..`0012`):**
   - Runtime: **`crun` (`runc`-compatible) + per-sandbox `userns` + idmapped OverlayFS** (`21.7 ms` p50, `10.2 MiB PSS` at `N=20`); `runsc --overlay2=none` optional secondary driver.
   - Networking (`ADR-0011`): **Pure-L3 routed `/32` point-to-point veth** (`strata0` dummy gateway + host DNS forwarder + exclusive `table inet strata` `nftables` + `tc` HTB/ingress policing; no shared L2 broadcast domain).
-  - Quotas: **Dual XFS `prjquota` IDs** (`upper+work` shared `proj_sys` to prevent `EXDEV`, `home` on `proj_home`, `ENOSPC` / `9.38 ms` O(1)).
+  - Quotas (`ADR-0004`, `ADR-0012`): **Dual XFS `prjquota` IDs** (`upper+work` shared `proj_sys`, `home` on `proj_home`, dynamic elastic ceiling rebalancing + `80`/`95`/`100%` SSE thresholds + `soft-du` dev-only fallback).
   - Checkpoints: **Per-file JSON manifest + FastCDC (`256K/1M/4M`) + `zstd` + `XChaCha20-Poly1305`** + HKDF per-owner keys (`78 ms` / `0.10%` delta on `1 GiB`).
-- **Phase S1–S3C Shipped:** Config, SQLite WAL (6 migrations), `slog`, HTTP/WS API (`0660 SO_PEERCRED` + mTLS + offline `libopenapi` 3.1 validation), SSE ring, `pkg/client` (incl. `Exec` & `DialTerminal`), `strata` CLI, `jobs`, `testharness`, `layers`, `images` (`ubuntu-24.04@1.0.1` + 5 toolchains), `overlay`, `sandbox`, `userns`, `oci`, static `strata-init` PID 1, `cgroup` v2 (`strata.slice`, OOM watcher), `net`+`nft` L3 networking, `exec` (NDJSON/SSE + PID-ns-verified `killExecTree`), `pty` (`--console-socket` `SCM_RIGHTS` WS terminal + `TIOCSWINSZ` + `TIOCGPGRP` signals + `session_grace_s` + `429` caps), and crash-safe `Reconcile`.
+- **Phase S1–S3D Shipped:** Config, SQLite WAL (8 migrations incl. `exec_audit`), `slog`, HTTP/WS/SSE API (`0660 SO_PEERCRED` + mTLS + offline `libopenapi` 3.1 validation), `pkg/client`, `strata` CLI (`image`, `create`/`ls`/`inspect`/`start`/`stop`/`restart`/`pause`/`resume`/`shell`/`exec`/`ports`/`logs`/`rm`), `jobs`, `testharness`, `layers`, `images`, `overlay`, `sandbox`, `userns`, `oci`, `strata-init`, `cgroup` v2, `net`+`nft` L3, `exec`, `pty`, `home` (`openat2` API + inotify SSE), `quota` (`xfs-prjquota`), `ports` (`/proc/<pid>/net/tcp*` + WS TCP tunnel), `logs` (rotating redacted console capture + `exec_audit`), and `Reconcile`.
 - **Host & Dev VM (`strata-dev`, Ubuntu 24.04.5 LTS, kernel `6.8.0-151`):**
   - VM: `4 vCPU`, `8 GiB RAM`, `30 GiB` sparse root, `20 GiB` loopback XFS (`/var/lib/strata` `prjquota` ON); `crun 1.14.1`, `runc 1.3.4`, `runsc 20261123.1`, Go `1.27.4`.
 - **Top risks / Blockers:**
