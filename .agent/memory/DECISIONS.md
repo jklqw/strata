@@ -29,3 +29,9 @@ Append-only log of architectural and operational decisions. Major architecture d
 - **Choice (`docs/adr/0011-l2-isolation-design.md`):** Option (b) — pure L3 routed `/32` P2P veths + permanent neighbor pinning + `table inet strata` explicit-priority hooks (`prerouting -150`, `input -10`, `forward -10`, `postrouting 100`) without touching foreign firewall tables.
 - **Consequences:** Zero L2 broadcast domain or `br_netfilter` dependency; ARP/MAC/IP spoofing provably contained per veth; utilizes full `10.88.0.0/16` (1 IP per sandbox).
 
+## 2026-12-04 — ADR-0012: Combined Disk Budget via Dual XFS Project IDs & Dynamic Rebalancing
+- **Context:** `limits.disk_mb` sets one combined budget $B$ across `upper+work` (`proj_id_sys`) and `home` (`proj_id_home`), while XFS `prjquota` enforces hard limits per project ID (not across pairs), and ADR-0004 mandates distinct IDs to avoid `EXDEV` and keep $O(1)$ usage splits.
+- **Options:** (a) Static split (breaks 100% single-tree utilization); (b) single ID across all trees (loses $O(1)$ per-tree accounting); (c) **Dynamic Elastic Rebalancing Controller**.
+- **Choice (`docs/adr/0012-combined-disk-quota-dual-projid.md`):** Option (c) — allocate persistent `(proj_id_sys, proj_id_home)` in SQLite until purge; set $h_i = \max(u_i, B - u_{\text{other}})$ (clamped to current usage when $u_{\text{sys}} + u_{\text{home}} \ge B$), plus proportional inode limits $\max(8192, \text{disk\_mb}\times 256)$, rebalanced synchronously on lifecycle/Home/limit operations and every `1s` for active sandboxes.
+- **Consequences:** 0 B overshoot for single-tree or sequential writers, 100% budget usable by either tree, transient dual-writer overshoot strictly bounded to one `1s` window before kernel `ENOSPC` clamp, and `quota.disk_threshold` events emitted at 80/95/100%.
+

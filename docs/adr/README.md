@@ -15,3 +15,4 @@ All architectural decisions established or confirmed during **Phase S0** ([`docs
 | [ADR-0009](0009-non-apt-composable-toolchain-layers.md) | Non-apt composable toolchain layers (`/opt/strata/toolchains/<name>`) + base `force-unsafe-io` & `setcap -r` tuning | Accepted | [`overlay.md`](../spike/overlay.md), [`runtime-a.md`](../spike/runtime-a.md), [`runtime-b.md`](../spike/runtime-b.md) |
 | [ADR-0010](0010-api-style-rest-sse-websocket-openapi.md) | Control-plane API style: OpenAPI-first REST/JSON + SSE (`Last-Event-ID`) + WebSockets | Accepted | [`AGENTS.md`](../../AGENTS.md) |
 | [ADR-0011](0011-l2-isolation-design.md) | Pure L3 routed `/32` P2P veth isolation + dummy `strata0` gateway vs bridged `strata0` | Accepted | [`AGENTS.md`](../../AGENTS.md) §9.6 |
+| [ADR-0012](0012-combined-disk-quota-dual-projid.md) | Combined `limits.disk_mb` enforcement via dual project IDs + dynamic elastic rebalancing | Accepted | [`AGENTS.md`](../../AGENTS.md) §9.8 |
