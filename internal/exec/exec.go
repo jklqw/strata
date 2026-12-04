@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jklqw/strata/internal/logs"
 	"github.com/jklqw/strata/internal/runtime"
 	"github.com/jklqw/strata/internal/sandbox"
 )
@@ -46,10 +47,16 @@ type Runner interface {
 	Exec(ctx context.Context, sandboxID string, opts runtime.ExecOptions) (runtime.ExecResult, error)
 }
 
+// AuditRecorder persists sanitized execution metadata without secrets or raw command args.
+type AuditRecorder interface {
+	RecordExecAudit(ctx context.Context, entry logs.AuditEntry) error
+}
+
 // Options configures the non-interactive streamed exec Service.
 type Options struct {
 	Sandboxes      SandboxStore
 	Runner         Runner
+	Audit          AuditRecorder
 	MaxOutputBytes int64
 	DefaultTimeout time.Duration
 	MaxTimeout     time.Duration
@@ -84,6 +91,7 @@ type Event struct {
 type Service struct {
 	sandboxes      SandboxStore
 	runner         Runner
+	audit          AuditRecorder
 	maxOutputBytes int64
 	defaultTimeout time.Duration
 	maxTimeout     time.Duration
@@ -120,6 +128,7 @@ func NewService(opts Options) (*Service, error) {
 	return &Service{
 		sandboxes:      opts.Sandboxes,
 		runner:         opts.Runner,
+		audit:          opts.Audit,
 		maxOutputBytes: maxOut,
 		defaultTimeout: defT,
 		maxTimeout:     maxT,
@@ -135,6 +144,7 @@ type Prepared struct {
 	Cwd     string
 	User    string
 	Timeout time.Duration
+	Who     string
 }
 
 // Prepare validates req against sb state and §9.7 / §13 constraints prior to opening an HTTP response stream.
@@ -215,6 +225,7 @@ func (s *Service) Prepare(ctx context.Context, sandboxID string, req Request) (*
 		Cwd:     cwd,
 		User:    resolvedUser,
 		Timeout: timeout,
+		Who:     logs.CallerWho(ctx),
 	}, nil
 }
 
@@ -245,9 +256,13 @@ func (s *Service) Run(ctx context.Context, p *Prepared, sink *StreamSink) {
 	finished := time.Now().UTC()
 	_ = s.sandboxes.TouchActivity(context.WithoutCancel(ctx), p.Sandbox.ID, finished)
 	durMS := finished.Sub(started).Milliseconds()
+	if durMS < 0 {
+		durMS = 0
+	}
 
 	if err == nil {
 		code := res.ExitCode
+		s.recordAudit(ctx, p, durMS, code, false, finished)
 		_ = sink.EmitControl(Event{
 			Type:       "exit",
 			ExitCode:   &code,
@@ -258,13 +273,14 @@ func (s *Service) Run(ctx context.Context, p *Prepared, sink *StreamSink) {
 	}
 
 	if errors.Is(err, runtime.ErrTimeout) || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		code := 124
+		s.recordAudit(ctx, p, durMS, code, true, finished)
 		_ = sink.EmitControl(Event{
 			Type:    "error",
 			Code:    "exec_timeout",
 			Message: "command timed out",
 			TS:      finished,
 		})
-		code := 124
 		_ = sink.EmitControl(Event{
 			Type:       "exit",
 			ExitCode:   &code,
@@ -274,6 +290,8 @@ func (s *Service) Run(ctx context.Context, p *Prepared, sink *StreamSink) {
 		})
 		return
 	}
+
+	s.recordAudit(ctx, p, durMS, -1, false, finished)
 
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return
@@ -289,6 +307,35 @@ func (s *Service) Run(ctx context.Context, p *Prepared, sink *StreamSink) {
 		Message: err.Error(),
 		TS:      finished,
 	})
+}
+
+func (s *Service) recordAudit(ctx context.Context, p *Prepared, durMS int64, exitCode int, timedOut bool, at time.Time) {
+	if s.audit == nil || p == nil || p.Sandbox == nil {
+		return
+	}
+	who := p.Who
+	if who == "" {
+		who = logs.CallerWho(ctx)
+	}
+	argv0, argc, sha := logs.HashArgv(p.Args)
+	aCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if err := s.audit.RecordExecAudit(aCtx, logs.AuditEntry{
+		Kind:        "exec",
+		SandboxID:   p.Sandbox.ID,
+		OwnerID:     p.Sandbox.OwnerID,
+		Who:         who,
+		Argv0:       argv0,
+		Argc:        argc,
+		ArgvSHA256:  sha,
+		SandboxUser: p.User,
+		DurationMS:  durMS,
+		ExitCode:    exitCode,
+		TimedOut:    timedOut,
+		CreatedAt:   at,
+	}); err != nil {
+		s.logger.Warn("record exec audit failed", slog.String("sandbox_id", p.Sandbox.ID), slog.String("error", err.Error()))
+	}
 }
 
 func resolveExecUser(raw string, sb *sandbox.Sandbox) (string, error) {

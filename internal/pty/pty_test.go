@@ -16,11 +16,24 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/jklqw/strata/internal/logs"
 	"github.com/jklqw/strata/internal/pty"
 	"github.com/jklqw/strata/internal/runtime"
 	"github.com/jklqw/strata/internal/sandbox"
 	"github.com/jklqw/strata/pkg/client"
 )
+
+type fakeAuditRecorder struct {
+	mu      sync.Mutex
+	entries []logs.AuditEntry
+}
+
+func (a *fakeAuditRecorder) RecordExecAudit(_ context.Context, entry logs.AuditEntry) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.entries = append(a.entries, entry)
+	return nil
+}
 
 type fakeSandboxStore struct {
 	mu        sync.Mutex
@@ -257,10 +270,12 @@ func TestWebSocketTerminalLifecycleSignalsResizeGraceAndLimits(t *testing.T) {
 	store.sandboxes["sbx_term"] = &sandbox.Sandbox{ID: "sbx_term", Username: "alice", UID: 10000, State: sandbox.StateRunning}
 	store.sandboxes["sbx_other"] = &sandbox.Sandbox{ID: "sbx_other", Username: "bob", UID: 10001, State: sandbox.StateRunning}
 
+	aud := &fakeAuditRecorder{}
 	runner := &fakePTYRunner{echoLoop: false}
 	svc, err := pty.NewService(pty.Options{
 		Sandboxes:             store,
 		Runner:                runner,
+		Audit:                 aud,
 		MaxSessionsPerSandbox: 2,
 		DefaultSessionGrace:   30 * time.Second,
 		InputBytesPerSec:      1024 * 1024,
@@ -428,6 +443,25 @@ func TestWebSocketTerminalLifecycleSignalsResizeGraceAndLimits(t *testing.T) {
 	svc.CloseSandbox("sbx_term")
 	if got := svc.ActiveCount("sbx_term"); got != 0 {
 		t.Fatalf("ActiveCount after CloseSandbox = %d, want 0", got)
+	}
+
+	audDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(audDeadline) {
+		aud.mu.Lock()
+		n := len(aud.entries)
+		aud.mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	aud.mu.Lock()
+	defer aud.mu.Unlock()
+	if len(aud.entries) < 2 {
+		t.Fatalf("expected 2 terminal audit entries, got %d (%+v)", len(aud.entries), aud.entries)
+	}
+	if aud.entries[0].Kind != "terminal" || aud.entries[0].ExitCode != 7 || aud.entries[0].SandboxID != "sbx_term" {
+		t.Fatalf("unexpected first terminal audit entry: %+v", aud.entries[0])
 	}
 }
 

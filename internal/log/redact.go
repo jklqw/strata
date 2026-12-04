@@ -2,6 +2,7 @@ package log
 
 import (
 	"log/slog"
+	"regexp"
 	"strings"
 )
 
@@ -85,6 +86,40 @@ func RedactAttr(_ []string, attr slog.Attr) slog.Attr {
 		}
 	}
 	return attr
+}
+
+var (
+	rePEMBlock      = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`)
+	reBearerHeader  = regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*bearer|bearer)\s+[A-Za-z0-9._~+/=-]{6,}`)
+	reBasicHeader   = regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*basic|basic)\s+[A-Za-z0-9+/=]{8,}`)
+	reWebhookSig    = regexp.MustCompile(`(?i)\bsha256=[0-9a-f]{20,}`)
+	reKVSecret      = regexp.MustCompile(`(?i)\b([a-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|master[_-]?key|access[_-]?key|client[_-]?secret|x[_-]?api[_-]?key))\b(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
+	reKnownTokenVal = regexp.MustCompile(`\b(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16})\b`)
+)
+
+// RedactText masks Bearer/Basic tokens, PEM private keys, key=value secrets, HMAC signatures,
+// and common API token formats inside unstructured text lines such as sandbox console logs.
+func RedactText(input string) string {
+	if input == "" {
+		return ""
+	}
+	out := rePEMBlock.ReplaceAllString(input, RedactedValue)
+	out = reBearerHeader.ReplaceAllStringFunc(out, func(m string) string {
+		if idx := strings.LastIndexAny(m, " \t"); idx != -1 {
+			return m[:idx+1] + RedactedValue
+		}
+		return RedactedValue
+	})
+	out = reBasicHeader.ReplaceAllStringFunc(out, func(m string) string {
+		if idx := strings.LastIndexAny(m, " \t"); idx != -1 {
+			return m[:idx+1] + RedactedValue
+		}
+		return RedactedValue
+	})
+	out = reWebhookSig.ReplaceAllString(out, "sha256="+RedactedValue)
+	out = reKVSecret.ReplaceAllString(out, "${1}${2}"+RedactedValue)
+	out = reKnownTokenVal.ReplaceAllString(out, RedactedValue)
+	return out
 }
 
 func sanitizeValue(val string) (string, bool) {

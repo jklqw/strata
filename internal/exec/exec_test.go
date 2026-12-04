@@ -15,9 +15,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jklqw/strata/internal/logs"
 	"github.com/jklqw/strata/internal/runtime"
 	"github.com/jklqw/strata/internal/sandbox"
 )
+
+type stubAuditRecorder struct {
+	mu      sync.Mutex
+	entries []logs.AuditEntry
+}
+
+func (a *stubAuditRecorder) RecordExecAudit(_ context.Context, entry logs.AuditEntry) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.entries = append(a.entries, entry)
+	return nil
+}
 
 type stubStore struct {
 	mu      sync.Mutex
@@ -145,9 +158,11 @@ func TestHandlerNDJSONSSECapTimeoutAndRouteCoexistence(t *testing.T) {
 		},
 	}
 
+	aud := &stubAuditRecorder{}
 	svc, err := NewService(Options{
 		Sandboxes:      st,
 		Runner:         runner,
+		Audit:          aud,
 		MaxOutputBytes: 64,
 		DefaultTimeout: 5 * time.Second,
 		MaxTimeout:     30 * time.Second,
@@ -260,5 +275,27 @@ func TestHandlerNDJSONSSECapTimeoutAndRouteCoexistence(t *testing.T) {
 	_ = resp5.Body.Close()
 	if resp5.StatusCode != http.StatusAccepted {
 		t.Fatalf(":start route status = %d, want 202", resp5.StatusCode)
+	}
+
+	// 6. Audit records exec calls without leaking raw env/arg secrets.
+	resp6 := postReq("/v1/sandboxes/sbx_run/exec", `{"cmd":["/bin/say","--password=RAW_SECRET_ARG"],"env":{"API_KEY":"RAW_ENV_SECRET"}}`)
+	_, _ = io.Copy(io.Discard, resp6.Body)
+	_ = resp6.Body.Close()
+
+	aud.mu.Lock()
+	defer aud.mu.Unlock()
+	if len(aud.entries) != 4 {
+		t.Fatalf("audit entries = %d, want 4", len(aud.entries))
+	}
+	if !aud.entries[2].TimedOut || aud.entries[2].ExitCode != 124 {
+		t.Fatalf("expected timeout audit entry at idx 2, got %+v", aud.entries[2])
+	}
+	last := aud.entries[3]
+	if last.Kind != "exec" || last.Argv0 != "/bin/say" || last.Argc != 2 || last.ExitCode != 7 {
+		t.Fatalf("unexpected last audit entry: %+v", last)
+	}
+	rawAud, _ := json.Marshal(aud.entries)
+	if strings.Contains(string(rawAud), "RAW_SECRET_ARG") || strings.Contains(string(rawAud), "RAW_ENV_SECRET") {
+		t.Fatalf("audit entries leaked raw secrets: %s", rawAud)
 	}
 }

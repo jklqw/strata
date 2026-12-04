@@ -1109,6 +1109,60 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /v1/sandboxes/{id}/logs:
+    get:
+      summary: Query or stream redacted sandbox console logs
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: tail
+          in: query
+          required: false
+          description: Maximum number of trailing lines to return (default 200, max 10000)
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 10000
+        - name: since
+          in: query
+          required: false
+          description: Return entries since a non-negative Go duration (e.g. 5m) or RFC3339 timestamp
+          schema:
+            type: string
+        - name: follow
+          in: query
+          required: false
+          description: Stream matching historical and live log lines over NDJSON or SSE
+          schema:
+            type: boolean
+        - name: format
+          in: query
+          required: false
+          description: Set to sse to stream Server-Sent Events when follow=true
+          schema:
+            type: string
+            enum: [ndjson, sse]
+      responses:
+        "200":
+          description: Console log entries JSON envelope (follow=false) or NDJSON/SSE stream (follow=true)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogsResponse"
+            application/x-ndjson:
+              schema:
+                $ref: "#/components/schemas/LogEntry"
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
 components:
   securitySchemes:
     mTLS:
@@ -2096,5 +2150,35 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ListeningPort"
+
+    LogEntry:
+      type: object
+      additionalProperties: false
+      required:
+        - ts
+        - line
+      properties:
+        ts:
+          type: string
+          format: date-time
+        line:
+          type: string
+
+    LogsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - sandbox_id
+        - entries
+      properties:
+        sandbox_id:
+          type: string
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/LogEntry"
+        truncated:
+          type: boolean
+
 
 

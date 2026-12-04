@@ -315,6 +315,8 @@ func (c *Controller) startLocked(ctx context.Context, sandboxID string) (*sandbo
 
 	pidFile := filepath.Join(sbDir, "logs", "init.pid")
 	consoleLog := filepath.Join(sbDir, "logs", "console.log")
+	readyMarker := filepath.Join(sbDir, "logs", ".strata-init-ready")
+	_ = os.Remove(readyMarker)
 	consoleOffset := fileSizeOrZero(consoleLog)
 	nowNS := time.Now().UTC().UnixNano()
 
@@ -323,6 +325,7 @@ func (c *Controller) startLocked(ctx context.Context, sandboxID string) (*sandbo
 		return nil, fmt.Errorf("record runtime container intent: %w", err)
 	}
 	rollbacks = append(rollbacks, func() {
+		_ = os.Remove(readyMarker)
 		_ = c.driver.Kill(context.WithoutCancel(ctx), sb.ID, syscall.SIGKILL)
 		_ = c.driver.Delete(context.WithoutCancel(ctx), sb.ID, true)
 		_ = c.deleteRuntimeRecord(context.WithoutCancel(ctx), sb.ID)
@@ -369,6 +372,9 @@ func (c *Controller) startLocked(ctx context.Context, sandboxID string) (*sandbo
 	pid := 0
 	if st, sErr := c.driver.State(ctx, sb.ID); sErr == nil {
 		pid = st.PID
+	}
+	if pid > 0 {
+		_ = os.WriteFile(readyMarker, []byte(strconv.Itoa(pid)), 0o600)
 	}
 	if err := c.upsertRuntimeRecord(ctx, sb.ID, bundle.BundleDir, pidFile, consoleLog, pid, StatusRunning, time.Now().UTC().UnixNano()); err != nil {
 		return nil, fmt.Errorf("update running container state: %w", err)
@@ -946,10 +952,19 @@ func (c *Controller) waitForExecReady(ctx context.Context, sandboxID string) err
 				switch st.Status {
 				case StatusRunning:
 					if sbDir, dErr := c.sandboxes.SandboxDir(sandboxID); dErr == nil {
+						readyMarker := filepath.Join(sbDir, "logs", ".strata-init-ready")
+						if st.PID > 0 {
+							if raw, rErr := os.ReadFile(filepath.Clean(readyMarker)); rErr == nil && strings.TrimSpace(string(raw)) == strconv.Itoa(st.PID) { // #nosec G304 -- daemon-owned marker
+								return nil
+							}
+						}
 						consoleLog := filepath.Join(sbDir, "logs", "console.log")
 						if _, statErr := os.Stat(consoleLog); statErr == nil {
 							if rErr := c.waitForInitReady(ctx, sandboxID, consoleLog, 0); rErr != nil {
 								return rErr
+							}
+							if st.PID > 0 {
+								_ = os.WriteFile(readyMarker, []byte(strconv.Itoa(st.PID)), 0o600)
 							}
 						}
 					}

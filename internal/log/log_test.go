@@ -101,3 +101,56 @@ func TestInvalidLevelOrFormatRejected(t *testing.T) {
 		t.Fatal("expected error for invalid format")
 	}
 }
+
+func TestRedactText(t *testing.T) {
+	cases := []struct {
+		name      string
+		in        string
+		forbidden []string
+		wantSub   string
+	}{
+		{
+			name:      "bearer and basic auth",
+			in:        "Authorization: Bearer abcdef1234567890 and Basic QWxhZGRpbjpvcGVu",
+			forbidden: []string{"abcdef1234567890", "QWxhZGRpbjpvcGVu"},
+			wantSub:   log.RedactedValue,
+		},
+		{
+			name:      "kv secrets",
+			in:        `starting app password="hunter2secret" db_password=dbpass99 vm_console_token=tok_val_88 api_key=my_secret_key_val token='tok_12345'`,
+			forbidden: []string{"hunter2secret", "dbpass99", "tok_val_88", "my_secret_key_val", "tok_12345"},
+			wantSub:   "vm_console_token=" + log.RedactedValue,
+		},
+		{
+			name:      "pem private key",
+			in:        "-----BEGIN RSA PRIVATE KEY-----\nMIIBogIBAAJBALeaks\n-----END RSA PRIVATE KEY-----",
+			forbidden: []string{"MIIBogIBAAJBALeaks"},
+			wantSub:   log.RedactedValue,
+		},
+		{
+			name:      "known token prefixes and hmac",
+			in:        "tok ghp_1234567890abcdef123456 sk-live-abcdef1234567890 sha256=0123456789abcdef0123456789abcdef",
+			forbidden: []string{"ghp_1234567890abcdef123456", "sk-live-abcdef1234567890", "0123456789abcdef0123456789abcdef"},
+			wantSub:   "sha256=" + log.RedactedValue,
+		},
+		{
+			name:    "safe metadata preserved",
+			in:      "sandbox sbx_123 started request_id=req_abc pid=42 exit_code=0",
+			wantSub: "sandbox sbx_123 started request_id=req_abc pid=42 exit_code=0",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := log.RedactText(tc.in)
+			for _, f := range tc.forbidden {
+				if strings.Contains(got, f) {
+					t.Fatalf("RedactText leaked secret %q in %q", f, got)
+				}
+			}
+			if !strings.Contains(got, tc.wantSub) {
+				t.Fatalf("RedactText(%q) = %q, want substring %q", tc.in, got, tc.wantSub)
+			}
+		})
+	}
+}

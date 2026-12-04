@@ -26,6 +26,7 @@ import (
 	"github.com/jklqw/strata/internal/jobs"
 	"github.com/jklqw/strata/internal/layers"
 	"github.com/jklqw/strata/internal/log"
+	stratalogs "github.com/jklqw/strata/internal/logs"
 	stratanet "github.com/jklqw/strata/internal/net"
 	"github.com/jklqw/strata/internal/nft"
 	"github.com/jklqw/strata/internal/overlay"
@@ -279,9 +280,15 @@ func run(args []string) error {
 		}
 	}
 
+	auditStore, err := stratalogs.NewAuditStore(st)
+	if err != nil {
+		return fmt.Errorf("init exec audit store: %w", err)
+	}
+
 	execSvc, err := strataexec.NewService(strataexec.Options{
 		Sandboxes: sbxMgr,
 		Runner:    rtCtrl,
+		Audit:     auditStore,
 		Logger:    logger,
 	})
 	if err != nil {
@@ -291,6 +298,7 @@ func run(args []string) error {
 	ptySvc, err := stratapty.NewService(stratapty.Options{
 		Sandboxes: sbxMgr,
 		Runner:    rtCtrl,
+		Audit:     auditStore,
 		Logger:    logger,
 	})
 	if err != nil {
@@ -298,6 +306,19 @@ func run(args []string) error {
 	}
 	rtCtrl.RegisterStopHook(ptySvc.CloseSandbox)
 	defer func() { _ = ptySvc.Close(context.Background()) }()
+
+	logsSvc, err := stratalogs.NewService(stratalogs.Options{
+		SandboxesDir: cfg.SandboxesDir(),
+		Sandboxes:    sbxMgr,
+		Audit:        auditStore,
+		Logger:       logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init logs service: %w", err)
+	}
+	rtCtrl.RegisterStopHook(logsSvc.OnSandboxStop)
+	logsSvc.StartLoop(ctx)
+	defer func() { _ = logsSvc.Close() }()
 
 	portsSvc, err := strataports.NewService(strataports.Options{
 		Sandboxes: sbxMgr,
@@ -350,6 +371,7 @@ func run(args []string) error {
 		})
 		strataexec.RegisterRoutes(mux, execSvc)
 		stratapty.RegisterRoutes(mux, ptySvc)
+		stratalogs.RegisterRoutes(mux, logsSvc)
 		strataports.RegisterRoutes(mux, portsSvc)
 		stratahome.RegisterRoutes(mux, homeSvc)
 		quota.RegisterRoutes(mux, quotaMgr)

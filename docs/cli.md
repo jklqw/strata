@@ -45,6 +45,7 @@ See [`docs/runtime.md`](runtime.md) and [`docs/networking.md`](networking.md) fo
 | `strata shell [--user U] [--cwd DIR] [--session ID] [--cols N] [--rows N] [--grace S] <id> [cmd...]` | Opens or resumes an interactive WebSocket PTY terminal (`golang.org/x/term` raw mode + `SIGWINCH` resize forwarding). |
 | `strata exec [--user U] [--cwd DIR] [--timeout S] [--env K=V]... <id> -- <cmd...>` | Executes argv directly (no shell string) with streamed stdout/stderr and preserves the sandbox process exit code. |
 | `strata ports <id>` | Discovers listening TCP/TCP6 ports inside the sandbox network namespace (`GET /v1/sandboxes/{id}/ports`). |
+| `strata logs [--tail N] [--since SPEC] [-f\|--follow] <id>` | Queries or streams redacted sandbox console logs (`GET /v1/sandboxes/{id}/logs`). |
 | `strata rm [--purge] <id>` | Soft-deletes a sandbox, or hard-purges directories and releases IP/userns/quota IDs (`--purge`). |
 
 ## Exit Codes

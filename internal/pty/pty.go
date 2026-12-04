@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jklqw/strata/internal/logs"
 	"github.com/jklqw/strata/internal/runtime"
 	"github.com/jklqw/strata/internal/sandbox"
 )
@@ -84,10 +85,16 @@ type Runner interface {
 	ExecPTY(ctx context.Context, sandboxID string, opts runtime.PTYOptions) (runtime.PTYSession, error)
 }
 
+// AuditRecorder persists sanitized terminal session audit records.
+type AuditRecorder interface {
+	RecordExecAudit(ctx context.Context, entry logs.AuditEntry) error
+}
+
 // Options configures the PTY terminal Service.
 type Options struct {
 	Sandboxes             SandboxStore
 	Runner                Runner
+	Audit                 AuditRecorder
 	MaxSessionsPerSandbox int
 	DefaultSessionGrace   time.Duration
 	MaxSessionGrace       time.Duration
@@ -103,6 +110,8 @@ type Options struct {
 // ConnectParams specifies validated WebSocket terminal open/reconnect parameters.
 type ConnectParams struct {
 	SandboxID    string
+	OwnerID      string
+	Who          string
 	SessionID    string
 	Args         []string
 	Env          []string
@@ -144,6 +153,7 @@ type ServerMessage struct {
 type Service struct {
 	sandboxes      SandboxStore
 	runner         Runner
+	audit          AuditRecorder
 	maxSessions    int
 	defaultGrace   time.Duration
 	maxGrace       time.Duration
@@ -217,6 +227,7 @@ func NewService(opts Options) (*Service, error) {
 	return &Service{
 		sandboxes:      opts.Sandboxes,
 		runner:         opts.Runner,
+		audit:          opts.Audit,
 		maxSessions:    maxSess,
 		defaultGrace:   defGrace,
 		maxGrace:       maxGrace,
@@ -320,6 +331,8 @@ func (s *Service) ParseConnectParams(ctx context.Context, sandboxID string, q ur
 
 	return &ConnectParams{
 		SandboxID:    sandboxID,
+		OwnerID:      sb.OwnerID,
+		Who:          logs.CallerWho(ctx),
 		SessionID:    sessionID,
 		Args:         args,
 		Env:          []string{"TERM=" + term},
@@ -418,22 +431,41 @@ func (s *Service) AcquireSession(ctx context.Context, p *ConnectParams) (*Sessio
 		return nil, false, fmt.Errorf("generate session id: %w", idErr)
 	}
 
+	who := p.Who
+	if who == "" {
+		who = logs.CallerWho(ctx)
+	}
+	ownerID := p.OwnerID
+	if ownerID == "" {
+		if sb, gErr := s.sandboxes.Get(ctx, p.SandboxID); gErr == nil && sb != nil {
+			ownerID = sb.OwnerID
+		}
+	}
+	argv0, argc, argvSHA := logs.HashArgv(p.Args)
+
 	sessCtx, sessCancel := context.WithCancel(context.Background())
 	sess := &Session{
-		id:        sid,
-		sandboxID: p.SandboxID,
-		svc:       s,
-		pty:       ptySess,
-		grace:     p.SessionGrace,
-		cols:      p.Cols,
-		rows:      p.Rows,
-		ctx:       sessCtx,
-		cancel:    sessCancel,
-		ring:      newRingBuffer(s.ringBytes),
-		inBytes:   newTokenBucket(s.inBytesPerSec, s.inBytesPerSec*2, nil),
-		inMsgs:    newTokenBucket(s.inMsgsPerSec, s.inMsgsPerSec*2, nil),
-		outBytes:  newTokenBucket(s.outBytesPerSec, maxFloat(s.outBytesPerSec/4, 64*1024), nil),
-		doneCh:    make(chan struct{}),
+		id:          sid,
+		sandboxID:   p.SandboxID,
+		ownerID:     ownerID,
+		who:         who,
+		argv0:       argv0,
+		argc:        argc,
+		argvSHA:     argvSHA,
+		sandboxUser: p.User,
+		startedAt:   time.Now().UTC(),
+		svc:         s,
+		pty:         ptySess,
+		grace:       p.SessionGrace,
+		cols:        p.Cols,
+		rows:        p.Rows,
+		ctx:         sessCtx,
+		cancel:      sessCancel,
+		ring:        newRingBuffer(s.ringBytes),
+		inBytes:     newTokenBucket(s.inBytesPerSec, s.inBytesPerSec*2, nil),
+		inMsgs:      newTokenBucket(s.inMsgsPerSec, s.inMsgsPerSec*2, nil),
+		outBytes:    newTokenBucket(s.outBytesPerSec, maxFloat(s.outBytesPerSec/4, 64*1024), nil),
+		doneCh:      make(chan struct{}),
 	}
 
 	s.mu.Lock()
@@ -569,13 +601,20 @@ func (a *attachment) kick() {
 
 // Session represents a live or grace-detached interactive PTY terminal process.
 type Session struct {
-	id        string
-	sandboxID string
-	svc       *Service
-	pty       runtime.PTYSession
-	grace     time.Duration
-	cols      uint16
-	rows      uint16
+	id          string
+	sandboxID   string
+	ownerID     string
+	who         string
+	argv0       string
+	argc        int
+	argvSHA     string
+	sandboxUser string
+	startedAt   time.Time
+	svc         *Service
+	pty         runtime.PTYSession
+	grace       time.Duration
+	cols        uint16
+	rows        uint16
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -771,6 +810,33 @@ func (s *Session) readLoop() {
 	code := res.ExitCode
 	now := time.Now().UTC()
 	s.svc.touchActivity(s.sandboxID, true)
+	if s.svc.audit != nil && !s.startedAt.IsZero() {
+		durMS := now.Sub(s.startedAt).Milliseconds()
+		if durMS < 0 {
+			durMS = 0
+		}
+		auditCode := code
+		if wErr != nil && auditCode == 0 {
+			auditCode = -1
+		}
+		aCtx, aCancel := context.WithTimeout(context.WithoutCancel(s.ctx), 2*time.Second)
+		if aErr := s.svc.audit.RecordExecAudit(aCtx, logs.AuditEntry{
+			Kind:        "terminal",
+			SandboxID:   s.sandboxID,
+			OwnerID:     s.ownerID,
+			Who:         s.who,
+			Argv0:       s.argv0,
+			Argc:        s.argc,
+			ArgvSHA256:  s.argvSHA,
+			SandboxUser: s.sandboxUser,
+			DurationMS:  durMS,
+			ExitCode:    auditCode,
+			CreatedAt:   now,
+		}); aErr != nil {
+			s.svc.logger.Warn("record terminal audit failed", slog.String("sandbox_id", s.sandboxID), slog.String("error", aErr.Error()))
+		}
+		aCancel()
+	}
 
 	s.mu.Lock()
 	if s.graceTimer != nil {

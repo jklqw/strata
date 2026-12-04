@@ -118,6 +118,22 @@ func TestCLISandboxCommandsAgainstFakeServer(t *testing.T) {
 			_, _ = w.Write(append(b, '\n'))
 		}
 	})
+	mux.HandleFunc("GET /v1/sandboxes/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("follow") == "true" {
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			b, _ := json.Marshal(client.LogEntry{TS: now, Line: "streamed-log-line"})
+			_, _ = w.Write(append(b, '\n'))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(client.LogsResponse{
+			SandboxID: r.PathValue("id"),
+			Entries: []client.LogEntry{
+				{TS: now, Line: "init started"},
+				{TS: now, Line: "bearer=[REDACTED]"},
+			},
+			Truncated: false,
+		})
+	})
 	mux.HandleFunc("GET /v1/sandboxes/{id}/terminal", func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 		if err != nil {
@@ -235,10 +251,40 @@ func TestCLISandboxCommandsAgainstFakeServer(t *testing.T) {
 		}
 	})
 
+	t.Run("logs queries text, json, and follows live stream", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		if c := Run(t.Context(), []string{"--host", ts.URL, "logs", "--tail", "50", sb.ID}, &out, &errBuf); c != ExitOK {
+			t.Fatalf("logs text code=%d stderr=%s", c, errBuf.String())
+		}
+		if !strings.Contains(out.String(), "init started") || !strings.Contains(out.String(), "bearer=[REDACTED]") {
+			t.Fatalf("unexpected logs output:\n%s", out.String())
+		}
+
+		out.Reset()
+		if c := Run(t.Context(), []string{"--host", ts.URL, "-o", "json", "logs", sb.ID}, &out, &errBuf); c != ExitOK {
+			t.Fatalf("logs json code=%d stderr=%s", c, errBuf.String())
+		}
+		var resp client.LogsResponse
+		if err := json.Unmarshal(out.Bytes(), &resp); err != nil || len(resp.Entries) != 2 {
+			t.Fatalf("unexpected json logs response (%v): %s", err, out.String())
+		}
+
+		out.Reset()
+		if c := Run(t.Context(), []string{"--host", ts.URL, "logs", "--follow", sb.ID}, &out, &errBuf); c != ExitOK {
+			t.Fatalf("logs follow code=%d stderr=%s", c, errBuf.String())
+		}
+		if !strings.Contains(out.String(), "streamed-log-line") {
+			t.Fatalf("expected streamed-log-line, got:\n%s", out.String())
+		}
+	})
+
 	t.Run("completions list sandbox subcommands", func(t *testing.T) {
 		for _, sh := range []string{"bash", "zsh", "fish"} {
 			var out, errBuf bytes.Buffer
-			if c := Run(t.Context(), []string{"completion", sh}, &out, &errBuf); c != ExitOK || !strings.Contains(out.String(), "shell") || !strings.Contains(out.String(), "ports") {
+			if c := Run(t.Context(), []string{"completion", sh}, &out, &errBuf); c != ExitOK ||
+				!strings.Contains(out.String(), "shell") ||
+				!strings.Contains(out.String(), "ports") ||
+				!strings.Contains(out.String(), "logs") {
 				t.Fatalf("completion %s missing commands: code=%d out=%s", sh, c, out.String())
 			}
 		}

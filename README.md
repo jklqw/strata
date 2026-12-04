@@ -39,6 +39,7 @@ strata shell <sandbox-id>
 # 4. Inspect, pause/resume, list ports, stop, and remove
 strata inspect <sandbox-id>
 strata ports <sandbox-id>
+strata logs --tail 50 <sandbox-id>
 strata stop <sandbox-id>
 strata rm --purge <sandbox-id>
 ```
