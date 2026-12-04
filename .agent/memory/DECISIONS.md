@@ -22,3 +22,10 @@ Append-only log of architectural and operational decisions. Major architecture d
   - `ADR-0009` ([0009-non-apt-composable-toolchain-layers.md](../../docs/adr/0009-non-apt-composable-toolchain-layers.md)): **Non-apt composable toolchains** under `/opt/strata/toolchains/<name>` + `force-unsafe-io` (`S023`) + `setcap -r /usr/bin/ping` (`S025`).
   - `ADR-0010` ([0010-api-style-rest-sse-websocket-openapi.md](../../docs/adr/0010-api-style-rest-sse-websocket-openapi.md)): **OpenAPI-first REST/JSON + SSE + WebSocket** control plane.
 - **Consequences & Plan Amendments:** Full decision matrix and scope refinements (`S018, S023, S025, S029–S033, S037, S042, S052–S054, S056, S069`) recorded in [`docs/spike/report.md`](../../docs/spike/report.md).
+
+## 2026-12-04 — ADR-0011: Pure L3 Routed Point-to-Point veth vs Bridged L2 Isolation
+- **Context:** Sandbox root holds `CAP_NET_ADMIN`+`CAP_NET_RAW` inside its own `userns`/`netns`, enabling raw Ethernet/ARP/IP spoofing and broadcast floods if placed on a shared L2 bridge.
+- **Options:** (a) L2 bridge `strata0` with `isolated` port flag + `nft bridge` rules + `br_netfilter`; (b) Pure L3 routed `/32` peer veths (`st-<id>` host `<->` `eth0` netns) anchored on dummy L3 gateway `strata0` (`10.88.0.1/32`), no shared L2 domain, no `proxy_arp`.
+- **Choice (`docs/adr/0011-l2-isolation-design.md`):** Option (b) — pure L3 routed `/32` P2P veths + permanent neighbor pinning + `table inet strata` explicit-priority hooks (`prerouting -150`, `input -10`, `forward -10`, `postrouting 100`) without touching foreign firewall tables.
+- **Consequences:** Zero L2 broadcast domain or `br_netfilter` dependency; ARP/MAC/IP spoofing provably contained per veth; utilizes full `10.88.0.0/16` (1 IP per sandbox).
+
