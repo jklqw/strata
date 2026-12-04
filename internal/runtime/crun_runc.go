@@ -250,6 +250,41 @@ func (d *CrunRuncDriver) State(ctx context.Context, containerID string) (*Contai
 	return &st, nil
 }
 
+// List enumerates all container state directories currently present under this driver's RootDir.
+func (d *CrunRuncDriver) List(ctx context.Context) ([]ContainerState, error) {
+	entries, err := os.ReadDir(d.rootDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read runtime root %s: %w", d.rootDir, err)
+	}
+	var out []ContainerState
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		id := entry.Name()
+		if validateContainerID(id) != nil {
+			continue
+		}
+		st, sErr := d.State(ctx, id)
+		if sErr != nil {
+			if errors.Is(sErr, ErrNotFound) {
+				continue
+			}
+			// Corrupt/incomplete state directory left by crash still needs orphan sweep.
+			out = append(out, ContainerState{
+				ID:     id,
+				Status: StatusStopped,
+			})
+			continue
+		}
+		out = append(out, *st)
+	}
+	return out, nil
+}
+
 // Exec runs a synchronous non-interactive command inside containerID using strict argument vectors.
 func (d *CrunRuncDriver) Exec(ctx context.Context, opts ExecOptions) (ExecResult, error) {
 	if err := validateContainerID(opts.ContainerID); err != nil {

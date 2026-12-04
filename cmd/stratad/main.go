@@ -182,16 +182,24 @@ func run(args []string) error {
 		return fmt.Errorf("init runtime driver: %w", err)
 	}
 	rtCtrl, err := runtime.NewController(runtime.ControllerOptions{
-		DB:        st,
-		Sandboxes: sbxMgr,
-		Overlays:  overlayMgr,
-		Cgroups:   cgMgr,
-		Driver:    rtDriver,
+		DB:           st,
+		Sandboxes:    sbxMgr,
+		Overlays:     overlayMgr,
+		Cgroups:      cgMgr,
+		Driver:       rtDriver,
+		Bus:          bus,
+		Logger:       logger,
+		SandboxesDir: cfg.SandboxesDir(),
 	})
 	if err != nil {
 		return fmt.Errorf("init runtime controller: %w", err)
 	}
 	defer func() { _ = rtCtrl.Close() }()
+
+	if recErr := rtCtrl.Reconcile(ctx); recErr != nil {
+		logger.Warn("startup runtime reconcile reported errors", slog.String("error", recErr.Error()))
+	}
+	rtCtrl.RunReconcileLoop(ctx, 30*time.Second)
 
 	runner, err := jobs.NewRunner(jobs.RunnerOptions{
 		Store:   st,

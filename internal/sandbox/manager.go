@@ -400,6 +400,28 @@ func (m *Manager) List(ctx context.Context, filter ListFilter) ([]*Sandbox, erro
 	return out, nil
 }
 
+// ListAll returns all sandbox rows including soft-deleted ones (used by crash-recovery Reconcile).
+func (m *Manager) ListAll(ctx context.Context) ([]*Sandbox, error) {
+	rows, err := m.db.DB().QueryContext(ctx, selectSandboxBase+` ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("list all sandboxes: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []*Sandbox
+	for rows.Next() {
+		sb, err := scanSandboxRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sb)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // Update modifies mutable sandbox fields (§14 PATCH). Username and Image changes are refused.
 func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (*Sandbox, error) {
 	if err := ValidateID(id); err != nil {
@@ -537,7 +559,59 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (*Sa
 	return updated, nil
 }
 
-// UpdateState updates persisted sandbox runtime state and mirrors it into state.json.
+// TransitionState atomically transitions id from expectedFrom to newState using SQLite CAS
+// and strict §11.1 state-machine validation, mirrors to state.json, and emits sandbox.state_changed.
+func (m *Manager) TransitionState(ctx context.Context, id string, expectedFrom, newState State) (*Sandbox, error) {
+	if err := ValidateID(id); err != nil {
+		return nil, err
+	}
+	if !CanTransition(expectedFrom, newState) {
+		return nil, fmt.Errorf("%w: transition %s -> %s not permitted", ErrConflict, expectedFrom, newState)
+	}
+	var updated *Sandbox
+	err := m.db.Tx(ctx, func(tx *sql.Tx) error {
+		sb, err := scanSandboxRow(tx.QueryRowContext(ctx, selectSandboxBase+` WHERE id = ?`, id))
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: %s", ErrNotFound, id)
+			}
+			return err
+		}
+		if sb.State != expectedFrom {
+			return fmt.Errorf("%w: sandbox %s is in state %q (expected %q)", ErrConflict, id, sb.State, expectedFrom)
+		}
+		sb.State = newState
+		sb.UpdatedAt = time.Now().UTC()
+		res, err := tx.ExecContext(ctx, `UPDATE sandboxes SET state = ?, updated_at = ? WHERE id = ? AND state = ?`,
+			string(newState), sb.UpdatedAt.UnixNano(), sb.ID, string(expectedFrom))
+		if err != nil {
+			return err
+		}
+		rowsAffected, _ := res.RowsAffected()
+		if rowsAffected != 1 {
+			return fmt.Errorf("%w: concurrent state change on sandbox %s", ErrConflict, id)
+		}
+		updated = sb
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	_ = m.syncDiskFiles(updated)
+	if m.bus != nil {
+		payload, _ := json.Marshal(map[string]any{"from": expectedFrom, "to": newState})
+		_, _ = m.bus.Publish(ctx, events.Event{
+			Type:      events.EventSandboxStateChanged,
+			OwnerID:   updated.OwnerID,
+			SandboxID: updated.ID,
+			Payload:   payload,
+		})
+	}
+	return updated, nil
+}
+
+// UpdateState updates persisted sandbox runtime state while enforcing §11.1 state transitions,
+// mirrors it into state.json, and emits sandbox.state_changed.
 func (m *Manager) UpdateState(ctx context.Context, id string, newState State) (*Sandbox, error) {
 	if err := ValidateID(id); err != nil {
 		return nil, err
@@ -555,11 +629,23 @@ func (m *Manager) UpdateState(ctx context.Context, id string, newState State) (*
 			return err
 		}
 		oldState = sb.State
+		if oldState == newState {
+			updated = sb
+			return nil
+		}
+		if !CanTransition(oldState, newState) {
+			return fmt.Errorf("%w: transition %s -> %s not permitted", ErrConflict, oldState, newState)
+		}
 		sb.State = newState
 		sb.UpdatedAt = time.Now().UTC()
-		if _, err := tx.ExecContext(ctx, `UPDATE sandboxes SET state = ?, updated_at = ? WHERE id = ?`,
-			string(newState), sb.UpdatedAt.UnixNano(), sb.ID); err != nil {
+		res, err := tx.ExecContext(ctx, `UPDATE sandboxes SET state = ?, updated_at = ? WHERE id = ? AND state = ?`,
+			string(newState), sb.UpdatedAt.UnixNano(), sb.ID, string(oldState))
+		if err != nil {
 			return err
+		}
+		rowsAffected, _ := res.RowsAffected()
+		if rowsAffected != 1 {
+			return fmt.Errorf("%w: concurrent state change on sandbox %s", ErrConflict, id)
 		}
 		updated = sb
 		return nil
@@ -567,15 +653,17 @@ func (m *Manager) UpdateState(ctx context.Context, id string, newState State) (*
 	if err != nil {
 		return nil, err
 	}
-	_ = m.syncDiskFiles(updated)
-	if m.bus != nil && oldState != newState {
-		payload, _ := json.Marshal(map[string]any{"from": oldState, "to": newState})
-		_, _ = m.bus.Publish(ctx, events.Event{
-			Type:      events.EventSandboxStateChanged,
-			OwnerID:   updated.OwnerID,
-			SandboxID: updated.ID,
-			Payload:   payload,
-		})
+	if oldState != newState {
+		_ = m.syncDiskFiles(updated)
+		if m.bus != nil {
+			payload, _ := json.Marshal(map[string]any{"from": oldState, "to": newState})
+			_, _ = m.bus.Publish(ctx, events.Event{
+				Type:      events.EventSandboxStateChanged,
+				OwnerID:   updated.OwnerID,
+				SandboxID: updated.ID,
+				Payload:   payload,
+			})
+		}
 	}
 	return updated, nil
 }

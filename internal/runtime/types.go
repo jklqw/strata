@@ -17,6 +17,8 @@ const (
 	StatusCreated ContainerStatus = "created"
 	// StatusRunning indicates the container PID 1 process is active.
 	StatusRunning ContainerStatus = "running"
+	// StatusPaused indicates the container cgroup processes are frozen.
+	StatusPaused ContainerStatus = "paused"
 	// StatusStopped indicates container PID 1 exited and await delete/cleanup.
 	StatusStopped ContainerStatus = "stopped"
 )
@@ -75,5 +77,6 @@ type Driver interface {
 	Kill(ctx context.Context, containerID string, sig syscall.Signal) error
 	Delete(ctx context.Context, containerID string, force bool) error
 	State(ctx context.Context, containerID string) (*ContainerState, error)
+	List(ctx context.Context) ([]ContainerState, error)
 	Exec(ctx context.Context, opts ExecOptions) (ExecResult, error)
 }

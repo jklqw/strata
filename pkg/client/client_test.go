@@ -146,3 +146,45 @@ func TestClientJobMethods(t *testing.T) {
 		t.Fatalf("CancelJob = %+v, err=%v", cj, err)
 	}
 }
+
+func TestClientSandboxLifecycleMethods(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/sandboxes/", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/sandboxes/sbx_1:start":
+			_ = json.NewEncoder(w).Encode(client.Sandbox{ID: "sbx_1", State: "running"})
+		case "/v1/sandboxes/sbx_1:pause":
+			_ = json.NewEncoder(w).Encode(client.Sandbox{ID: "sbx_1", State: "paused"})
+		case "/v1/sandboxes/sbx_1:resume":
+			_ = json.NewEncoder(w).Encode(client.Sandbox{ID: "sbx_1", State: "running"})
+		case "/v1/sandboxes/sbx_1:restart":
+			_ = json.NewEncoder(w).Encode(client.Sandbox{ID: "sbx_1", State: "running"})
+		case "/v1/sandboxes/sbx_1:stop":
+			_ = json.NewEncoder(w).Encode(client.Sandbox{ID: "sbx_1", State: "stopped"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	c, err := client.New(client.Options{Host: ts.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sb, err := c.StartSandbox(t.Context(), "sbx_1"); err != nil || sb.State != "running" {
+		t.Fatalf("StartSandbox = %+v, err=%v", sb, err)
+	}
+	if sb, err := c.PauseSandbox(t.Context(), "sbx_1"); err != nil || sb.State != "paused" {
+		t.Fatalf("PauseSandbox = %+v, err=%v", sb, err)
+	}
+	if sb, err := c.ResumeSandbox(t.Context(), "sbx_1"); err != nil || sb.State != "running" {
+		t.Fatalf("ResumeSandbox = %+v, err=%v", sb, err)
+	}
+	if sb, err := c.RestartSandbox(t.Context(), "sbx_1"); err != nil || sb.State != "running" {
+		t.Fatalf("RestartSandbox = %+v, err=%v", sb, err)
+	}
+	if sb, err := c.StopSandbox(t.Context(), "sbx_1"); err != nil || sb.State != "stopped" {
+		t.Fatalf("StopSandbox = %+v, err=%v", sb, err)
+	}
+}

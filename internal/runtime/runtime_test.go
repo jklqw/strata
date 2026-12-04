@@ -3,18 +3,23 @@ package runtime_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jklqw/strata/internal/config"
+	"github.com/jklqw/strata/internal/events"
 	"github.com/jklqw/strata/internal/images"
 	"github.com/jklqw/strata/internal/layers"
 	"github.com/jklqw/strata/internal/overlay"
@@ -163,6 +168,17 @@ func TestCrunRuncDriverCommandVectorsStateAndIdempotentDelete(t *testing.T) {
 		t.Fatalf("State after Start = %+v, err=%v", st, err)
 	}
 
+	if err := os.MkdirAll(filepath.Join(rtRoot, "stale_dir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := drv.List(ctx)
+	if err != nil {
+		t.Fatalf("List failed: %v", err)
+	}
+	if len(listed) != 1 || listed[0].ID != "sb_unit1" || listed[0].Status != runtime.StatusRunning {
+		t.Fatalf("List = %+v, want [sb_unit1 running]", listed)
+	}
+
 	var outBuf, errBuf bytes.Buffer
 	res, err := drv.Exec(ctx, runtime.ExecOptions{
 		ContainerID: "sb_unit1",
@@ -274,6 +290,8 @@ func (d *failingStartDriver) Delete(_ context.Context, id string, _ bool) error 
 }
 
 type stubMountOps struct {
+	mu        sync.Mutex
+	active    map[string]bool
 	mounted   []string
 	unmounted []string
 }
@@ -298,27 +316,56 @@ func (s *stubMountOps) RemoveDirBeneath(rootDir, rel string) error {
 	return nil
 }
 
-func (s *stubMountOps) MountIDMapBind(_ context.Context, _, targetDir string, _ uint32) error {
+func (s *stubMountOps) addMount(targetDir string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.active == nil {
+		s.active = make(map[string]bool)
+	}
+	s.active[targetDir] = true
 	s.mounted = append(s.mounted, targetDir)
+}
+
+func (s *stubMountOps) MountIDMapBind(_ context.Context, _, targetDir string, _ uint32) error {
+	s.addMount(targetDir)
 	return nil
 }
 
 func (s *stubMountOps) MountOverlay(mergedDir, _ string) error {
-	s.mounted = append(s.mounted, mergedDir)
+	s.addMount(mergedDir)
 	return nil
 }
 
 func (s *stubMountOps) Unmount(targetDir string, _ bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.active, targetDir)
 	s.unmounted = append(s.unmounted, targetDir)
 	return nil
 }
 
 func (s *stubMountOps) ReadMountInfo() ([]overlay.MountInfoEntry, error) {
-	entries := make([]overlay.MountInfoEntry, 0, len(s.mounted))
-	for _, mp := range s.mounted {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries := make([]overlay.MountInfoEntry, 0, len(s.active))
+	for mp := range s.active {
 		entries = append(entries, overlay.MountInfoEntry{MountPoint: mp})
 	}
+	slices.SortFunc(entries, func(a, b overlay.MountInfoEntry) int {
+		return strings.Compare(a.MountPoint, b.MountPoint)
+	})
 	return entries, nil
+}
+
+func (s *stubMountOps) activeList() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, len(s.active))
+	for mp := range s.active {
+		out = append(out, mp)
+	}
+	slices.Sort(out)
+	return out
 }
 
 func TestControllerStartFailureRollsBackOverlayAndContainer(t *testing.T) {
@@ -598,5 +645,574 @@ func TestControllerStartFailureRollsBackCgroups(t *testing.T) {
 	}
 	if len(cgStub.scopes) != 0 {
 		t.Fatalf("expected zero remaining scopes after rollback, got %v", cgStub.scopes)
+	}
+}
+
+type readyFakeDriver struct {
+	*runtime.CrunRuncDriver
+	mu         sync.Mutex
+	consoleLog map[string]string
+	kills      []string
+	deletes    []string
+}
+
+func (d *readyFakeDriver) Create(ctx context.Context, opts runtime.CreateOptions) error {
+	d.mu.Lock()
+	if d.consoleLog == nil {
+		d.consoleLog = make(map[string]string)
+	}
+	d.consoleLog[opts.ContainerID] = opts.ConsoleLogPath
+	d.mu.Unlock()
+	return d.CrunRuncDriver.Create(ctx, opts)
+}
+
+func (d *readyFakeDriver) Start(ctx context.Context, containerID string) error {
+	if err := d.CrunRuncDriver.Start(ctx, containerID); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	logPath := d.consoleLog[containerID]
+	d.mu.Unlock()
+	if logPath != "" {
+		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return err
+		}
+		_, writeErr := f.WriteString("strata-init: ready uid=10000\n")
+		_ = f.Close()
+		if writeErr != nil {
+			return writeErr
+		}
+	}
+	return nil
+}
+
+func (d *readyFakeDriver) Kill(ctx context.Context, containerID string, sig syscall.Signal) error {
+	d.mu.Lock()
+	d.kills = append(d.kills, containerID)
+	d.mu.Unlock()
+	return d.CrunRuncDriver.Kill(ctx, containerID, sig)
+}
+
+func (d *readyFakeDriver) Delete(ctx context.Context, containerID string, force bool) error {
+	d.mu.Lock()
+	d.deletes = append(d.deletes, containerID)
+	d.mu.Unlock()
+	return d.CrunRuncDriver.Delete(ctx, containerID, force)
+}
+
+type controllerTestHarness struct {
+	cfg    *config.Config
+	st     *store.Store
+	bus    *events.Bus
+	sbxMgr *sandbox.Manager
+	ovMgr  *overlay.Manager
+	mOps   *stubMountOps
+	cgStub *stubCgroupManager
+	drv    *readyFakeDriver
+	ctrl   *runtime.Controller
+	mux    *http.ServeMux
+}
+
+func newControllerTestHarness(t *testing.T, faultHook func(step, sandboxID string) error) *controllerTestHarness {
+	t.Helper()
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(filepath.Join(tmp, "layers"), func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				_ = os.Chmod(p, 0o755)
+			}
+			return nil
+		})
+	})
+
+	cfg := config.Default()
+	cfg.DataDir = tmp
+	cfg.Runtime.Root = filepath.Join(tmp, "rt")
+
+	st, err := store.Open(ctx, cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	bus := events.NewBus(st, 200)
+	ls, err := layers.NewStore(layers.Options{LayersDir: cfg.LayersDir(), TmpDir: cfg.TmpDir(), DB: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stg, err := ls.NewStage("base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseMeta, err := ls.Seal(ctx, stg, layers.SealInput{Name: "base", Version: "1.0.0", Kind: layers.KindBase})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := images.NewRegistry(images.Options{ImagesDir: cfg.ImagesDir(), LayerStore: ls, DB: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Register(ctx, images.RegisterInput{
+		Name: "ubuntu-24.04", Version: "1.0.0", LayerDigests: []string{baseMeta.Digest},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mOps := &stubMountOps{}
+	ovMgr, err := overlay.NewManager(overlay.Options{DB: st, Registry: reg, Ops: mOps})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cgStub := &stubCgroupManager{}
+	sbxMgr, err := sandbox.NewManager(sandbox.Options{
+		Config:        cfg,
+		DB:            st,
+		Registry:      reg,
+		Bus:           bus,
+		LimitsApplier: cgStub,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fakeBin := writeFakeRuntimeScript(t, tmp, filepath.Join(tmp, "argv.log"), filepath.Join(tmp, "sleep.pid"))
+	baseDrv, err := runtime.NewCrunRuncDriver(runtime.CrunRuncOptions{
+		Driver:  runtime.DriverCrun,
+		Binary:  fakeBin,
+		RootDir: cfg.Runtime.Root,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drv := &readyFakeDriver{CrunRuncDriver: baseDrv}
+
+	ctrl, err := runtime.NewController(runtime.ControllerOptions{
+		DB:           st,
+		Sandboxes:    sbxMgr,
+		Overlays:     ovMgr,
+		Cgroups:      cgStub,
+		Driver:       drv,
+		Bus:          bus,
+		SandboxesDir: cfg.SandboxesDir(),
+		FaultHook:    faultHook,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ctrl.Close() })
+
+	mux := http.NewServeMux()
+	sandbox.RegisterRoutes(mux, sandbox.HandlerOptions{
+		Manager:          sbxMgr,
+		LifecycleHandler: ctrl.HandleLifecycle,
+	})
+
+	return &controllerTestHarness{
+		cfg:    cfg,
+		st:     st,
+		bus:    bus,
+		sbxMgr: sbxMgr,
+		ovMgr:  ovMgr,
+		mOps:   mOps,
+		cgStub: cgStub,
+		drv:    drv,
+		ctrl:   ctrl,
+		mux:    mux,
+	}
+}
+
+func doLifecycleHTTP(t *testing.T, mux *http.ServeMux, sandboxID, action string) (int, *sandbox.Sandbox) {
+	t.Helper()
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/sandboxes/"+sandboxID+":"+action, nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code == http.StatusOK {
+		var sb sandbox.Sandbox
+		if err := json.Unmarshal(rec.Body.Bytes(), &sb); err != nil {
+			t.Fatalf("decode %s response: %v (%s)", action, err, rec.Body.String())
+		}
+		return rec.Code, &sb
+	}
+	return rec.Code, nil
+}
+
+func TestControllerLifecyclePauseResumeRestartAndHTTP(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newControllerTestHarness(t, nil)
+
+	sb, err := h.sbxMgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID:  "u_life",
+		Name:     "life-box",
+		Username: "alice",
+		Image:    "ubuntu-24.04@1.0.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Negative conflict checks from stopped state.
+	if code, _ := doLifecycleHTTP(t, h.mux, sb.ID, "pause"); code != http.StatusConflict {
+		t.Fatalf("pause while stopped HTTP status = %d, want 409", code)
+	}
+	if code, _ := doLifecycleHTTP(t, h.mux, sb.ID, "resume"); code != http.StatusConflict {
+		t.Fatalf("resume while stopped HTTP status = %d, want 409", code)
+	}
+	if code, _ := doLifecycleHTTP(t, h.mux, sb.ID, "unknown"); code != http.StatusNotImplemented {
+		t.Fatalf("unknown lifecycle action HTTP status = %d, want 501", code)
+	}
+
+	// Start -> running.
+	if code, got := doLifecycleHTTP(t, h.mux, sb.ID, "start"); code != http.StatusOK || got.State != sandbox.StateRunning {
+		t.Fatalf("start = (%d, %+v), want 200 running", code, got)
+	}
+	if !slices.Contains(h.cgStub.watched, sb.ID) {
+		t.Fatalf("expected WatchOOM(%s), got %v", sb.ID, h.cgStub.watched)
+	}
+
+	// Pause -> paused (+ idempotent retry).
+	if code, got := doLifecycleHTTP(t, h.mux, sb.ID, "pause"); code != http.StatusOK || got.State != sandbox.StatePaused {
+		t.Fatalf("pause = (%d, %+v), want 200 paused", code, got)
+	}
+	if code, got := doLifecycleHTTP(t, h.mux, sb.ID, "pause"); code != http.StatusOK || got.State != sandbox.StatePaused {
+		t.Fatalf("idempotent pause = (%d, %+v), want 200 paused", code, got)
+	}
+	if len(h.cgStub.frozen) != 1 || h.cgStub.frozen[0] != sb.ID {
+		t.Fatalf("expected single Freeze(%s), got %v", sb.ID, h.cgStub.frozen)
+	}
+	if code, _ := doLifecycleHTTP(t, h.mux, sb.ID, "start"); code != http.StatusConflict {
+		t.Fatalf("start while paused HTTP status = %d, want 409", code)
+	}
+
+	// Freeze failure rolls back pausing -> running.
+	_, err = h.ctrl.Resume(ctx, sb.ID)
+	if err != nil {
+		t.Fatalf("Resume failed: %v", err)
+	}
+	h.cgStub.freezeErr = errors.New("simulated cgroup freeze failure")
+	if _, pErr := h.ctrl.Pause(ctx, sb.ID); pErr == nil {
+		t.Fatal("expected Pause to fail on freezeErr")
+	}
+	h.cgStub.freezeErr = nil
+	afterFreezeFail, err := h.sbxMgr.Get(ctx, sb.ID)
+	if err != nil || afterFreezeFail.State != sandbox.StateRunning {
+		t.Fatalf("state after failed Pause = %v, err=%v; want running", afterFreezeFail, err)
+	}
+
+	// Pause again then Restart -> running.
+	if code, got := doLifecycleHTTP(t, h.mux, sb.ID, "pause"); code != http.StatusOK || got.State != sandbox.StatePaused {
+		t.Fatalf("second pause = (%d, %+v)", code, got)
+	}
+	if code, got := doLifecycleHTTP(t, h.mux, sb.ID, "restart"); code != http.StatusOK || got.State != sandbox.StateRunning {
+		t.Fatalf("restart = (%d, %+v), want 200 running", code, got)
+	}
+
+	// Simulate container disappearing before Pause -> transitions to stopped and emits sandbox.crashed.
+	if err := h.drv.Delete(ctx, sb.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := doLifecycleHTTP(t, h.mux, sb.ID, "pause"); code != http.StatusConflict {
+		t.Fatalf("pause with vanished container status = %d, want 409", code)
+	}
+	afterCrash, err := h.sbxMgr.Get(ctx, sb.ID)
+	if err != nil || afterCrash.State != sandbox.StateStopped {
+		t.Fatalf("state after vanished container pause = %v, err=%v; want stopped", afterCrash, err)
+	}
+	if len(h.mOps.activeList()) != 0 || len(h.cgStub.scopes) != 0 {
+		t.Fatalf("expected clean mounts=%v scopes=%v after vanished container cleanup", h.mOps.activeList(), h.cgStub.scopes)
+	}
+	evs, err := h.bus.ListSince(ctx, 0, events.Filter{SandboxID: sb.ID, TypePrefix: events.EventSandboxCrashed})
+	if err != nil || len(evs) == 0 {
+		t.Fatalf("expected sandbox.crashed event after vanished container pause, got %+v (err=%v)", evs, err)
+	}
+
+	// Clean Stop from paused after restarting works cleanly too.
+	if code, got := doLifecycleHTTP(t, h.mux, sb.ID, "start"); code != http.StatusOK || got.State != sandbox.StateRunning {
+		t.Fatalf("restart after crash = (%d, %+v)", code, got)
+	}
+	if code, got := doLifecycleHTTP(t, h.mux, sb.ID, "stop"); code != http.StatusOK || got.State != sandbox.StateStopped {
+		t.Fatalf("stop = (%d, %+v), want 200 stopped", code, got)
+	}
+	if len(h.mOps.activeList()) != 0 || len(h.cgStub.scopes) != 0 {
+		t.Fatalf("leftover mounts=%v scopes=%v after stop", h.mOps.activeList(), h.cgStub.scopes)
+	}
+}
+
+func TestControllerFaultInjectionRollbacks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	faultSteps := []string{
+		"start.after_transition",
+		"start.after_overlay",
+		"start.after_cgroup",
+		"start.after_create",
+		"start.after_start",
+	}
+
+	for _, step := range faultSteps {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+			armed := true
+			h := newControllerTestHarness(t, func(gotStep, _ string) error {
+				if armed && gotStep == step {
+					return errors.New("injected fault at " + gotStep)
+				}
+				return nil
+			})
+			sb, err := h.sbxMgr.Create(ctx, sandbox.CreateRequest{
+				OwnerID:  "u_flt",
+				Name:     "flt-box",
+				Username: "alice",
+				Image:    "ubuntu-24.04@1.0.0",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := h.ctrl.Start(ctx, sb.ID); err == nil {
+				t.Fatalf("expected Start error at fault %s", step)
+			}
+			got, err := h.sbxMgr.Get(ctx, sb.ID)
+			if err != nil || got.State != sandbox.StateStopped {
+				t.Fatalf("state after fault %s = %v (err=%v), want stopped", step, got, err)
+			}
+			if len(h.mOps.activeList()) != 0 {
+				t.Fatalf("mounts leaked after fault %s: %v", step, h.mOps.activeList())
+			}
+			if len(h.cgStub.scopes) != 0 {
+				t.Fatalf("cgroup scopes leaked after fault %s: %v", step, h.cgStub.scopes)
+			}
+			if listed, _ := h.drv.List(ctx); len(listed) != 0 {
+				t.Fatalf("containers leaked after fault %s: %+v", step, listed)
+			}
+
+			// Clearing fault allows clean recovery Start.
+			armed = false
+			started, err := h.ctrl.Start(ctx, sb.ID)
+			if err != nil || started.State != sandbox.StateRunning {
+				t.Fatalf("recovery Start after %s failed: %+v, err=%v", step, started, err)
+			}
+		})
+	}
+
+	t.Run("pause.after_freeze_and_stop.after_kill", func(t *testing.T) {
+		t.Parallel()
+		failStep := "pause.after_freeze"
+		h := newControllerTestHarness(t, func(gotStep, _ string) error {
+			if gotStep == failStep {
+				return errors.New("injected fault at " + gotStep)
+			}
+			return nil
+		})
+		sb, err := h.sbxMgr.Create(ctx, sandbox.CreateRequest{
+			OwnerID:  "u_flt2",
+			Name:     "flt-box2",
+			Username: "alice",
+			Image:    "ubuntu-24.04@1.0.0",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.ctrl.Start(ctx, sb.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.ctrl.Pause(ctx, sb.ID); err == nil {
+			t.Fatal("expected Pause fault error")
+		}
+		got, err := h.sbxMgr.Get(ctx, sb.ID)
+		if err != nil || got.State != sandbox.StateRunning {
+			t.Fatalf("state after pause.after_freeze = %v (err=%v), want running", got, err)
+		}
+		if !slices.Contains(h.cgStub.thawed, sb.ID) {
+			t.Fatalf("expected rollback Thaw(%s), got %v", sb.ID, h.cgStub.thawed)
+		}
+
+		failStep = "stop.after_kill"
+		if _, err := h.ctrl.Stop(ctx, sb.ID); err == nil {
+			t.Fatal("expected Stop fault error")
+		}
+		got, err = h.sbxMgr.Get(ctx, sb.ID)
+		if err != nil || got.State != sandbox.StateError {
+			t.Fatalf("state after stop.after_kill = %v (err=%v), want error", got, err)
+		}
+		if len(h.mOps.activeList()) != 0 || len(h.cgStub.scopes) != 0 {
+			t.Fatalf("leaked mounts=%v scopes=%v after stop.after_kill", h.mOps.activeList(), h.cgStub.scopes)
+		}
+
+		// Restart recovers from StateError when fault cleared.
+		failStep = ""
+		restarted, err := h.ctrl.Restart(ctx, sb.ID)
+		if err != nil || restarted.State != sandbox.StateRunning {
+			t.Fatalf("Restart from StateError failed: %+v, err=%v", restarted, err)
+		}
+	})
+}
+
+func TestControllerReconcile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newControllerTestHarness(t, nil)
+
+	createStarted := func(name string) *sandbox.Sandbox {
+		sb, err := h.sbxMgr.Create(ctx, sandbox.CreateRequest{
+			OwnerID:  "u_rec",
+			Name:     name,
+			Username: "alice",
+			Image:    "ubuntu-24.04@1.0.0",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sb, err = h.ctrl.Start(ctx, sb.ID)
+		if err != nil {
+			t.Fatalf("Start(%s): %v", name, err)
+		}
+		return sb
+	}
+
+	// 1. Surviving running & paused sandboxes.
+	sbSurvive := createStarted("survive-run")
+	sbSurvivePaused := createStarted("survive-pause")
+	if _, err := h.ctrl.Pause(ctx, sbSurvivePaused.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Crashed running & paused sandboxes (container gone before reconcile).
+	sbCrashRun := createStarted("crash-run")
+	if err := h.drv.Delete(ctx, sbCrashRun.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	sbCrashPause := createStarted("crash-pause")
+	if _, err := h.ctrl.Pause(ctx, sbCrashPause.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.cfg.Runtime.Root, sbCrashPause.ID, "status"), []byte("stopped\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Interrupted mid-transition states (starting, pausing, stopping).
+	sbMidStart := createStarted("mid-start")
+	if _, err := h.st.DB().ExecContext(ctx, `UPDATE sandboxes SET state = ? WHERE id = ?`, string(sandbox.StateStarting), sbMidStart.ID); err != nil {
+		t.Fatal(err)
+	}
+	sbMidPause := createStarted("mid-pause")
+	if _, err := h.st.DB().ExecContext(ctx, `UPDATE sandboxes SET state = ? WHERE id = ?`, string(sandbox.StatePausing), sbMidPause.ID); err != nil {
+		t.Fatal(err)
+	}
+	sbMidStop := createStarted("mid-stop")
+	if _, err := h.st.DB().ExecContext(ctx, `UPDATE sandboxes SET state = ? WHERE id = ?`, string(sandbox.StateStopping), sbMidStop.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Orphan container, stale runtime DB record for stopped sandbox, orphan cgroup scope, untracked sandbox mount, plus unrelated foreign mount.
+	if err := h.drv.Create(ctx, runtime.CreateOptions{
+		ContainerID: "sb_orphan_rt",
+		BundleDir:   filepath.Join(h.cfg.DataDir, "orphan-bundle"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sbOrphanDB, err := h.sbxMgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID:  "u_rec",
+		Name:     "orphan-db-row",
+		Username: "alice",
+		Image:    "ubuntu-24.04@1.0.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nowNS := time.Now().UTC().UnixNano()
+	if _, err := h.st.DB().ExecContext(ctx, `
+		INSERT INTO runtime_containers (sandbox_id, driver, runtime_root, bundle_dir, pid_file, console_log_path, pid, status, created_at, updated_at)
+		VALUES (?, 'crun', ?, '/tmp/b', '/tmp/p', '/tmp/c', 9999, 'running', ?, ?)`,
+		sbOrphanDB.ID, h.cfg.Runtime.Root, nowNS, nowNS,
+	); err != nil {
+		t.Fatal(err)
+	}
+	h.cgStub.scopes = append(h.cgStub.scopes, "sb_orphan_cg")
+	untrackedIDMap := filepath.Join(h.cfg.SandboxesDir(), "sb_orphan_mnt", "idmap", "00")
+	untrackedRootfs := filepath.Join(h.cfg.SandboxesDir(), "sb_orphan_mnt", "rootfs")
+	foreignMount := "/mnt/foreign-host-mount"
+	h.mOps.addMount(untrackedIDMap)
+	h.mOps.addMount(untrackedRootfs)
+	h.mOps.addMount(foreignMount)
+
+	watchedBefore := len(h.cgStub.watched)
+	frozenBefore := len(h.cgStub.frozen)
+
+	if err := h.ctrl.Reconcile(ctx); err != nil {
+		t.Fatalf("Reconcile returned error: %v", err)
+	}
+
+	// Surviving running & paused stay alive with OOM watchers / freezer reinforced.
+	if g, err := h.sbxMgr.Get(ctx, sbSurvive.ID); err != nil || g.State != sandbox.StateRunning {
+		t.Fatalf("sbSurvive = %v (err=%v), want running", g, err)
+	}
+	if g, err := h.sbxMgr.Get(ctx, sbSurvivePaused.ID); err != nil || g.State != sandbox.StatePaused {
+		t.Fatalf("sbSurvivePaused = %v (err=%v), want paused", g, err)
+	}
+	if len(h.cgStub.watched) < watchedBefore+2 {
+		t.Fatalf("expected WatchOOM re-attached for surviving sandboxes: before=%d after=%d", watchedBefore, len(h.cgStub.watched))
+	}
+	if len(h.cgStub.frozen) < frozenBefore+1 {
+		t.Fatalf("expected Freeze reinforced for surviving paused sandbox")
+	}
+
+	// Crashed & interrupted sandboxes all wound cleanly down to stopped + crashed events where appropriate.
+	for _, tc := range []struct {
+		id          string
+		wantCrashed bool
+	}{
+		{sbCrashRun.ID, true},
+		{sbCrashPause.ID, true},
+		{sbMidStart.ID, false},
+		{sbMidPause.ID, false},
+		{sbMidStop.ID, false},
+	} {
+		g, err := h.sbxMgr.Get(ctx, tc.id)
+		if err != nil || g.State != sandbox.StateStopped {
+			t.Fatalf("sandbox %s after reconcile = %v (err=%v), want stopped", tc.id, g, err)
+		}
+		evs, eErr := h.bus.ListSince(ctx, 0, events.Filter{SandboxID: tc.id, TypePrefix: events.EventSandboxCrashed})
+		if eErr != nil {
+			t.Fatal(eErr)
+		}
+		if tc.wantCrashed && len(evs) == 0 {
+			t.Fatalf("expected sandbox.crashed event for %s", tc.id)
+		}
+		if !tc.wantCrashed && len(evs) != 0 {
+			t.Fatalf("unexpected sandbox.crashed event for interrupted %s: %+v", tc.id, evs)
+		}
+	}
+
+	// Orphan artifacts removed; only surviving sandboxes remain in scopes/containers.
+	if _, err := h.drv.State(ctx, "sb_orphan_rt"); !errors.Is(err, runtime.ErrNotFound) {
+		t.Fatalf("orphan container sb_orphan_rt still exists: err=%v", err)
+	}
+	var orphanRowCount int
+	if err := h.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM runtime_containers WHERE sandbox_id = ?`, sbOrphanDB.ID).Scan(&orphanRowCount); err != nil {
+		t.Fatal(err)
+	}
+	if orphanRowCount != 0 {
+		t.Fatalf("stale runtime_containers row for %s still present", sbOrphanDB.ID)
+	}
+	for _, sc := range h.cgStub.scopes {
+		if sc != sbSurvive.ID && sc != sbSurvivePaused.ID {
+			t.Fatalf("unexpected leftover cgroup scope after reconcile: %q", sc)
+		}
+	}
+
+	// Untracked sandbox mounts removed, foreign host mount untouched!
+	activeMounts := h.mOps.activeList()
+	if !slices.Contains(activeMounts, foreignMount) {
+		t.Fatalf("foreign non-strata mount %q was touched by reconcile! active=%v", foreignMount, activeMounts)
+	}
+	for _, mp := range activeMounts {
+		if strings.Contains(mp, "sb_orphan_mnt") || strings.Contains(mp, sbCrashRun.ID) || strings.Contains(mp, sbCrashPause.ID) ||
+			strings.Contains(mp, sbMidStart.ID) || strings.Contains(mp, sbMidPause.ID) || strings.Contains(mp, sbMidStop.ID) {
+			t.Fatalf("leftover non-active sandbox mount after reconcile: %q", mp)
+		}
 	}
 }

@@ -296,7 +296,10 @@ func TestCreateLayoutProjIDUIDSoftDeletePurgeAndAPI(t *testing.T) {
 	}
 
 	// Soft-delete rejects running sandbox.
-	if _, err := mgr.UpdateState(ctx, sb1.ID, sandbox.StateRunning); err != nil {
+	if _, err := mgr.TransitionState(ctx, sb1.ID, sandbox.StateStopped, sandbox.StateStarting); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.TransitionState(ctx, sb1.ID, sandbox.StateStarting, sandbox.StateRunning); err != nil {
 		t.Fatal(err)
 	}
 	recDelRun := httptest.NewRecorder()
@@ -304,7 +307,10 @@ func TestCreateLayoutProjIDUIDSoftDeletePurgeAndAPI(t *testing.T) {
 	if recDelRun.Code != http.StatusConflict {
 		t.Fatalf("expected 409 deleting running sandbox, got %d", recDelRun.Code)
 	}
-	if _, err := mgr.UpdateState(ctx, sb1.ID, sandbox.StateStopped); err != nil {
+	if _, err := mgr.TransitionState(ctx, sb1.ID, sandbox.StateRunning, sandbox.StateStopping); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.TransitionState(ctx, sb1.ID, sandbox.StateStopping, sandbox.StateStopped); err != nil {
 		t.Fatal(err)
 	}
 
@@ -412,7 +418,10 @@ func TestUpdateLiveLimitsApplier(t *testing.T) {
 	}
 
 	// Running sandbox update MUST invoke live limits applier.
-	if _, err := mgr.UpdateState(ctx, sb.ID, sandbox.StateRunning); err != nil {
+	if _, err := mgr.TransitionState(ctx, sb.ID, sandbox.StateStopped, sandbox.StateStarting); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.TransitionState(ctx, sb.ID, sandbox.StateStarting, sandbox.StateRunning); err != nil {
 		t.Fatal(err)
 	}
 	lim2 := sandbox.Limits{MemoryMB: 2048, CPUMillis: 1000, CPUBurstMillis: 1500, PIDs: 256, DiskMB: 2048}
@@ -424,7 +433,10 @@ func TestUpdateLiveLimitsApplier(t *testing.T) {
 	}
 
 	// Paused sandbox update MUST invoke live limits applier too.
-	if _, err := mgr.UpdateState(ctx, sb.ID, sandbox.StatePaused); err != nil {
+	if _, err := mgr.TransitionState(ctx, sb.ID, sandbox.StateRunning, sandbox.StatePausing); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.TransitionState(ctx, sb.ID, sandbox.StatePausing, sandbox.StatePaused); err != nil {
 		t.Fatal(err)
 	}
 	lim3 := sandbox.Limits{MemoryMB: 1536, CPUMillis: 750, CPUBurstMillis: 1000, PIDs: 192, DiskMB: 2048}
@@ -447,5 +459,104 @@ func TestUpdateLiveLimitsApplier(t *testing.T) {
 	}
 	if after.Limits.MemoryMB != 1536 || after.Limits.PIDs != 192 {
 		t.Fatalf("expected DB rollback on ApplyLimits error, got limits=%+v", after.Limits)
+	}
+}
+
+func TestLifecycleStateMachineAndCASTransitions(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mgr, st, _, _ := setupSandboxTestEnv(t)
+
+	// Pure CanTransition matrix checks per §11.1.
+	allowed := [][2]sandbox.State{
+		{sandbox.StateCreating, sandbox.StateStopped},
+		{sandbox.StateStopped, sandbox.StateStarting},
+		{sandbox.StateStarting, sandbox.StateRunning},
+		{sandbox.StateRunning, sandbox.StatePausing},
+		{sandbox.StatePausing, sandbox.StatePaused},
+		{sandbox.StatePaused, sandbox.StateRunning},
+		{sandbox.StateRunning, sandbox.StateStopping},
+		{sandbox.StatePaused, sandbox.StateStopping},
+		{sandbox.StateStopping, sandbox.StateStopped},
+		{sandbox.StateStopped, sandbox.StateEvicting},
+		{sandbox.StateEvicting, sandbox.StateCold},
+		{sandbox.StateCold, sandbox.StateHydrating},
+		{sandbox.StateHydrating, sandbox.StateStopped},
+		{sandbox.StateStopped, sandbox.StateDeleting},
+		{sandbox.StateDeleting, sandbox.StateDeleted},
+		{sandbox.StateRunning, sandbox.StateError},
+		{sandbox.StateError, sandbox.StateStopped},
+	}
+	for _, pair := range allowed {
+		if !sandbox.CanTransition(pair[0], pair[1]) {
+			t.Fatalf("CanTransition(%s, %s) = false, want true", pair[0], pair[1])
+		}
+	}
+
+	forbidden := [][2]sandbox.State{
+		{sandbox.StateStopped, sandbox.StateStopped},
+		{sandbox.StateStopped, sandbox.StateRunning},
+		{sandbox.StateStopped, sandbox.StatePaused},
+		{sandbox.StateStopped, sandbox.StateCold},
+		{sandbox.StateCold, sandbox.StateStarting},
+		{sandbox.StateCold, sandbox.StateRunning},
+		{sandbox.StatePaused, sandbox.StateStarting},
+		{sandbox.StateDeleting, sandbox.StateStopped},
+		{sandbox.StateDeleted, sandbox.StateStopped},
+		{sandbox.StateDeleted, sandbox.StateError},
+	}
+	for _, pair := range forbidden {
+		if sandbox.CanTransition(pair[0], pair[1]) {
+			t.Fatalf("CanTransition(%s, %s) = true, want false", pair[0], pair[1])
+		}
+	}
+
+	sb, err := mgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID:  "u_fsm",
+		Name:     "fsm-box",
+		Username: "alice",
+		Image:    "ubuntu-24.04@1.0.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Forbidden transition rejected with ErrConflict.
+	if _, err := mgr.UpdateState(ctx, sb.ID, sandbox.StatePaused); !errors.Is(err, sandbox.ErrConflict) {
+		t.Fatalf("UpdateState(stopped -> paused) = %v, want ErrConflict", err)
+	}
+
+	// Valid CAS transition succeeds and emits EventSandboxStateChanged.
+	if _, err := mgr.TransitionState(ctx, sb.ID, sandbox.StateStopped, sandbox.StateStarting); err != nil {
+		t.Fatalf("TransitionState(stopped -> starting): %v", err)
+	}
+	// Stale CAS expectation fails with ErrConflict.
+	if _, err := mgr.TransitionState(ctx, sb.ID, sandbox.StateStopped, sandbox.StateStarting); !errors.Is(err, sandbox.ErrConflict) {
+		t.Fatalf("stale CAS TransitionState = %v, want ErrConflict", err)
+	}
+	if _, err := mgr.TransitionState(ctx, sb.ID, sandbox.StateStarting, sandbox.StateRunning); err != nil {
+		t.Fatalf("TransitionState(starting -> running): %v", err)
+	}
+	if _, err := mgr.TransitionState(ctx, sb.ID, sandbox.StateRunning, sandbox.StatePausing); err != nil {
+		t.Fatalf("TransitionState(running -> pausing): %v", err)
+	}
+	if _, err := mgr.TransitionState(ctx, sb.ID, sandbox.StatePausing, sandbox.StatePaused); err != nil {
+		t.Fatalf("TransitionState(pausing -> paused): %v", err)
+	}
+	if _, err := mgr.TransitionState(ctx, sb.ID, sandbox.StatePaused, sandbox.StateRunning); err != nil {
+		t.Fatalf("TransitionState(paused -> running): %v", err)
+	}
+
+	var evCount int
+	if err := st.DB().QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM events WHERE sandbox_id = ? AND type = ?`,
+		sb.ID, events.EventSandboxStateChanged,
+	).Scan(&evCount); err != nil {
+		t.Fatal(err)
+	}
+	// 1 create + 5 state transitions = 6 events.
+	if evCount != 6 {
+		t.Fatalf("sandbox.state_changed events = %d, want 6", evCount)
 	}
 }

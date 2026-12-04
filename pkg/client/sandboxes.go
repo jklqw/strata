@@ -157,3 +157,30 @@ func (c *Client) StopSandbox(ctx context.Context, id string) (*Sandbox, error) {
 	}
 	return &out, nil
 }
+
+// RestartSandbox calls POST /v1/sandboxes/{id}:restart.
+func (c *Client) RestartSandbox(ctx context.Context, id string) (*Sandbox, error) {
+	var out Sandbox
+	if err := c.DoJSON(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+":restart", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PauseSandbox calls POST /v1/sandboxes/{id}:pause.
+func (c *Client) PauseSandbox(ctx context.Context, id string) (*Sandbox, error) {
+	var out Sandbox
+	if err := c.DoJSON(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+":pause", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ResumeSandbox calls POST /v1/sandboxes/{id}:resume.
+func (c *Client) ResumeSandbox(ctx context.Context, id string) (*Sandbox, error) {
+	var out Sandbox
+	if err := c.DoJSON(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+":resume", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

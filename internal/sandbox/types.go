@@ -32,9 +32,51 @@ const (
 	StateHydrating State = "hydrating"
 	// StateDeleting indicates soft deletion has occurred while local/checkpoint state still exists.
 	StateDeleting State = "deleting"
+	// StateDeleted indicates sandbox purge completed (terminal state).
+	StateDeleted State = "deleted"
 	// StateError indicates a failed lifecycle transition awaiting reconcile or intervention.
 	StateError State = "error"
 )
+
+// CanTransition reports whether a lifecycle transition from -> to is permitted by §11.1.
+func CanTransition(from, to State) bool {
+	if from == to {
+		return false
+	}
+	if to == StateError || to == StateDeleting {
+		return from != StateDeleted
+	}
+	switch from {
+	case StateCreating:
+		return to == StateStopped
+	case StateStopped:
+		return to == StateStarting || to == StateEvicting
+	case StateStarting:
+		return to == StateRunning || to == StateStopping || to == StateStopped
+	case StateRunning:
+		return to == StatePausing || to == StateStopping || to == StateStopped
+	case StatePausing:
+		return to == StatePaused || to == StateRunning || to == StateStopping || to == StateStopped
+	case StatePaused:
+		return to == StateRunning || to == StateStopping || to == StateStopped
+	case StateStopping:
+		return to == StateStopped
+	case StateEvicting:
+		return to == StateCold || to == StateStopped
+	case StateCold:
+		return to == StateHydrating
+	case StateHydrating:
+		return to == StateStopped || to == StateCold
+	case StateError:
+		return to == StateStopped || to == StateStarting || to == StateStopping
+	case StateDeleting:
+		return to == StateDeleted
+	case StateDeleted:
+		return false
+	default:
+		return false
+	}
+}
 
 var (
 	// ErrNotFound is returned when the requested sandbox does not exist.

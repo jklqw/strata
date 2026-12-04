@@ -43,8 +43,8 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S032** `feat(oci): add OCI bundle generator with hardened defaults` (2026-11-30, `0db0766`)
 - [x] **S033** `feat(runtime): add runtime driver interface with crun/runc implementation` (2026-11-30, `4b0b83e`)
 - [x] **S034** `feat(init): add strata-init PID1 with user setup and zombie reaping` (2026-11-30, `ceb6679`)
-- [x] **S035** `feat(cgroup): add cgroup v2 manager with OOM watcher` (2026-11-30)
-- [~] **S036** `feat(lifecycle): add lifecycle state machine with reconcile on start`
+- [x] **S035** `feat(cgroup): add cgroup v2 manager with OOM watcher` (2026-11-30, `a8dbd02`)
+- [x] **S036** `feat(lifecycle): add lifecycle state machine with reconcile on start` (2026-12-01)
 - [ ] **S037** `feat(net): add bridge, veth, IPAM and DNS`
 - [ ] **S038** `feat(net): add nftables policy, bandwidth shaping and conntrack limits`
 - [ ] **S039** `feat(exec): add streamed non-interactive exec API`

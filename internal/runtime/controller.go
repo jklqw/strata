@@ -2,8 +2,10 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/jklqw/strata/internal/api"
 	"github.com/jklqw/strata/internal/cgroup"
+	"github.com/jklqw/strata/internal/events"
 	"github.com/jklqw/strata/internal/oci"
 	"github.com/jklqw/strata/internal/overlay"
 	"github.com/jklqw/strata/internal/sandbox"
@@ -38,23 +41,46 @@ var _ CgroupManager = (*cgroup.Manager)(nil)
 
 // ControllerOptions configures runtime coordination across overlays, cgroups, OCI bundles, and driver.
 type ControllerOptions struct {
-	DB        *store.Store
-	Sandboxes *sandbox.Manager
-	Overlays  *overlay.Manager
-	Cgroups   CgroupManager
-	Driver    Driver
+	DB           *store.Store
+	Sandboxes    *sandbox.Manager
+	Overlays     *overlay.Manager
+	Cgroups      CgroupManager
+	Driver       Driver
+	Bus          *events.Bus
+	Logger       *slog.Logger
+	SandboxesDir string
+
+	// Extension slots for Phase S4 hooks/checkpoints (nil until wired).
+	PreStartHook func(ctx context.Context, sb *sandbox.Sandbox) error
+	PreStopHook  func(ctx context.Context, sb *sandbox.Sandbox) error
+
+	// FaultHook allows deterministic unit testing of mid-operation crash/rollback paths.
+	FaultHook func(step, sandboxID string) error
 }
 
-// Controller orchestrates sandbox lifecycle across overlay, cgroups, OCI bundle generation, and Driver calls.
+// Controller orchestrates sandbox lifecycle across overlay, cgroups, OCI bundle generation,
+// runtime driver calls, and crash-safe startup/periodic reconciliation.
 type Controller struct {
-	db        *store.Store
-	sandboxes *sandbox.Manager
-	overlays  *overlay.Manager
-	cgroups   CgroupManager
-	driver    Driver
+	db           *store.Store
+	sandboxes    *sandbox.Manager
+	overlays     *overlay.Manager
+	cgroups      CgroupManager
+	driver       Driver
+	bus          *events.Bus
+	logger       *slog.Logger
+	sandboxesDir string
+	preStartHook func(ctx context.Context, sb *sandbox.Sandbox) error
+	preStopHook  func(ctx context.Context, sb *sandbox.Sandbox) error
+	faultHook    func(step, sandboxID string) error
 
-	mu    sync.Mutex
-	locks map[string]*sync.Mutex
+	mu          sync.Mutex
+	locks       map[string]*sync.Mutex
+	reconcileMu sync.Mutex
+
+	loopMu   sync.Mutex
+	wg       sync.WaitGroup
+	closed   bool
+	closedCh chan struct{}
 }
 
 // NewController constructs a runtime Controller.
@@ -62,13 +88,24 @@ func NewController(opts ControllerOptions) (*Controller, error) {
 	if opts.DB == nil || opts.Sandboxes == nil || opts.Overlays == nil || opts.Driver == nil {
 		return nil, fmt.Errorf("%w: controller requires db, sandboxes, overlays, and driver", ErrInvalidConfig)
 	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Controller{
-		db:        opts.DB,
-		sandboxes: opts.Sandboxes,
-		overlays:  opts.Overlays,
-		cgroups:   opts.Cgroups,
-		driver:    opts.Driver,
-		locks:     make(map[string]*sync.Mutex),
+		db:           opts.DB,
+		sandboxes:    opts.Sandboxes,
+		overlays:     opts.Overlays,
+		cgroups:      opts.Cgroups,
+		driver:       opts.Driver,
+		bus:          opts.Bus,
+		logger:       logger,
+		sandboxesDir: strings.TrimSpace(opts.SandboxesDir),
+		preStartHook: opts.PreStartHook,
+		preStopHook:  opts.PreStopHook,
+		faultHook:    opts.FaultHook,
+		locks:        make(map[string]*sync.Mutex),
+		closedCh:     make(chan struct{}),
 	}, nil
 }
 
@@ -77,8 +114,15 @@ func (c *Controller) Driver() Driver {
 	return c.driver
 }
 
-// Close releases background controller resources (such as cgroup OOM watchers).
+// Close waits for background reconcile loops and releases cgroup watchers cleanly.
 func (c *Controller) Close() error {
+	c.loopMu.Lock()
+	if !c.closed {
+		c.closed = true
+		close(c.closedCh)
+	}
+	c.loopMu.Unlock()
+	c.wg.Wait()
 	if c.cgroups != nil {
 		return c.cgroups.Close()
 	}
@@ -97,6 +141,13 @@ func (c *Controller) lockSandbox(id string) func() {
 	return l.Unlock
 }
 
+func (c *Controller) fault(step, sandboxID string) error {
+	if c.faultHook != nil {
+		return c.faultHook(step, sandboxID)
+	}
+	return nil
+}
+
 // Start mounts verified overlay layers, prepares cgroups v2, renders the hardened OCI bundle,
 // creates & starts the container, starts OOM watching, and rolls back all resources on any failure (R10).
 func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
@@ -105,7 +156,10 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 	}
 	unlock := c.lockSandbox(sandboxID)
 	defer unlock()
+	return c.startLocked(ctx, sandboxID)
+}
 
+func (c *Controller) startLocked(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
 	sb, err := c.sandboxes.Get(ctx, sandboxID)
 	if err != nil {
 		return nil, err
@@ -114,6 +168,13 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 		if st, sErr := c.driver.State(ctx, sandboxID); sErr == nil && st.Status == StatusRunning {
 			return sb, nil
 		}
+		// Persisted running state without live container: recover cleanly before starting.
+		sbDir, _ := c.sandboxes.SandboxDir(sandboxID)
+		c.cleanupSandboxResources(ctx, sandboxID, sbDir)
+		if sb, err = c.sandboxes.TransitionState(ctx, sandboxID, sandbox.StateRunning, sandbox.StateStopped); err != nil {
+			return nil, err
+		}
+		c.emitCrashedEvent(ctx, sb.OwnerID, sb.ID, sandbox.StateRunning, "container missing prior to start")
 	}
 	if sb.State != sandbox.StateStopped && sb.State != sandbox.StateError {
 		return nil, fmt.Errorf("%w: cannot start sandbox in state %q", sandbox.ErrConflict, sb.State)
@@ -124,7 +185,14 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 		return nil, err
 	}
 
-	if _, err := c.sandboxes.UpdateState(ctx, sandboxID, sandbox.StateStarting); err != nil {
+	if c.preStartHook != nil {
+		if err := c.preStartHook(ctx, sb); err != nil {
+			return nil, fmt.Errorf("pre_start hook failed: %w", err)
+		}
+	}
+
+	origState := sb.State
+	if _, err := c.sandboxes.TransitionState(ctx, sandboxID, origState, sandbox.StateStarting); err != nil {
 		return nil, err
 	}
 
@@ -137,8 +205,12 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 		for i := len(rollbacks) - 1; i >= 0; i-- {
 			rollbacks[i]()
 		}
-		_, _ = c.sandboxes.UpdateState(context.WithoutCancel(ctx), sandboxID, sandbox.StateStopped)
+		_, _ = c.sandboxes.TransitionState(context.WithoutCancel(ctx), sandboxID, sandbox.StateStarting, sandbox.StateStopped)
 	}()
+
+	if err := c.fault("start.after_transition", sb.ID); err != nil {
+		return nil, err
+	}
 
 	// 1. Verify sealed layers and mount idmapped lowers + overlay rootfs.
 	if _, err := c.overlays.Mount(ctx, overlay.MountRequest{
@@ -153,6 +225,9 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 	rollbacks = append(rollbacks, func() {
 		_ = c.overlays.UnmountSandbox(context.WithoutCancel(ctx), sb.ID, sbDir)
 	})
+	if err := c.fault("start.after_overlay", sb.ID); err != nil {
+		return nil, err
+	}
 
 	// 2. Prepare per-sandbox cgroup v2 scope & resource limits (if cgroups manager is wired).
 	cgroupsPath := ""
@@ -164,6 +239,9 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 		rollbacks = append(rollbacks, func() {
 			_ = c.cgroups.Destroy(context.WithoutCancel(ctx), sb.ID)
 		})
+	}
+	if err := c.fault("start.after_cgroup", sb.ID); err != nil {
+		return nil, err
 	}
 
 	// 3. Render hardened OCI bundle/config.json and /etc/{hostname,hosts,resolv.conf}.
@@ -192,6 +270,7 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 		return nil, fmt.Errorf("record runtime container intent: %w", err)
 	}
 	rollbacks = append(rollbacks, func() {
+		_ = c.driver.Kill(context.WithoutCancel(ctx), sb.ID, syscall.SIGKILL)
 		_ = c.driver.Delete(context.WithoutCancel(ctx), sb.ID, true)
 		_ = c.deleteRuntimeRecord(context.WithoutCancel(ctx), sb.ID)
 	})
@@ -206,9 +285,15 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 		return nil, fmt.Errorf("create container: %w", err)
 	}
 	_ = c.upsertRuntimeRecord(ctx, sb.ID, bundle.BundleDir, pidFile, consoleLog, 0, StatusCreated, time.Now().UTC().UnixNano())
+	if err := c.fault("start.after_create", sb.ID); err != nil {
+		return nil, err
+	}
 
 	if err := c.driver.Start(ctx, sb.ID); err != nil {
 		return nil, fmt.Errorf("start container: %w", err)
+	}
+	if err := c.fault("start.after_start", sb.ID); err != nil {
+		return nil, err
 	}
 
 	if err := c.waitForInitReady(ctx, sb.ID, consoleLog, consoleOffset); err != nil {
@@ -236,7 +321,7 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 		return nil, fmt.Errorf("update running container state: %w", err)
 	}
 
-	updated, err := c.sandboxes.UpdateState(ctx, sb.ID, sandbox.StateRunning)
+	updated, err := c.sandboxes.TransitionState(ctx, sb.ID, sandbox.StateStarting, sandbox.StateRunning)
 	if err != nil {
 		return nil, err
 	}
@@ -251,17 +336,27 @@ func (c *Controller) Stop(ctx context.Context, sandboxID string) (*sandbox.Sandb
 	}
 	unlock := c.lockSandbox(sandboxID)
 	defer unlock()
+	return c.stopLocked(ctx, sandboxID)
+}
 
+func (c *Controller) stopLocked(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
 	sb, err := c.sandboxes.Get(ctx, sandboxID)
 	if err != nil {
 		return nil, err
 	}
+	switch sb.State {
+	case sandbox.StateCold, sandbox.StateDeleting, sandbox.StateDeleted, sandbox.StateEvicting, sandbox.StateHydrating:
+		return nil, fmt.Errorf("%w: cannot stop sandbox in state %q", sandbox.ErrConflict, sb.State)
+	}
 	sbDir, _ := c.sandboxes.SandboxDir(sandboxID)
 
-	if sb.State != sandbox.StateStopped {
-		if _, err := c.sandboxes.UpdateState(ctx, sandboxID, sandbox.StateStopping); err != nil {
-			return nil, err
+	curState := sb.State
+	if curState != sandbox.StateStopped && curState != sandbox.StateStopping {
+		updated, tErr := c.sandboxes.TransitionState(ctx, sandboxID, curState, sandbox.StateStopping)
+		if tErr != nil {
+			return nil, tErr
 		}
+		curState = updated.State
 	}
 
 	if c.cgroups != nil {
@@ -270,7 +365,7 @@ func (c *Controller) Stop(ctx context.Context, sandboxID string) (*sandbox.Sandb
 	}
 
 	var stopErrs []string
-	if st, sErr := c.driver.State(ctx, sandboxID); sErr == nil && (st.Status == StatusRunning || st.Status == StatusCreated) {
+	if st, sErr := c.driver.State(ctx, sandboxID); sErr == nil && (st.Status == StatusRunning || st.Status == StatusPaused || st.Status == StatusCreated) {
 		_ = c.driver.Kill(ctx, sandboxID, syscall.SIGTERM)
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
@@ -281,6 +376,9 @@ func (c *Controller) Stop(ctx context.Context, sandboxID string) (*sandbox.Sandb
 			time.Sleep(50 * time.Millisecond)
 		}
 		_ = c.driver.Kill(ctx, sandboxID, syscall.SIGKILL)
+	}
+	if err := c.fault("stop.after_kill", sandboxID); err != nil {
+		stopErrs = append(stopErrs, err.Error())
 	}
 	if err := c.driver.Delete(ctx, sandboxID, true); err != nil {
 		stopErrs = append(stopErrs, err.Error())
@@ -296,13 +394,382 @@ func (c *Controller) Stop(ctx context.Context, sandboxID string) (*sandbox.Sandb
 	if err := c.overlays.UnmountSandbox(ctx, sandboxID, sbDir); err != nil {
 		stopErrs = append(stopErrs, err.Error())
 	}
+	if c.preStopHook != nil {
+		if hErr := c.preStopHook(ctx, sb); hErr != nil {
+			stopErrs = append(stopErrs, fmt.Sprintf("post_stop hook: %v", hErr))
+		}
+	}
 
 	if len(stopErrs) > 0 {
-		_, _ = c.sandboxes.UpdateState(ctx, sandboxID, sandbox.StateError)
+		_, _ = c.sandboxes.UpdateState(context.WithoutCancel(ctx), sandboxID, sandbox.StateError)
 		return nil, fmt.Errorf("stop sandbox %s incomplete: %s", sandboxID, strings.Join(stopErrs, "; "))
 	}
 
-	return c.sandboxes.UpdateState(ctx, sandboxID, sandbox.StateStopped)
+	if curState == sandbox.StateStopped {
+		return sb, nil
+	}
+	return c.sandboxes.TransitionState(ctx, sandboxID, curState, sandbox.StateStopped)
+}
+
+// Pause freezes a running sandbox via cgroup v2 (`running -> pausing -> paused`).
+func (c *Controller) Pause(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
+	if err := sandbox.ValidateID(sandboxID); err != nil {
+		return nil, err
+	}
+	unlock := c.lockSandbox(sandboxID)
+	defer unlock()
+
+	sb, err := c.sandboxes.Get(ctx, sandboxID)
+	if err != nil {
+		return nil, err
+	}
+	if sb.State == sandbox.StatePaused {
+		return sb, nil
+	}
+	if sb.State != sandbox.StateRunning {
+		return nil, fmt.Errorf("%w: cannot pause sandbox in state %q", sandbox.ErrConflict, sb.State)
+	}
+	if c.cgroups == nil {
+		return nil, fmt.Errorf("%w: cgroup manager is required to pause sandbox", ErrInvalidConfig)
+	}
+
+	if st, sErr := c.driver.State(ctx, sandboxID); sErr != nil || (st.Status != StatusRunning && st.Status != StatusPaused) {
+		sbDir, _ := c.sandboxes.SandboxDir(sandboxID)
+		c.cleanupSandboxResources(ctx, sandboxID, sbDir)
+		_, _ = c.sandboxes.TransitionState(ctx, sandboxID, sandbox.StateRunning, sandbox.StateStopped)
+		c.emitCrashedEvent(ctx, sb.OwnerID, sb.ID, sandbox.StateRunning, "container exited before pause")
+		return nil, fmt.Errorf("%w: sandbox %s container exited before pause", sandbox.ErrConflict, sandboxID)
+	}
+
+	if _, err := c.sandboxes.TransitionState(ctx, sandboxID, sandbox.StateRunning, sandbox.StatePausing); err != nil {
+		return nil, err
+	}
+	restoreRunning := true
+	defer func() {
+		if !restoreRunning {
+			return
+		}
+		_ = c.cgroups.Thaw(context.WithoutCancel(ctx), sandboxID)
+		_, _ = c.sandboxes.TransitionState(context.WithoutCancel(ctx), sandboxID, sandbox.StatePausing, sandbox.StateRunning)
+	}()
+
+	if err := c.fault("pause.after_transition", sandboxID); err != nil {
+		return nil, err
+	}
+	if err := c.cgroups.Freeze(ctx, sandboxID); err != nil {
+		return nil, fmt.Errorf("freeze sandbox %s: %w", sandboxID, err)
+	}
+	if err := c.fault("pause.after_freeze", sandboxID); err != nil {
+		return nil, err
+	}
+
+	updated, err := c.sandboxes.TransitionState(ctx, sandboxID, sandbox.StatePausing, sandbox.StatePaused)
+	if err != nil {
+		return nil, err
+	}
+	restoreRunning = false
+	return updated, nil
+}
+
+// Resume unfreezes a paused sandbox via cgroup v2 (`paused -> running`).
+func (c *Controller) Resume(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
+	if err := sandbox.ValidateID(sandboxID); err != nil {
+		return nil, err
+	}
+	unlock := c.lockSandbox(sandboxID)
+	defer unlock()
+
+	sb, err := c.sandboxes.Get(ctx, sandboxID)
+	if err != nil {
+		return nil, err
+	}
+	if sb.State == sandbox.StateRunning {
+		return sb, nil
+	}
+	if sb.State != sandbox.StatePaused {
+		return nil, fmt.Errorf("%w: cannot resume sandbox in state %q", sandbox.ErrConflict, sb.State)
+	}
+	if c.cgroups == nil {
+		return nil, fmt.Errorf("%w: cgroup manager is required to resume sandbox", ErrInvalidConfig)
+	}
+
+	if st, sErr := c.driver.State(ctx, sandboxID); sErr != nil || (st.Status != StatusRunning && st.Status != StatusPaused) {
+		sbDir, _ := c.sandboxes.SandboxDir(sandboxID)
+		c.cleanupSandboxResources(ctx, sandboxID, sbDir)
+		_, _ = c.sandboxes.TransitionState(ctx, sandboxID, sandbox.StatePaused, sandbox.StateStopped)
+		c.emitCrashedEvent(ctx, sb.OwnerID, sb.ID, sandbox.StatePaused, "container exited while paused")
+		return nil, fmt.Errorf("%w: sandbox %s container exited while paused", sandbox.ErrConflict, sandboxID)
+	}
+
+	if err := c.cgroups.Thaw(ctx, sandboxID); err != nil {
+		return nil, fmt.Errorf("thaw sandbox %s: %w", sandboxID, err)
+	}
+	if err := c.cgroups.WatchOOM(sb.OwnerID, sb.ID); err != nil {
+		c.logger.Warn("failed to re-attach OOM watcher on resume",
+			slog.String("sandbox_id", sandboxID),
+			slog.String("error", err.Error()),
+		)
+	}
+	return c.sandboxes.TransitionState(ctx, sandboxID, sandbox.StatePaused, sandbox.StateRunning)
+}
+
+// Restart atomically stops (when running/paused/stopping/error) and starts a sandbox.
+func (c *Controller) Restart(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
+	if err := sandbox.ValidateID(sandboxID); err != nil {
+		return nil, err
+	}
+	unlock := c.lockSandbox(sandboxID)
+	defer unlock()
+
+	sb, err := c.sandboxes.Get(ctx, sandboxID)
+	if err != nil {
+		return nil, err
+	}
+	switch sb.State {
+	case sandbox.StateRunning, sandbox.StatePaused, sandbox.StateStopping, sandbox.StateError, sandbox.StateStopped:
+		if _, err := c.stopLocked(ctx, sandboxID); err != nil {
+			return nil, err
+		}
+		return c.startLocked(ctx, sandboxID)
+	default:
+		return nil, fmt.Errorf("%w: cannot restart sandbox in state %q", sandbox.ErrConflict, sb.State)
+	}
+}
+
+// Reconcile compares persisted DB state against live containers, cgroup scopes, and mounts (§11.4).
+// Surviving running/paused containers remain running and re-attach OOM watchers; dead containers transition
+// to stopped with sandbox.crashed; interrupted transitions and unlabeled/orphan strata resources are cleaned up.
+func (c *Controller) Reconcile(ctx context.Context) error {
+	c.reconcileMu.Lock()
+	defer c.reconcileMu.Unlock()
+
+	allSandboxes, err := c.sandboxes.ListAll(ctx)
+	if err != nil {
+		return fmt.Errorf("reconcile list sandboxes: %w", err)
+	}
+
+	activeIDs := make(map[string]bool)
+	var errs []error
+
+	for _, sb := range allSandboxes {
+		if recErr := c.reconcileOne(ctx, sb, activeIDs); recErr != nil {
+			errs = append(errs, recErr)
+		}
+	}
+
+	// Clean up stray runtime_containers DB rows whose sandbox is not actively surviving.
+	if dbIDs, dErr := c.listRuntimeRecordIDs(ctx); dErr != nil {
+		errs = append(errs, dErr)
+	} else {
+		for _, id := range dbIDs {
+			if activeIDs[id] {
+				continue
+			}
+			unlock := c.lockSandbox(id)
+			_ = c.driver.Kill(ctx, id, syscall.SIGKILL)
+			_ = c.driver.Delete(ctx, id, true)
+			if err := c.deleteRuntimeRecord(ctx, id); err != nil {
+				errs = append(errs, err)
+			}
+			unlock()
+		}
+	}
+
+	// Sweep orphan runtime containers inside driver's RootDir (never touches non-strata containers).
+	if liveContainers, lErr := c.driver.List(ctx); lErr != nil {
+		errs = append(errs, fmt.Errorf("list runtime containers during reconcile: %w", lErr))
+	} else {
+		for _, st := range liveContainers {
+			if activeIDs[st.ID] {
+				continue
+			}
+			unlock := c.lockSandbox(st.ID)
+			_ = c.driver.Kill(ctx, st.ID, syscall.SIGKILL)
+			if err := c.driver.Delete(ctx, st.ID, true); err != nil {
+				errs = append(errs, fmt.Errorf("delete orphan container %s: %w", st.ID, err))
+			}
+			_ = c.deleteRuntimeRecord(ctx, st.ID)
+			unlock()
+		}
+	}
+
+	// Sweep orphan cgroup scopes inside strata.slice (never touches unrelated cgroups).
+	if c.cgroups != nil {
+		if scopes, sErr := c.cgroups.ListScopes(ctx); sErr != nil {
+			errs = append(errs, fmt.Errorf("list cgroup scopes during reconcile: %w", sErr))
+		} else {
+			for _, scopeID := range scopes {
+				if activeIDs[scopeID] {
+					continue
+				}
+				unlock := c.lockSandbox(scopeID)
+				if err := c.cgroups.Destroy(ctx, scopeID); err != nil {
+					errs = append(errs, fmt.Errorf("destroy orphan cgroup scope %s: %w", scopeID, err))
+				}
+				unlock()
+			}
+		}
+	}
+
+	// Sweep tracked & untracked mounts under sandboxesDir for non-active sandboxes.
+	sandboxesDir := c.resolveSandboxesDir(allSandboxes)
+	if err := c.overlays.Reconcile(ctx, sandboxesDir, activeIDs); err != nil {
+		errs = append(errs, fmt.Errorf("reconcile overlays: %w", err))
+	}
+
+	return errors.Join(errs...)
+}
+
+func (c *Controller) reconcileOne(ctx context.Context, sb *sandbox.Sandbox, activeIDs map[string]bool) error {
+	unlock := c.lockSandbox(sb.ID)
+	defer unlock()
+
+	sbDir, _ := c.sandboxes.SandboxDir(sb.ID)
+	st, stErr := c.driver.State(ctx, sb.ID)
+	alive := stErr == nil && (st.Status == StatusRunning || st.Status == StatusPaused)
+
+	switch sb.State {
+	case sandbox.StateRunning, sandbox.StatePaused:
+		if alive {
+			activeIDs[sb.ID] = true
+			pidFile := filepath.Join(sbDir, "logs", "init.pid")
+			consoleLog := filepath.Join(sbDir, "logs", "console.log")
+			bundleDir := filepath.Join(sbDir, "bundle")
+			_ = c.upsertRuntimeRecord(ctx, sb.ID, bundleDir, pidFile, consoleLog, st.PID, st.Status, time.Now().UTC().UnixNano())
+			if c.cgroups != nil {
+				if wErr := c.cgroups.WatchOOM(sb.OwnerID, sb.ID); wErr != nil {
+					c.logger.Warn("reconcile could not re-attach OOM watcher",
+						slog.String("sandbox_id", sb.ID),
+						slog.String("error", wErr.Error()),
+					)
+				}
+				if sb.State == sandbox.StatePaused {
+					_ = c.cgroups.Freeze(ctx, sb.ID)
+				} else if st.Status == StatusPaused {
+					_ = c.cgroups.Thaw(ctx, sb.ID)
+				}
+			}
+			return nil
+		}
+
+		// Container died while DB believed it was active: clean up and emit sandbox.crashed.
+		c.cleanupSandboxResources(ctx, sb.ID, sbDir)
+		if _, err := c.sandboxes.TransitionState(ctx, sb.ID, sb.State, sandbox.StateStopped); err != nil {
+			return fmt.Errorf("reconcile crashed sandbox %s state update: %w", sb.ID, err)
+		}
+		reason := "container process exited"
+		if stErr != nil {
+			reason = stErr.Error()
+		}
+		c.emitCrashedEvent(ctx, sb.OwnerID, sb.ID, sb.State, reason)
+		return nil
+
+	case sandbox.StateStarting, sandbox.StatePausing, sandbox.StateStopping:
+		// Daemon crashed mid-transition: unwind partial runtime/cgroup/overlay cleanly to stopped.
+		c.cleanupSandboxResources(ctx, sb.ID, sbDir)
+		if _, err := c.sandboxes.TransitionState(ctx, sb.ID, sb.State, sandbox.StateStopped); err != nil {
+			return fmt.Errorf("reconcile interrupted %s sandbox %s: %w", sb.State, sb.ID, err)
+		}
+		return nil
+
+	case sandbox.StateCreating:
+		c.cleanupSandboxResources(ctx, sb.ID, sbDir)
+		if _, err := c.sandboxes.TransitionState(ctx, sb.ID, sandbox.StateCreating, sandbox.StateError); err != nil {
+			return fmt.Errorf("reconcile interrupted create sandbox %s: %w", sb.ID, err)
+		}
+		return nil
+
+	default:
+		// Warm stopped / cold / deleting / error sandboxes must not hold active runtime/cgroup state.
+		if stErr == nil || alive {
+			c.cleanupSandboxResources(ctx, sb.ID, sbDir)
+		} else {
+			if c.cgroups != nil {
+				c.cgroups.UnwatchOOM(sb.ID)
+				_ = c.cgroups.Destroy(ctx, sb.ID)
+			}
+			_ = c.deleteRuntimeRecord(ctx, sb.ID)
+		}
+		return nil
+	}
+}
+
+// RunReconcileLoop periodically runs Reconcile until ctx is cancelled.
+func (c *Controller) RunReconcileLoop(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	c.loopMu.Lock()
+	if c.closed {
+		c.loopMu.Unlock()
+		return
+	}
+	c.wg.Add(1)
+	c.loopMu.Unlock()
+
+	go func() {
+		defer c.wg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-c.closedCh:
+				return
+			case <-ticker.C:
+				recCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				if err := c.Reconcile(recCtx); err != nil {
+					c.logger.Warn("periodic runtime reconcile reported errors", slog.String("error", err.Error()))
+				}
+				cancel()
+			}
+		}
+	}()
+}
+
+func (c *Controller) cleanupSandboxResources(ctx context.Context, sandboxID, sbDir string) {
+	if c.cgroups != nil {
+		c.cgroups.UnwatchOOM(sandboxID)
+		_ = c.cgroups.Thaw(ctx, sandboxID)
+	}
+	_ = c.driver.Kill(ctx, sandboxID, syscall.SIGKILL)
+	_ = c.driver.Delete(ctx, sandboxID, true)
+	_ = c.deleteRuntimeRecord(ctx, sandboxID)
+	if c.cgroups != nil {
+		_ = c.cgroups.Destroy(ctx, sandboxID)
+	}
+	_ = c.overlays.UnmountSandbox(ctx, sandboxID, sbDir)
+}
+
+func (c *Controller) emitCrashedEvent(ctx context.Context, ownerID, sandboxID string, prevState sandbox.State, reason string) {
+	if c.bus == nil {
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"previous_state": prevState,
+		"reason":         reason,
+	})
+	pubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	_, _ = c.bus.Publish(pubCtx, events.Event{
+		Type:      events.EventSandboxCrashed,
+		OwnerID:   ownerID,
+		SandboxID: sandboxID,
+		Payload:   payload,
+	})
+}
+
+func (c *Controller) resolveSandboxesDir(all []*sandbox.Sandbox) string {
+	if c.sandboxesDir != "" {
+		return c.sandboxesDir
+	}
+	for _, sb := range all {
+		if sbDir, err := c.sandboxes.SandboxDir(sb.ID); err == nil {
+			return filepath.Dir(sbDir)
+		}
+	}
+	return ""
 }
 
 // Exec runs a synchronous command inside a running sandbox container.
@@ -321,28 +788,34 @@ func (c *Controller) Exec(ctx context.Context, sandboxID string, opts ExecOption
 	return c.driver.Exec(ctx, opts)
 }
 
-// HandleLifecycle implements sandbox.LifecycleHandler for POST /v1/sandboxes/{id}:start and :stop.
+// HandleLifecycle implements sandbox.LifecycleHandler for POST /v1/sandboxes/{id}:start|stop|restart|pause|resume.
 func (c *Controller) HandleLifecycle(w http.ResponseWriter, r *http.Request, sandboxID, action string) {
+	var (
+		sb  *sandbox.Sandbox
+		err error
+	)
 	switch action {
 	case "start":
-		sb, err := c.Start(r.Context(), sandboxID)
-		if err != nil {
-			writeControllerError(w, r, err)
-			return
-		}
-		api.WriteJSON(w, http.StatusOK, sb)
+		sb, err = c.Start(r.Context(), sandboxID)
 	case "stop":
-		sb, err := c.Stop(r.Context(), sandboxID)
-		if err != nil {
-			writeControllerError(w, r, err)
-			return
-		}
-		api.WriteJSON(w, http.StatusOK, sb)
+		sb, err = c.Stop(r.Context(), sandboxID)
+	case "restart":
+		sb, err = c.Restart(r.Context(), sandboxID)
+	case "pause":
+		sb, err = c.Pause(r.Context(), sandboxID)
+	case "resume":
+		sb, err = c.Resume(r.Context(), sandboxID)
 	default:
 		api.WriteError(w, r, http.StatusNotImplemented, "not_implemented", "lifecycle action not yet wired", map[string]string{
 			"action": action,
 		})
+		return
 	}
+	if err != nil {
+		writeControllerError(w, r, err)
+		return
+	}
+	api.WriteJSON(w, http.StatusOK, sb)
 }
 
 func (c *Controller) upsertRuntimeRecord(ctx context.Context, sandboxID, bundleDir, pidFile, consoleLog string, pid int, status ContainerStatus, nowNS int64) error {
@@ -367,6 +840,23 @@ func (c *Controller) upsertRuntimeRecord(ctx context.Context, sandboxID, bundleD
 func (c *Controller) deleteRuntimeRecord(ctx context.Context, sandboxID string) error {
 	_, err := c.db.DB().ExecContext(ctx, `DELETE FROM runtime_containers WHERE sandbox_id = ?`, sandboxID)
 	return err
+}
+
+func (c *Controller) listRuntimeRecordIDs(ctx context.Context) ([]string, error) {
+	rows, err := c.db.DB().QueryContext(ctx, `SELECT sandbox_id FROM runtime_containers`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func writeControllerError(w http.ResponseWriter, r *http.Request, err error) {

@@ -522,7 +522,7 @@ paths:
 
   /v1/sandboxes/{id}:stop:
     post:
-      summary: Stop a running sandbox
+      summary: Stop a running or paused sandbox
       parameters:
         - name: id
           in: path
@@ -532,6 +532,69 @@ paths:
       responses:
         "200":
           description: Stopped sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}:restart:
+    post:
+      summary: Restart a sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Restarted sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}:pause:
+    post:
+      summary: Pause (cgroup freeze) a running sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paused sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}:resume:
+    post:
+      summary: Resume (cgroup thaw) a paused sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Resumed running sandbox
           content:
             application/json:
               schema:
@@ -1098,6 +1161,20 @@ components:
           $ref: "#/components/schemas/SandboxHooks"
         state:
           type: string
+          enum:
+            - creating
+            - stopped
+            - starting
+            - running
+            - pausing
+            - paused
+            - stopping
+            - evicting
+            - cold
+            - hydrating
+            - deleting
+            - deleted
+            - error
         userns_slot:
           type: integer
           format: int64

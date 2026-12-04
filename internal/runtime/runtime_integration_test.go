@@ -5,6 +5,7 @@ package runtime_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -458,5 +460,387 @@ func TestS3ALiveDaemonSandboxLifecycleVM(t *testing.T) {
 	if _, err := cli.DeleteSandbox(ctx, sb.ID, true); err != nil {
 		t.Fatalf("DeleteSandbox purge: %v", err)
 	}
+	h.AssertClean(t)
+}
+
+func resolveGoBinary() string {
+	if p, err := exec.LookPath("go"); err == nil {
+		return p
+	}
+	return "/usr/local/go/bin/go"
+}
+
+func TestLifecyclePauseResumeRestartAndReconcileKill9VM(t *testing.T) {
+	h := testharness.Require(t)
+	if _, err := os.Stat(filepath.Join(cachedUbuntuDataDir, "images", "ubuntu-24.04", "1.0.1.json")); err != nil {
+		t.Skipf("cached ubuntu-24.04@1.0.1 image not present at %s: %v", cachedUbuntuDataDir, err)
+	}
+
+	ctx := context.Background()
+	dataDir := os.Getenv("STRATA_DATA_DIR")
+	if dataDir == "" {
+		dataDir = "/var/lib/strata"
+	}
+	if err := os.MkdirAll(filepath.Join(dataDir, "tmp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	workRoot, err := os.MkdirTemp(filepath.Join(dataDir, "tmp"), "itest-s036-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(workRoot, 0o711)
+
+	layersDst := filepath.Join(workRoot, "layers")
+	imagesDst := filepath.Join(workRoot, "images")
+	tmpDst := filepath.Join(workRoot, "tmp")
+	rtRoot := filepath.Join(workRoot, "runtime")
+	for _, d := range []struct {
+		path string
+		mode os.FileMode
+	}{
+		{layersDst, 0o755},
+		{imagesDst, 0o755},
+		{tmpDst, 0o700},
+		{rtRoot, 0o700},
+	} {
+		if mkErr := os.MkdirAll(d.path, d.mode); mkErr != nil {
+			t.Fatal(mkErr)
+		}
+		_ = os.Chmod(d.path, d.mode)
+	}
+
+	if err := syscall.Mount(filepath.Join(cachedUbuntuDataDir, "layers"), layersDst, "", syscall.MS_BIND, ""); err != nil {
+		t.Fatalf("bind mount layers: %v", err)
+	}
+	if err := syscall.Mount("", layersDst, "", syscall.MS_BIND|syscall.MS_REMOUNT|syscall.MS_RDONLY, ""); err != nil {
+		_ = syscall.Unmount(layersDst, syscall.MNT_DETACH)
+		t.Fatalf("remount ro layers: %v", err)
+	}
+	if err := syscall.Mount(filepath.Join(cachedUbuntuDataDir, "images"), imagesDst, "", syscall.MS_BIND, ""); err != nil {
+		_ = syscall.Unmount(layersDst, syscall.MNT_DETACH)
+		t.Fatalf("bind mount images: %v", err)
+	}
+	if err := syscall.Mount("", imagesDst, "", syscall.MS_BIND|syscall.MS_REMOUNT|syscall.MS_RDONLY, ""); err != nil {
+		_ = syscall.Unmount(imagesDst, syscall.MNT_DETACH)
+		_ = syscall.Unmount(layersDst, syscall.MNT_DETACH)
+		t.Fatalf("remount ro images: %v", err)
+	}
+
+	sockPath := filepath.Join(workRoot, "strata.sock")
+	cfgPath := filepath.Join(workRoot, "config.yaml")
+	cfgYAML := fmt.Sprintf("data_dir: %s\nlisten:\n  unix: %s\n  unix_group: \"\"\nruntime:\n  driver: crun\n  root: %s\nquota:\n  mode: soft-du\n",
+		workRoot, sockPath, rtRoot)
+	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build real stratad binary for crash-recovery subprocess testing.
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stratadBin := filepath.Join(t.TempDir(), "stratad")
+	// #nosec G204 -- controlled test build of cmd/stratad
+	buildCmd := exec.CommandContext(ctx, resolveGoBinary(), "build", "-o", stratadBin, "./cmd/stratad")
+	buildCmd.Dir = repoRoot
+	if buildOut, bErr := buildCmd.CombinedOutput(); bErr != nil {
+		t.Fatalf("build stratad failed: %v\n%s", bErr, string(buildOut))
+	}
+
+	var (
+		procMu     sync.Mutex
+		activeProc *exec.Cmd
+		activeWait chan error
+	)
+	daemonLogPath := filepath.Join(workRoot, "stratad.log")
+	cli, err := client.New(client.Options{Host: sockPath, Timeout: 30 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stopDaemon := func(sig syscall.Signal) {
+		procMu.Lock()
+		cmd := activeProc
+		waitCh := activeWait
+		activeProc = nil
+		activeWait = nil
+		procMu.Unlock()
+		if cmd == nil || cmd.Process == nil {
+			return
+		}
+		_ = cmd.Process.Signal(sig)
+		select {
+		case <-waitCh:
+		case <-time.After(10 * time.Second):
+			_ = cmd.Process.Kill()
+			<-waitCh
+		}
+	}
+
+	startDaemon := func() {
+		logF, oErr := os.OpenFile(daemonLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if oErr != nil {
+			t.Fatal(oErr)
+		}
+		// #nosec G204 -- running freshly built stratad binary with controlled test config
+		cmd := exec.Command(stratadBin, "-config", cfgPath)
+		cmd.Stdout = logF
+		cmd.Stderr = logF
+		if sErr := cmd.Start(); sErr != nil {
+			_ = logF.Close()
+			t.Fatalf("start stratad: %v", sErr)
+		}
+		waitCh := make(chan error, 1)
+		go func() {
+			waitCh <- cmd.Wait()
+			_ = logF.Close()
+		}()
+		procMu.Lock()
+		activeProc = cmd
+		activeWait = waitCh
+		procMu.Unlock()
+
+		deadline := time.Now().Add(20 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, rErr := cli.Readyz(ctx); rErr == nil {
+				return
+			}
+			select {
+			case wErr := <-waitCh:
+				logRaw, _ := os.ReadFile(daemonLogPath)
+				t.Fatalf("stratad exited prematurely (%v):\n%s", wErr, string(logRaw))
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		logRaw, _ := os.ReadFile(daemonLogPath)
+		t.Fatalf("timed out waiting for stratad /readyz:\n%s", string(logRaw))
+	}
+
+	drv, err := runtime.NewCrunRuncDriver(runtime.CrunRuncOptions{
+		Driver:  runtime.DriverCrun,
+		RootDir: rtRoot,
+		Timeout: 15 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var createdIDs []string
+	unmountImageBinds := func() {
+		_ = syscall.Unmount(imagesDst, 0)
+		_ = syscall.Unmount(imagesDst, syscall.MNT_DETACH)
+		_ = syscall.Unmount(layersDst, 0)
+		_ = syscall.Unmount(layersDst, syscall.MNT_DETACH)
+	}
+	t.Cleanup(func() {
+		stopDaemon(syscall.SIGTERM)
+		for _, id := range createdIDs {
+			_ = drv.Kill(context.Background(), id, syscall.SIGKILL)
+			_ = drv.Delete(context.Background(), id, true)
+		}
+		unmountImageBinds()
+		_ = os.RemoveAll(workRoot)
+	})
+
+	startDaemon()
+
+	// 1. Create & start sb1, then exercise Pause, Resume, and Restart.
+	sb1, err := cli.CreateSandbox(ctx, client.CreateSandboxRequest{
+		OwnerID:  "u_s036",
+		Name:     "s036-survive",
+		Username: "alice",
+		Image:    "ubuntu-24.04@1.0.1",
+	})
+	if err != nil {
+		t.Fatalf("CreateSandbox(sb1): %v", err)
+	}
+	createdIDs = append(createdIDs, sb1.ID)
+
+	if started, sErr := cli.StartSandbox(ctx, sb1.ID); sErr != nil || started.State != string(sandbox.StateRunning) {
+		t.Fatalf("StartSandbox(sb1) = %+v, err=%v", started, sErr)
+	}
+	stInitial, err := drv.State(ctx, sb1.ID)
+	if err != nil || stInitial.PID <= 0 {
+		t.Fatalf("drv.State(sb1) initial = %+v, err=%v", stInitial, err)
+	}
+
+	paused, err := cli.PauseSandbox(ctx, sb1.ID)
+	if err != nil || paused.State != string(sandbox.StatePaused) {
+		t.Fatalf("PauseSandbox(sb1) = %+v, err=%v", paused, err)
+	}
+	freezeRaw, err := os.ReadFile(filepath.Join("/sys/fs/cgroup/strata.slice", sb1.ID+".scope", "cgroup.freeze"))
+	if err != nil || strings.TrimSpace(string(freezeRaw)) != "1" {
+		t.Fatalf("cgroup.freeze while paused = %q (err=%v), want 1", string(freezeRaw), err)
+	}
+
+	resumed, err := cli.ResumeSandbox(ctx, sb1.ID)
+	if err != nil || resumed.State != string(sandbox.StateRunning) {
+		t.Fatalf("ResumeSandbox(sb1) = %+v, err=%v", resumed, err)
+	}
+	freezeRaw, err = os.ReadFile(filepath.Join("/sys/fs/cgroup/strata.slice", sb1.ID+".scope", "cgroup.freeze"))
+	if err != nil || strings.TrimSpace(string(freezeRaw)) != "0" {
+		t.Fatalf("cgroup.freeze after resume = %q (err=%v), want 0", string(freezeRaw), err)
+	}
+
+	restarted, err := cli.RestartSandbox(ctx, sb1.ID)
+	if err != nil || restarted.State != string(sandbox.StateRunning) {
+		t.Fatalf("RestartSandbox(sb1) = %+v, err=%v", restarted, err)
+	}
+	stAfterRestart, err := drv.State(ctx, sb1.ID)
+	if err != nil || stAfterRestart.PID <= 0 || stAfterRestart.PID == stInitial.PID {
+		t.Fatalf("expected new container PID after restart: before=%d after=%+v (err=%v)", stInitial.PID, stAfterRestart, err)
+	}
+
+	// 2. Create sb2, catch stratad mid-start using state.json watcher, and kill -9 stratad.
+	sb2, err := cli.CreateSandbox(ctx, client.CreateSandboxRequest{
+		OwnerID:  "u_s036",
+		Name:     "s036-midstart",
+		Username: "bob",
+		Image:    "ubuntu-24.04@1.0.1",
+	})
+	if err != nil {
+		t.Fatalf("CreateSandbox(sb2): %v", err)
+	}
+	createdIDs = append(createdIDs, sb2.ID)
+
+	sb2StatePath := filepath.Join(workRoot, "sandboxes", sb2.ID, "state.json")
+	startErrCh := make(chan error, 1)
+	go func() {
+		_, sErr := cli.StartSandbox(ctx, sb2.ID)
+		startErrCh <- sErr
+	}()
+
+	caughtStarting := false
+	pollDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(pollDeadline) {
+		raw, rErr := os.ReadFile(sb2StatePath)
+		if rErr == nil {
+			var sf struct {
+				State string `json:"state"`
+			}
+			if json.Unmarshal(raw, &sf) == nil && sf.State == string(sandbox.StateStarting) {
+				caughtStarting = true
+				time.Sleep(25 * time.Millisecond) // allow overlay/cgroup/create work to begin before SIGKILL
+				break
+			}
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if !caughtStarting {
+		t.Fatalf("did not observe sb2 transitioning into starting before timeout")
+	}
+
+	stopDaemon(syscall.SIGKILL)
+	<-startErrCh
+
+	// Surviving sb1 container must still be running across stratad SIGKILL!
+	stWhileDead, err := drv.State(ctx, sb1.ID)
+	if err != nil || stWhileDead.Status != runtime.StatusRunning || stWhileDead.PID != stAfterRestart.PID {
+		t.Fatalf("sb1 did not survive daemon SIGKILL: %+v (err=%v)", stWhileDead, err)
+	}
+
+	// 3. Restart stratad: startup Reconcile must keep sb1 alive and unwind sb2 cleanly to stopped.
+	startDaemon()
+
+	sb1Got, err := cli.GetSandbox(ctx, sb1.ID)
+	if err != nil || sb1Got.State != string(sandbox.StateRunning) {
+		t.Fatalf("sb1 after restart = %+v (err=%v), want running", sb1Got, err)
+	}
+	var outBuf bytes.Buffer
+	execRes, err := drv.Exec(ctx, runtime.ExecOptions{
+		ContainerID: sb1.ID,
+		Args:        []string{"/usr/bin/id"},
+		Stdout:      &outBuf,
+	})
+	if err != nil || execRes.ExitCode != 0 || !strings.Contains(outBuf.String(), "uid=0(root)") {
+		t.Fatalf("exec on surviving sb1 failed: res=%+v err=%v out=%q", execRes, err, outBuf.String())
+	}
+
+	// sb2 must have unwound back to stopped with zero leaked mounts, cgroup scopes, or containers.
+	sb2Got, err := cli.GetSandbox(ctx, sb2.ID)
+	if err != nil || sb2Got.State != string(sandbox.StateStopped) {
+		t.Fatalf("sb2 after kill-9 reconcile = %+v (err=%v), want stopped", sb2Got, err)
+	}
+	if _, err := drv.State(ctx, sb2.ID); !errors.Is(err, runtime.ErrNotFound) {
+		t.Fatalf("expected no leftover container for sb2 after reconcile, got err=%v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join("/sys/fs/cgroup/strata.slice", sb2.ID+".scope")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected no leftover cgroup scope for sb2 after reconcile, statErr=%v", statErr)
+	}
+	if miRaw, mErr := os.ReadFile("/proc/self/mountinfo"); mErr == nil {
+		if strings.Contains(string(miRaw), sb2.ID) {
+			t.Fatalf("found leaked mounts for sb2 in /proc/self/mountinfo after reconcile")
+		}
+	}
+
+	// Verify surviving sb1 still responds normally to daemon Pause/Resume after recovery.
+	if _, err := cli.PauseSandbox(ctx, sb1.ID); err != nil {
+		t.Fatalf("PauseSandbox on recovered sb1 failed: %v", err)
+	}
+	if _, err := cli.ResumeSandbox(ctx, sb1.ID); err != nil {
+		t.Fatalf("ResumeSandbox on recovered sb1 failed: %v", err)
+	}
+
+	// 4. Start sb2 normally, kill its container externally, restart daemon -> reconcile emits sandbox.crashed.
+	if started, err := cli.StartSandbox(ctx, sb2.ID); err != nil || started.State != string(sandbox.StateRunning) {
+		t.Fatalf("recovery StartSandbox(sb2) failed: %+v, err=%v", started, err)
+	}
+	if err := drv.Kill(ctx, sb2.ID, syscall.SIGKILL); err != nil {
+		t.Fatalf("external drv.Kill(sb2): %v", err)
+	}
+	exitDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(exitDeadline) {
+		st, sErr := drv.State(ctx, sb2.ID)
+		if sErr != nil || st.Status == runtime.StatusStopped {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	stopDaemon(syscall.SIGTERM)
+	startDaemon()
+
+	sb2Crashed, err := cli.GetSandbox(ctx, sb2.ID)
+	if err != nil || sb2Crashed.State != string(sandbox.StateStopped) {
+		t.Fatalf("sb2 after external kill reconcile = %+v (err=%v), want stopped", sb2Crashed, err)
+	}
+	if _, err := drv.State(ctx, sb2.ID); !errors.Is(err, runtime.ErrNotFound) {
+		t.Fatalf("expected crashed sb2 container deleted by reconcile, got err=%v", err)
+	}
+
+	sseCtx, sseCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer sseCancel()
+	crashedSeen := false
+	errStop := errors.New("found crashed event")
+	streamErr := cli.StreamEvents(sseCtx, client.EventStreamOptions{
+		HasAfter:   true,
+		AfterSeq:   0,
+		SandboxID:  sb2.ID,
+		TypePrefix: events.EventSandboxCrashed,
+	}, func(ev client.Event) error {
+		if ev.Type == events.EventSandboxCrashed && ev.SandboxID == sb2.ID {
+			crashedSeen = true
+			return errStop
+		}
+		return nil
+	})
+	if !crashedSeen && !errors.Is(streamErr, errStop) {
+		t.Fatalf("expected sandbox.crashed SSE event for sb2, got streamErr=%v", streamErr)
+	}
+
+	// 5. Clean teardown: stop & purge both sandboxes, shut down daemon cleanly, unmount image binds, assert zero leaks.
+	if _, err := cli.StopSandbox(ctx, sb1.ID); err != nil {
+		t.Fatalf("StopSandbox(sb1): %v", err)
+	}
+	for _, id := range []string{sb1.ID, sb2.ID} {
+		if _, err := cli.DeleteSandbox(ctx, id, true); err != nil {
+			t.Fatalf("DeleteSandbox(%s): %v", id, err)
+		}
+	}
+	createdIDs = nil
+
+	stopDaemon(syscall.SIGTERM)
+	unmountImageBinds()
+	_ = os.RemoveAll(workRoot)
 	h.AssertClean(t)
 }
