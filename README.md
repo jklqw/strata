@@ -2,7 +2,7 @@
 
 **Strata** is a single-host Linux sandbox engine that creates many persistent Ubuntu sandboxes from one shared, read-only base image, stores per-sandbox system diffs and `/home/<username>` directories separately, enforces per-sandbox resource limits, reports per-sandbox usage, and backs up state as encrypted, deduplicated checkpoints in a pluggable `BlobStore`.
 
-> **Status:** Active development (Phase S2 — images & layers). See [`docs/images.md`](docs/images.md) and [`.agent/memory/PROGRESS.md`](.agent/memory/PROGRESS.md) for current progress.
+> **Status:** Active development (Phase S3 — sandbox runtime). See [`docs/runtime.md`](docs/runtime.md), [`docs/cli.md`](docs/cli.md), and [`.agent/memory/PROGRESS.md`](.agent/memory/PROGRESS.md) for current progress.
 
 ## Architecture Overview
 
@@ -25,21 +25,22 @@
 - OCI runtime (`crun` / `runc` / `runsc`), `nftables`, `iproute2` (`tc`)
 - Sized RAM/disk for target sandbox density (evaluated in Phase S0)
 
-## Quick Start *(Target Workflow — Under Construction)*
+## Quick Start *(Under Active Development)*
 
 ```bash
-# 1. Install dependencies and verify host capabilities
+# 1. Verify host capabilities
 strata doctor
-# 2. Prepare data directory and install daemon
-# 3. Build base image
+# 2. Build base image
 strata image build ubuntu-24.04
-# 4. Create, start, and enter a sandbox
-strata create --owner demo --username alice --name box1
-strata start box1
-strata shell box1
-# 5. Checkpoint and stop
-strata checkpoint create box1
-strata stop box1
+# 3. Create, start, and enter a sandbox
+strata create --owner demo --username alice --name box1 --start
+strata exec <sandbox-id> -- id
+strata shell <sandbox-id>
+# 4. Inspect, pause/resume, list ports, stop, and remove
+strata inspect <sandbox-id>
+strata ports <sandbox-id>
+strata stop <sandbox-id>
+strata rm --purge <sandbox-id>
 ```
 
 ## Configuration
