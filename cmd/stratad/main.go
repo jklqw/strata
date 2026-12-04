@@ -28,6 +28,7 @@ import (
 	stratanet "github.com/jklqw/strata/internal/net"
 	"github.com/jklqw/strata/internal/nft"
 	"github.com/jklqw/strata/internal/overlay"
+	stratapty "github.com/jklqw/strata/internal/pty"
 	"github.com/jklqw/strata/internal/runtime"
 	"github.com/jklqw/strata/internal/sandbox"
 	"github.com/jklqw/strata/internal/store"
@@ -265,6 +266,17 @@ func run(args []string) error {
 		return fmt.Errorf("init exec service: %w", err)
 	}
 
+	ptySvc, err := stratapty.NewService(stratapty.Options{
+		Sandboxes: sbxMgr,
+		Runner:    rtCtrl,
+		Logger:    logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init pty service: %w", err)
+	}
+	rtCtrl.RegisterStopHook(ptySvc.CloseSandbox)
+	defer func() { _ = ptySvc.Close(context.Background()) }()
+
 	srv, err := api.NewServer(api.ServerOptions{
 		Config:     cfg,
 		Logger:     logger,
@@ -289,6 +301,7 @@ func run(args []string) error {
 			LifecycleHandler: rtCtrl.HandleLifecycle,
 		})
 		strataexec.RegisterRoutes(mux, execSvc)
+		stratapty.RegisterRoutes(mux, ptySvc)
 	})
 	if err := srv.Start(); err != nil {
 		return fmt.Errorf("start api server: %w", err)
@@ -302,6 +315,10 @@ func run(args []string) error {
 
 	<-ctx.Done()
 	logger.Info("stratad shutting down")
+
+	ptyCloseCtx, ptyCloseCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = ptySvc.Close(ptyCloseCtx)
+	ptyCloseCancel()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

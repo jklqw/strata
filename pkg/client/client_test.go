@@ -213,3 +213,30 @@ func TestClientExec(t *testing.T) {
 		t.Fatalf("unexpected Exec result: out=%q err=%q code=%d", res.Stdout, res.Stderr, res.ExitCode)
 	}
 }
+
+func TestClientDialTerminal(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/sandboxes/sbx_1/terminal", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("cols") != "90" {
+			http.Error(w, `{"code":"bad_cols","message":"expected 90","request_id":"req_1"}`, http.StatusBadRequest)
+			return
+		}
+		http.Error(w, `{"code":"too_many_sessions","message":"cap reached","request_id":"req_2"}`, http.StatusTooManyRequests)
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	c, err := client.New(client.Options{Host: ts.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.DialTerminal(t.Context(), "sbx_1", client.TerminalOptions{Cols: 90, Rows: 30}); err == nil {
+		t.Fatal("expected APIError on 429 terminal upgrade")
+	} else {
+		var apiErr *client.APIError
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTooManyRequests || apiErr.Code != "too_many_sessions" {
+			t.Fatalf("expected 429 too_many_sessions APIError, got %v", err)
+		}
+	}
+}

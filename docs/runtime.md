@@ -34,3 +34,14 @@ Strata drives `crun` (default, ADR-0001) or `runc` directly using argument vecto
 - **Process-tree cleanup:** `CrunRuncDriver.Exec` passes `--pid-file` to `crun`/`runc exec` and on timeout or client disconnect walks container-PID-namespace-verified descendants in `/proc` (`killExecTree`, never signaling `strata-init` PID 1) alongside killing the runtime process group so backgrounded child processes cannot leak inside the sandbox.
 - **Activity tracking:** Exec invocations update `sandboxes.last_activity_at` (`TouchActivity`) for downstream idle detection.
 
+## Interactive WebSocket Terminal (`GET /v1/sandboxes/{id}/terminal`)
+
+`internal/pty` exposes `GET /v1/sandboxes/{id}/terminal` over WebSocket (`github.com/coder/websocket`):
+
+- **Console-socket PTY allocation:** `CrunRuncDriver.ExecPTY` runs `crun`/`runc exec --tty --console-socket <sock> --pid-file <pidfile>` inside a private `0700` temp directory and receives the container PTY master file descriptor over `AF_UNIX` `SCM_RIGHTS`.
+- **Protocol frames:**
+  - Client → Server: `data` (base64 `data` or `text`, or binary WebSocket frames), `resize` (`cols` 1..1000, `rows` 1..500 via `TIOCSWINSZ`), `signal` (strictly allow-listed `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`, `SIGSTOP`, `SIGCONT`, `SIGWINCH`, `SIGKILL`), and `ping`.
+  - Server → Client: `ready` (`session_id`, negotiated `cols`/`rows`, `reattached`), `data` (with `replay: true` when reattaching buffered output), `pong`, `error`, and `exit`.
+- **Signal isolation:** Signals query `TIOCGPGRP` on the PTY master and target the foreground process group (so `SIGINT` interrupts a foreground command like `sleep` without killing the interactive shell), strictly after checking `/proc/<target>/ns/pid == /proc/<initPID>/ns/pid` and refusing PID 1 (`strata-init`).
+- **Session grace & caps:** Detached PTY processes survive WebSocket disconnects for `session_grace_s` (default `60s`, configurable up to `600s`) with a 256 KiB output replay ring buffer, while enforcing per-sandbox concurrent session limits (`4` default → HTTP `429`), token-bucket input/output rate limits, debounced `last_activity_at` updates, and immediate teardown via `Controller.RegisterStopHook` when a sandbox stops.
+

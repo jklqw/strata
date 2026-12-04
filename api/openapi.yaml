@@ -643,6 +643,85 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /v1/sandboxes/{id}/terminal:
+    get:
+      summary: Open or reattach an interactive WebSocket PTY terminal inside a running sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: session_id
+          in: query
+          required: false
+          description: Existing terminal session ID to reattach within session_grace_s
+          schema:
+            type: string
+        - name: cols
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 80
+        - name: rows
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 24
+        - name: user
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: cwd
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: term
+          in: query
+          required: false
+          schema:
+            type: string
+            default: xterm-256color
+        - name: session_grace_s
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 600
+            default: 60
+        - name: cmd
+          in: query
+          required: false
+          description: Optional command argv (repeatable, defaults to ["/bin/bash"])
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        "101":
+          description: WebSocket upgraded stream carrying TerminalClientMessage / TerminalServerMessage JSON frames
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          description: Maximum concurrent terminal sessions reached for this sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
 components:
   securitySchemes:
     mTLS:
@@ -1289,6 +1368,68 @@ components:
           type: integer
         timed_out:
           type: boolean
+        code:
+          type: string
+        message:
+          type: string
+        ts:
+          type: string
+          format: date-time
+
+    TerminalClientMessage:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+      properties:
+        type:
+          type: string
+          enum: [data, resize, signal, ping]
+        data:
+          type: string
+          format: byte
+        text:
+          type: string
+        cols:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        rows:
+          type: integer
+          minimum: 1
+          maximum: 500
+        signal:
+          type: string
+          enum: [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGSTOP, SIGCONT, SIGWINCH, SIGKILL]
+        id:
+          type: string
+
+    TerminalServerMessage:
+      type: object
+      required:
+        - type
+        - ts
+      properties:
+        type:
+          type: string
+          enum: [ready, data, pong, exit, error]
+        session_id:
+          type: string
+        cols:
+          type: integer
+        rows:
+          type: integer
+        reattached:
+          type: boolean
+        data:
+          type: string
+          format: byte
+        replay:
+          type: boolean
+        exit_code:
+          type: integer
+        id:
+          type: string
         code:
           type: string
         message:

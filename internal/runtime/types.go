@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"syscall"
 )
 
@@ -58,6 +59,28 @@ type ExecResult struct {
 	ExitCode int
 }
 
+// PTYOptions parameterizes interactive OCI runtime exec over a pseudo-terminal.
+type PTYOptions struct {
+	ContainerID string
+	Args        []string
+	Env         []string
+	Cwd         string
+	User        string
+	Cols        uint16
+	Rows        uint16
+}
+
+// PTYSession represents a running container process attached to a host PTY master descriptor.
+type PTYSession interface {
+	Master() *os.File
+	PID() int
+	InitPID() int
+	Signal(sig syscall.Signal) error
+	Resize(cols, rows uint16) error
+	Wait() (ExecResult, error)
+	Close() error
+}
+
 // ContainerState represents parsed OCI `<runtime> state <id>` output.
 type ContainerState struct {
 	OCIVersion  string            `json:"ociVersion"`
@@ -81,4 +104,9 @@ type Driver interface {
 	State(ctx context.Context, containerID string) (*ContainerState, error)
 	List(ctx context.Context) ([]ContainerState, error)
 	Exec(ctx context.Context, opts ExecOptions) (ExecResult, error)
+}
+
+// PTYDriver is optionally implemented by runtime Drivers supporting interactive console-socket exec.
+type PTYDriver interface {
+	ExecPTY(ctx context.Context, opts PTYOptions) (PTYSession, error)
 }

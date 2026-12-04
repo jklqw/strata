@@ -106,3 +106,24 @@ func directChildPIDs(pid int) []int {
 	}
 	return children
 }
+
+// signalProcessVerified sends sig to targetPID (or -targetPID when pgrp is true) only after verifying
+// targetPID is alive inside the same PID namespace as initPID and never equals initPID.
+func signalProcessVerified(targetPID, initPID int, pgrp bool, sig syscall.Signal) error {
+	if targetPID <= 1 || initPID <= 1 || targetPID == initPID {
+		return os.ErrInvalid
+	}
+	initNS, err := os.Readlink("/proc/" + strconv.Itoa(initPID) + "/ns/pid")
+	if err != nil || initNS == "" {
+		return err
+	}
+	targetNS, err := os.Readlink("/proc/" + strconv.Itoa(targetPID) + "/ns/pid")
+	if err != nil || targetNS != initNS {
+		return syscall.EPERM
+	}
+	dest := targetPID
+	if pgrp {
+		dest = -targetPID
+	}
+	return syscall.Kill(dest, sig)
+}

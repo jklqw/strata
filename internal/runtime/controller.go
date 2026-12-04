@@ -90,6 +90,9 @@ type Controller struct {
 	locks       map[string]*sync.Mutex
 	reconcileMu sync.Mutex
 
+	stopHooksMu sync.Mutex
+	stopHooks   []func(sandboxID string)
+
 	loopMu   sync.Mutex
 	wg       sync.WaitGroup
 	closed   bool
@@ -393,6 +396,8 @@ func (c *Controller) stopLocked(ctx context.Context, sandboxID string) (*sandbox
 		}
 		curState = updated.State
 	}
+
+	c.runStopHooks(sandboxID)
 
 	if c.cgroups != nil {
 		c.cgroups.UnwatchOOM(sandboxID)
@@ -775,7 +780,27 @@ func (c *Controller) RunReconcileLoop(ctx context.Context, interval time.Duratio
 	}()
 }
 
+// RegisterStopHook registers a callback invoked whenever a sandbox is stopped or cleaned up.
+func (c *Controller) RegisterStopHook(fn func(sandboxID string)) {
+	if fn == nil {
+		return
+	}
+	c.stopHooksMu.Lock()
+	c.stopHooks = append(c.stopHooks, fn)
+	c.stopHooksMu.Unlock()
+}
+
+func (c *Controller) runStopHooks(sandboxID string) {
+	c.stopHooksMu.Lock()
+	hooks := append([]func(string){}, c.stopHooks...)
+	c.stopHooksMu.Unlock()
+	for _, fn := range hooks {
+		fn(sandboxID)
+	}
+}
+
 func (c *Controller) cleanupSandboxResources(ctx context.Context, sandboxID, sbDir string) {
+	c.runStopHooks(sandboxID)
 	if c.cgroups != nil {
 		c.cgroups.UnwatchOOM(sandboxID)
 		_ = c.cgroups.Thaw(ctx, sandboxID)
@@ -855,6 +880,43 @@ func (c *Controller) Exec(ctx context.Context, sandboxID string, opts ExecOption
 		backoff *= 2
 	}
 	return ExecResult{}, fmt.Errorf("exec %s: exhausted retries", sandboxID)
+}
+
+// ExecPTY starts an interactive PTY process inside a running sandbox after verifying runtime readiness.
+func (c *Controller) ExecPTY(ctx context.Context, sandboxID string, opts PTYOptions) (PTYSession, error) {
+	if err := sandbox.ValidateID(sandboxID); err != nil {
+		return nil, err
+	}
+	ptyDrv, ok := c.driver.(PTYDriver)
+	if !ok {
+		return nil, fmt.Errorf("%w: runtime driver %s does not support interactive PTY", ErrInvalidConfig, c.driver.Name())
+	}
+	if err := c.waitForExecReady(ctx, sandboxID); err != nil {
+		return nil, err
+	}
+	opts.ContainerID = sandboxID
+
+	const maxAttempts = 4
+	backoff := 25 * time.Millisecond
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		sess, err := ptyDrv.ExecPTY(ctx, opts)
+		if err == nil || !errors.Is(err, ErrTransient) {
+			return sess, err
+		}
+		if attempt == maxAttempts || ctx.Err() != nil {
+			return nil, err
+		}
+		if rErr := c.waitForExecReady(ctx, sandboxID); rErr != nil {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(backoff):
+		}
+		backoff *= 2
+	}
+	return nil, fmt.Errorf("exec pty %s: exhausted retries", sandboxID)
 }
 
 func (c *Controller) waitForExecReady(ctx context.Context, sandboxID string) error {
