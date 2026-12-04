@@ -53,6 +53,7 @@ type BundleInput struct {
 	NetnsPath    string
 	CgroupsPath  string
 	DNSServers   []string
+	Sysctl       map[string]string
 	Seccomp      *Seccomp
 }
 
@@ -274,6 +275,7 @@ func BuildSpec(in BundleInput) (*Spec, error) {
 			Namespaces:    namespaces,
 			CgroupsPath:   strings.TrimSpace(in.CgroupsPath),
 			Resources:     resources,
+			Sysctl:        cloneSysctl(in.Sysctl),
 			MaskedPaths:   DefaultMaskedPaths(),
 			ReadonlyPaths: DefaultReadonlyPaths(),
 			Seccomp:       seccomp,
@@ -412,7 +414,23 @@ func validateBundleInput(in *BundleInput) error {
 	if in.CgroupsPath != "" && strings.Contains(in.CgroupsPath, "..") {
 		return fmt.Errorf("%w: invalid cgroupsPath %q", ErrInvalidBundleInput, in.CgroupsPath)
 	}
+	for k, v := range in.Sysctl {
+		if strings.TrimSpace(k) == "" || strings.ContainsAny(k, "\x00\r\n") || strings.ContainsAny(v, "\x00\r\n") {
+			return fmt.Errorf("%w: invalid sysctl entry %q", ErrInvalidBundleInput, k)
+		}
+	}
 	return nil
+}
+
+func cloneSysctl(m map[string]string) map[string]string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
 }
 
 func resolveDNSServers(servers []string) ([]string, error) {

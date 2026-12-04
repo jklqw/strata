@@ -25,6 +25,7 @@ type Options struct {
 	Registry      *images.Registry
 	Bus           *events.Bus
 	Userns        UIDRangeAllocator
+	IPAM          IPAllocator
 	LimitsApplier LiveLimitsApplier
 }
 
@@ -35,6 +36,7 @@ type Manager struct {
 	registry      *images.Registry
 	bus           *events.Bus
 	userns        UIDRangeAllocator
+	ipam          IPAllocator
 	limitsApplier LiveLimitsApplier
 }
 
@@ -52,6 +54,7 @@ func NewManager(opts Options) (*Manager, error) {
 		registry:      opts.Registry,
 		bus:           opts.Bus,
 		userns:        opts.Userns,
+		ipam:          opts.IPAM,
 		limitsApplier: opts.LimitsApplier,
 	}, nil
 }
@@ -59,6 +62,11 @@ func NewManager(opts Options) (*Manager, error) {
 // SetUsernsAllocator sets the subid range allocator (used when wiring S031 pool after Manager creation).
 func (m *Manager) SetUsernsAllocator(alloc UIDRangeAllocator) {
 	m.userns = alloc
+}
+
+// SetIPAllocator sets the persistent IPAM allocator (used when wiring S037 net Manager).
+func (m *Manager) SetIPAllocator(alloc IPAllocator) {
+	m.ipam = alloc
 }
 
 // SetLimitsApplier sets the live cgroup limits applier (used when wiring S035 cgroup Manager).
@@ -182,6 +190,20 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 		}
 	}
 
+	var ipAddr string
+	if m.ipam != nil {
+		ipAddr, err = m.ipam.AllocateIP(ctx, sbID)
+		if err != nil {
+			rollbackUserns()
+			return nil, fmt.Errorf("allocate sandbox IP: %w", err)
+		}
+	}
+	rollbackIP := func() {
+		if ipAddr != "" && m.ipam != nil {
+			_ = m.ipam.ReleaseIP(context.WithoutCancel(ctx), sbID)
+		}
+	}
+
 	var sb *Sandbox
 	txErr := m.db.Tx(ctx, func(tx *sql.Tx) error {
 		var dup int
@@ -292,11 +314,11 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 				limits_json, idle_policy_json, env_json, hooks_json,
 				state, userns_slot, userns_uid_base, proj_id_sys, proj_id_home,
 				ip_addr, keep_alive, last_checkpoint_id, created_at, updated_at, deleted_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, '', ?, ?, NULL)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, NULL)`,
 			sbID, req.OwnerID, req.Name, req.Username, assignedUID, resolvedImage, string(tcJSON),
 			string(limitsJSON), string(idleJSON), string(envJSON), string(hooksJSON),
 			string(StateStopped), *slotPtr, uidBase, projSys, projHome,
-			keepAlive, nowNS, nowNS,
+			ipAddr, keepAlive, nowNS, nowNS,
 		); err != nil {
 			return fmt.Errorf("insert sandbox: %w", err)
 		}
@@ -318,6 +340,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 			UsernsUIDBase: uidBase,
 			ProjIDSys:     projSys,
 			ProjIDHome:    projHome,
+			IPAddr:        ipAddr,
 			KeepAlive:     req.KeepAlive,
 			CreatedAt:     now,
 			UpdatedAt:     now,
@@ -325,6 +348,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 		return nil
 	})
 	if txErr != nil {
+		rollbackIP()
 		rollbackUserns()
 		return nil, txErr
 	}
@@ -332,12 +356,14 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 	if err := ensureLayout(m.cfg.SandboxesDir(), sb.ID, sb.UsernsUIDBase, sb.UID); err != nil {
 		_ = removeSandboxDir(m.cfg.SandboxesDir(), sb.ID)
 		_, _ = m.db.DB().ExecContext(context.WithoutCancel(ctx), `DELETE FROM sandboxes WHERE id = ?`, sb.ID)
+		rollbackIP()
 		rollbackUserns()
 		return nil, fmt.Errorf("create sandbox layout: %w", err)
 	}
 	if err := m.syncDiskFiles(sb); err != nil {
 		_ = removeSandboxDir(m.cfg.SandboxesDir(), sb.ID)
 		_, _ = m.db.DB().ExecContext(context.WithoutCancel(ctx), `DELETE FROM sandboxes WHERE id = ?`, sb.ID)
+		rollbackIP()
 		rollbackUserns()
 		return nil, fmt.Errorf("write sandbox spec/state files: %w", err)
 	}
@@ -735,6 +761,11 @@ func (m *Manager) Delete(ctx context.Context, id string, purge bool) (*Sandbox, 
 		if m.userns != nil {
 			if relErr := m.userns.Release(ctx, target.ID); relErr != nil {
 				return nil, fmt.Errorf("release userns allocation on purge: %w", relErr)
+			}
+		}
+		if m.ipam != nil {
+			if ipErr := m.ipam.ReleaseIP(ctx, target.ID); ipErr != nil {
+				return nil, fmt.Errorf("release ipam allocation on purge: %w", ipErr)
 			}
 		}
 	} else {

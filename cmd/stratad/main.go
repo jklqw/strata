@@ -23,6 +23,7 @@ import (
 	"github.com/jklqw/strata/internal/jobs"
 	"github.com/jklqw/strata/internal/layers"
 	"github.com/jklqw/strata/internal/log"
+	stratanet "github.com/jklqw/strata/internal/net"
 	"github.com/jklqw/strata/internal/overlay"
 	"github.com/jklqw/strata/internal/runtime"
 	"github.com/jklqw/strata/internal/sandbox"
@@ -157,12 +158,27 @@ func run(args []string) error {
 		return fmt.Errorf("init userns pool: %w", err)
 	}
 
+	netMgr, err := stratanet.NewManager(stratanet.Options{
+		Config:       cfg,
+		DB:           st,
+		Logger:       logger,
+		SandboxesDir: cfg.SandboxesDir(),
+	})
+	if err != nil {
+		return fmt.Errorf("init network manager: %w", err)
+	}
+	if err := netMgr.InitHost(ctx); err != nil {
+		logger.Warn("host network initialization reported an error", slog.String("error", err.Error()))
+	}
+	defer func() { _ = netMgr.Close() }()
+
 	sbxMgr, err := sandbox.NewManager(sandbox.Options{
 		Config:        cfg,
 		DB:            st,
 		Registry:      imageReg,
 		Bus:           bus,
 		Userns:        usernsPool,
+		IPAM:          netMgr.IPAM(),
 		LimitsApplier: cgMgr,
 	})
 	if err != nil {
@@ -186,6 +202,7 @@ func run(args []string) error {
 		Sandboxes:    sbxMgr,
 		Overlays:     overlayMgr,
 		Cgroups:      cgMgr,
+		Net:          netMgr,
 		Driver:       rtDriver,
 		Bus:          bus,
 		Logger:       logger,

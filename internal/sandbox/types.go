@@ -188,3 +188,9 @@ type UIDRangeAllocator interface {
 type LiveLimitsApplier interface {
 	ApplyLimits(ctx context.Context, sandboxID string, limits Limits) error
 }
+
+// IPAllocator reserves and releases persistent IPv4 addresses per sandbox (S037).
+type IPAllocator interface {
+	AllocateIP(ctx context.Context, sandboxID string) (string, error)
+	ReleaseIP(ctx context.Context, sandboxID string) error
+}

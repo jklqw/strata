@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jklqw/strata/internal/api"
@@ -558,5 +560,93 @@ func TestLifecycleStateMachineAndCASTransitions(t *testing.T) {
 	// 1 create + 5 state transitions = 6 events.
 	if evCount != 6 {
 		t.Fatalf("sandbox.state_changed events = %d, want 6", evCount)
+	}
+}
+
+type fakeIPAM struct {
+	mu       sync.Mutex
+	nextOct  byte
+	assigned map[string]string
+	released []string
+}
+
+func (f *fakeIPAM) AllocateIP(_ context.Context, sandboxID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.assigned == nil {
+		f.assigned = make(map[string]string)
+		f.nextOct = 2
+	}
+	if ip, ok := f.assigned[sandboxID]; ok {
+		return ip, nil
+	}
+	ip := fmt.Sprintf("10.88.0.%d", f.nextOct)
+	f.nextOct++
+	f.assigned[sandboxID] = ip
+	return ip, nil
+}
+
+func (f *fakeIPAM) ReleaseIP(_ context.Context, sandboxID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.assigned, sandboxID)
+	f.released = append(f.released, sandboxID)
+	return nil
+}
+
+func TestIPAllocatorWiringCreateSoftDeletePurge(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	cfg := config.Default()
+	cfg.DataDir = filepath.Join(tmp, "data")
+
+	st, err := store.Open(ctx, filepath.Join(tmp, "strata.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	ipam := &fakeIPAM{}
+	mgr, err := sandbox.NewManager(sandbox.Options{
+		Config: cfg,
+		DB:     st,
+		IPAM:   ipam,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sb, err := mgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID:  "u_net",
+		Name:     "net-box",
+		Username: "alice",
+		Image:    "ubuntu-24.04@1.0.1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sb.IPAddr != "10.88.0.2" {
+		t.Fatalf("expected allocated IP 10.88.0.2, got %q", sb.IPAddr)
+	}
+
+	got, err := mgr.Get(ctx, sb.ID)
+	if err != nil || got.IPAddr != "10.88.0.2" {
+		t.Fatalf("Get after Create IPAddr = %q (err=%v), want 10.88.0.2", got.IPAddr, err)
+	}
+
+	// Soft delete must NOT release the persistent IP.
+	if _, err := mgr.Delete(ctx, sb.ID, false); err != nil {
+		t.Fatalf("soft Delete: %v", err)
+	}
+	if len(ipam.released) != 0 {
+		t.Fatalf("soft Delete released IP prematurely: %v", ipam.released)
+	}
+
+	// Hard purge MUST release the IP after removing disk state.
+	if _, err := mgr.Delete(ctx, sb.ID, true); err != nil {
+		t.Fatalf("hard Purge: %v", err)
+	}
+	if len(ipam.released) != 1 || ipam.released[0] != sb.ID {
+		t.Fatalf("expected ReleaseIP(%s) on purge, got %v", sb.ID, ipam.released)
 	}
 }

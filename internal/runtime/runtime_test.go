@@ -22,6 +22,7 @@ import (
 	"github.com/jklqw/strata/internal/events"
 	"github.com/jklqw/strata/internal/images"
 	"github.com/jklqw/strata/internal/layers"
+	stratanet "github.com/jklqw/strata/internal/net"
 	"github.com/jklqw/strata/internal/overlay"
 	"github.com/jklqw/strata/internal/runtime"
 	"github.com/jklqw/strata/internal/sandbox"
@@ -1411,5 +1412,153 @@ esac
 	h.drv.mu.Unlock()
 	if _, err := h.ctrl.Exec(ctx, sb.ID, runtime.ExecOptions{Args: []string{"/bin/id"}}); !errors.Is(err, runtime.ErrTransient) {
 		t.Fatalf("expected aborted transient error when container stopped, got %v", err)
+	}
+}
+
+type stubNetworkManager struct {
+	mu        sync.Mutex
+	setups    []string
+	teardowns []string
+	reconcile []map[string]bool
+	netnsPath string
+	dns       []string
+}
+
+func (s *stubNetworkManager) SetupSandbox(_ context.Context, sb *sandbox.Sandbox) (*stratanet.SandboxNet, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.setups = append(s.setups, sb.ID)
+	p := s.netnsPath
+	if p == "" {
+		p = "/run/netns/strata-" + sb.ID
+	}
+	dns := s.dns
+	if len(dns) == 0 {
+		dns = []string{"10.88.0.1"}
+	}
+	return &stratanet.SandboxNet{
+		SandboxID:  sb.ID,
+		NetnsName:  "strata-" + sb.ID,
+		NetnsPath:  p,
+		HostVeth:   stratanet.HostVethName(sb.ID),
+		IPAddr:     "10.88.0.2",
+		GatewayIP:  "10.88.0.1",
+		DNSServers: dns,
+	}, nil
+}
+
+func (s *stubNetworkManager) TeardownSandbox(_ context.Context, sandboxID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.teardowns = append(s.teardowns, sandboxID)
+	return nil
+}
+
+func (s *stubNetworkManager) Reconcile(_ context.Context, activeIDs map[string]bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := make(map[string]bool, len(activeIDs))
+	for k, v := range activeIDs {
+		cp[k] = v
+	}
+	s.reconcile = append(s.reconcile, cp)
+	return nil
+}
+
+func TestControllerNetworkManagerLifecycleRollbackAndReconcile(t *testing.T) {
+	ctx := context.Background()
+	netStub := &stubNetworkManager{dns: []string{"10.88.10.1"}}
+
+	// 1. Fault right after net setup triggers deterministic TeardownSandbox rollback.
+	hFault := newControllerTestHarness(t, func(step, _ string) error {
+		if step == "start.after_net" {
+			return errors.New("simulated network fault")
+		}
+		return nil
+	})
+	ctrlFault, err := runtime.NewController(runtime.ControllerOptions{
+		DB:           hFault.st,
+		Sandboxes:    hFault.sbxMgr,
+		Overlays:     hFault.ovMgr,
+		Cgroups:      hFault.cgStub,
+		Net:          netStub,
+		Driver:       hFault.drv,
+		Bus:          hFault.bus,
+		SandboxesDir: hFault.cfg.SandboxesDir(),
+		FaultHook: func(step, _ string) error {
+			if step == "start.after_net" {
+				return errors.New("simulated network fault")
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sbFault, err := hFault.sbxMgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID: "u_net_rb", Name: "net-rb", Username: "alice", Image: "ubuntu-24.04@1.0.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctrlFault.Start(ctx, sbFault.ID); err == nil {
+		t.Fatal("expected Start failure on start.after_net")
+	}
+	if !slices.Equal(netStub.setups, []string{sbFault.ID}) || !slices.Equal(netStub.teardowns, []string{sbFault.ID}) {
+		t.Fatalf("expected Setup+Teardown rollback for %s, setups=%v teardowns=%v", sbFault.ID, netStub.setups, netStub.teardowns)
+	}
+
+	// 2. Normal Start -> Stop -> Reconcile passes NetnsPath, DNSServers, and cleans up.
+	netStub2 := &stubNetworkManager{dns: []string{"10.88.20.1"}}
+	h := newControllerTestHarness(t, nil)
+	ctrl, err := runtime.NewController(runtime.ControllerOptions{
+		DB:           h.st,
+		Sandboxes:    h.sbxMgr,
+		Overlays:     h.ovMgr,
+		Cgroups:      h.cgStub,
+		Net:          netStub2,
+		Driver:       h.drv,
+		Bus:          h.bus,
+		SandboxesDir: h.cfg.SandboxesDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb, err := h.sbxMgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID: "u_net_ok", Name: "net-ok", Username: "alice", Image: "ubuntu-24.04@1.0.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctrl.Start(ctx, sb.ID); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	sbDir, _ := h.sbxMgr.SandboxDir(sb.ID)
+	cfgBytes, err := os.ReadFile(filepath.Join(sbDir, "bundle", "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cfgBytes), "/run/netns/strata-"+sb.ID) {
+		t.Fatalf("bundle config.json missing custom NetnsPath: %s", string(cfgBytes))
+	}
+	resolvBytes, err := os.ReadFile(filepath.Join(sbDir, "etc", "resolv.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(resolvBytes)) != "nameserver 10.88.20.1" {
+		t.Fatalf("etc/resolv.conf = %q, want nameserver 10.88.20.1", string(resolvBytes))
+	}
+
+	if _, err := ctrl.Stop(ctx, sb.ID); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if !slices.Equal(netStub2.teardowns, []string{sb.ID}) {
+		t.Fatalf("expected Stop to call TeardownSandbox(%s), got %v", sb.ID, netStub2.teardowns)
+	}
+	if err := ctrl.Reconcile(ctx); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if len(netStub2.reconcile) != 1 || len(netStub2.reconcile[0]) != 0 {
+		t.Fatalf("expected Net.Reconcile with empty activeIDs, got %+v", netStub2.reconcile)
 	}
 }

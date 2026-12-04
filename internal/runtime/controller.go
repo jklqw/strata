@@ -17,6 +17,7 @@ import (
 	"github.com/jklqw/strata/internal/api"
 	"github.com/jklqw/strata/internal/cgroup"
 	"github.com/jklqw/strata/internal/events"
+	stratanet "github.com/jklqw/strata/internal/net"
 	"github.com/jklqw/strata/internal/oci"
 	"github.com/jklqw/strata/internal/overlay"
 	"github.com/jklqw/strata/internal/sandbox"
@@ -37,14 +38,25 @@ type CgroupManager interface {
 	Close() error
 }
 
-var _ CgroupManager = (*cgroup.Manager)(nil)
+// NetworkManager abstracts per-sandbox host/netns L3 networking, firewalling, and shaping (implemented by *stratanet.Manager).
+type NetworkManager interface {
+	SetupSandbox(ctx context.Context, sb *sandbox.Sandbox) (*stratanet.SandboxNet, error)
+	TeardownSandbox(ctx context.Context, sandboxID string) error
+	Reconcile(ctx context.Context, activeIDs map[string]bool) error
+}
 
-// ControllerOptions configures runtime coordination across overlays, cgroups, OCI bundles, and driver.
+var (
+	_ CgroupManager  = (*cgroup.Manager)(nil)
+	_ NetworkManager = (*stratanet.Manager)(nil)
+)
+
+// ControllerOptions configures runtime coordination across overlays, cgroups, networking, OCI bundles, and driver.
 type ControllerOptions struct {
 	DB           *store.Store
 	Sandboxes    *sandbox.Manager
 	Overlays     *overlay.Manager
 	Cgroups      CgroupManager
+	Net          NetworkManager
 	Driver       Driver
 	Bus          *events.Bus
 	Logger       *slog.Logger
@@ -58,13 +70,14 @@ type ControllerOptions struct {
 	FaultHook func(step, sandboxID string) error
 }
 
-// Controller orchestrates sandbox lifecycle across overlay, cgroups, OCI bundle generation,
+// Controller orchestrates sandbox lifecycle across overlay, cgroups, networking, OCI bundle generation,
 // runtime driver calls, and crash-safe startup/periodic reconciliation.
 type Controller struct {
 	db           *store.Store
 	sandboxes    *sandbox.Manager
 	overlays     *overlay.Manager
 	cgroups      CgroupManager
+	net          NetworkManager
 	driver       Driver
 	bus          *events.Bus
 	logger       *slog.Logger
@@ -97,6 +110,7 @@ func NewController(opts ControllerOptions) (*Controller, error) {
 		sandboxes:    opts.Sandboxes,
 		overlays:     opts.Overlays,
 		cgroups:      opts.Cgroups,
+		net:          opts.Net,
 		driver:       opts.Driver,
 		bus:          opts.Bus,
 		logger:       logger,
@@ -244,6 +258,25 @@ func (c *Controller) startLocked(ctx context.Context, sandboxID string) (*sandbo
 		return nil, err
 	}
 
+	var (
+		netnsPath  string
+		dnsServers []string
+	)
+	if c.net != nil {
+		snet, netErr := c.net.SetupSandbox(ctx, sb)
+		if netErr != nil {
+			return nil, fmt.Errorf("setup sandbox network: %w", netErr)
+		}
+		netnsPath = snet.NetnsPath
+		dnsServers = snet.DNSServers
+		rollbacks = append(rollbacks, func() {
+			_ = c.net.TeardownSandbox(context.WithoutCancel(ctx), sb.ID)
+		})
+	}
+	if err := c.fault("start.after_net", sb.ID); err != nil {
+		return nil, err
+	}
+
 	// 3. Render hardened OCI bundle/config.json and /etc/{hostname,hosts,resolv.conf}.
 	bundle, err := oci.Generate(oci.BundleInput{
 		SandboxID:   sb.ID,
@@ -254,7 +287,9 @@ func (c *Controller) startLocked(ctx context.Context, sandboxID string) (*sandbo
 		UIDBase:     sb.UsernsUIDBase,
 		Limits:      sb.Limits,
 		Env:         sb.Env,
+		NetnsPath:   netnsPath,
 		CgroupsPath: cgroupsPath,
+		DNSServers:  dnsServers,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("generate OCI bundle: %w", err)
@@ -388,6 +423,11 @@ func (c *Controller) stopLocked(ctx context.Context, sandboxID string) (*sandbox
 	}
 	if c.cgroups != nil {
 		if err := c.cgroups.Destroy(ctx, sandboxID); err != nil {
+			stopErrs = append(stopErrs, err.Error())
+		}
+	}
+	if c.net != nil {
+		if err := c.net.TeardownSandbox(ctx, sandboxID); err != nil {
 			stopErrs = append(stopErrs, err.Error())
 		}
 	}
@@ -611,6 +651,13 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 		}
 	}
 
+	// Sweep tracked & untracked network namespaces, veths, and firewall/tc policy for non-active sandboxes.
+	if c.net != nil {
+		if err := c.net.Reconcile(ctx, activeIDs); err != nil {
+			errs = append(errs, fmt.Errorf("reconcile net: %w", err))
+		}
+	}
+
 	// Sweep tracked & untracked mounts under sandboxesDir for non-active sandboxes.
 	sandboxesDir := c.resolveSandboxesDir(allSandboxes)
 	if err := c.overlays.Reconcile(ctx, sandboxesDir, activeIDs); err != nil {
@@ -738,6 +785,9 @@ func (c *Controller) cleanupSandboxResources(ctx context.Context, sandboxID, sbD
 	_ = c.deleteRuntimeRecord(ctx, sandboxID)
 	if c.cgroups != nil {
 		_ = c.cgroups.Destroy(ctx, sandboxID)
+	}
+	if c.net != nil {
+		_ = c.net.TeardownSandbox(ctx, sandboxID)
 	}
 	_ = c.overlays.UnmountSandbox(ctx, sandboxID, sbDir)
 }

@@ -72,16 +72,17 @@ type Mount struct {
 	Options     []string `json:"options,omitempty"`
 }
 
-// Linux configures Linux namespaces, userns ID mappings, cgroup limits, masked paths, and seccomp.
+// Linux configures Linux namespaces, userns ID mappings, cgroup limits, masked paths, sysctls, and seccomp.
 type Linux struct {
-	UIDMappings   []IDMapping `json:"uidMappings,omitempty"`
-	GIDMappings   []IDMapping `json:"gidMappings,omitempty"`
-	Namespaces    []Namespace `json:"namespaces,omitempty"`
-	CgroupsPath   string      `json:"cgroupsPath,omitempty"`
-	Resources     *Resources  `json:"resources,omitempty"`
-	MaskedPaths   []string    `json:"maskedPaths,omitempty"`
-	ReadonlyPaths []string    `json:"readonlyPaths,omitempty"`
-	Seccomp       *Seccomp    `json:"seccomp,omitempty"`
+	UIDMappings   []IDMapping       `json:"uidMappings,omitempty"`
+	GIDMappings   []IDMapping       `json:"gidMappings,omitempty"`
+	Namespaces    []Namespace       `json:"namespaces,omitempty"`
+	CgroupsPath   string            `json:"cgroupsPath,omitempty"`
+	Resources     *Resources        `json:"resources,omitempty"`
+	Sysctl        map[string]string `json:"sysctl,omitempty"`
+	MaskedPaths   []string          `json:"maskedPaths,omitempty"`
+	ReadonlyPaths []string          `json:"readonlyPaths,omitempty"`
+	Seccomp       *Seccomp          `json:"seccomp,omitempty"`
 }
 
 // IDMapping defines a user namespace UID or GID range mapping.
