@@ -312,8 +312,8 @@ func ValidateSeccomp(sc *Seccomp) error {
 		}
 	}
 
-	// Ensure essential sandbox runtime/apt/dpkg/git/node syscalls are allowed without args conflicts.
-	for _, needed := range []string{"openat", "read", "write", "execve", "clone", "clone3", "socket", "getdents64"} {
+	// Ensure essential sandbox runtime/apt/dpkg/git/node syscalls are allowed without blocking workloads.
+	for _, needed := range []string{"openat", "read", "write", "execve", "clone", "socket", "getdents64"} {
 		if !allowed[needed] {
 			return fmt.Errorf("required workload syscall %q missing from seccomp allowlist", needed)
 		}

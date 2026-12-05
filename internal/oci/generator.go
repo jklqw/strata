@@ -256,9 +256,9 @@ func BuildSpec(in BundleInput) (*Spec, error) {
 			Capabilities: &Capabilities{
 				Bounding:    slices.Clone(caps),
 				Effective:   slices.Clone(caps),
-				Inheritable: slices.Clone(caps),
+				Inheritable: []string{},
 				Permitted:   slices.Clone(caps),
-				Ambient:     slices.Clone(caps),
+				Ambient:     []string{},
 			},
 			Rlimits: []Rlimit{
 				{Type: "RLIMIT_NOFILE", Hard: 65536, Soft: 16384},

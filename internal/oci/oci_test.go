@@ -83,10 +83,10 @@ func TestSeccompProfileDiskMatchesEmbeddedAndEnforcesPolicy(t *testing.T) {
 		}
 	}
 
-	// Required syscalls for apt, dpkg, git, node, python, go, sudo.
+	// Required syscalls for apt, dpkg, git, node, python, go, sudo (clone3 falls back via ENOSYS to filtered clone).
 	mustAllow := []string{
 		"openat", "openat2", "read", "write", "close",
-		"execve", "execveat", "clone", "clone3", "fork", "vfork",
+		"execve", "execveat", "clone", "fork", "vfork",
 		"mmap", "mprotect", "munmap", "brk", "futex", "rseq",
 		"getdents64", "statx", "newfstatat", "readlinkat", "renameat2", "unlinkat",
 		"fchownat", "fchmodat", "symlinkat", "linkat", "mkdirat", "chroot",
@@ -102,6 +102,9 @@ func TestSeccompProfileDiskMatchesEmbeddedAndEnforcesPolicy(t *testing.T) {
 		if denied[sys] {
 			t.Errorf("workload syscall %q must not appear in deny list", sys)
 		}
+	}
+	if allowed["clone3"] || !denied["clone3"] {
+		t.Errorf("clone3 must return ENOSYS (not unconditionally allowed) so nested CLONE_NEW* falls back to clone(2) filter")
 	}
 }
 
@@ -171,14 +174,12 @@ func TestGenerateHardenedBundleAndSnapshot(t *testing.T) {
 		t.Fatalf("/etc/resolv.conf = %q, err=%v", string(resolvBytes), err)
 	}
 
-	// Verify exact §9.4 capabilities and absence of all forbidden capabilities.
+	// Verify exact §9.4 capabilities, empty inheritable/ambient sets, and absence of all forbidden capabilities.
 	wantCaps := oci.DefaultCapabilities()
 	capSets := [][]string{
 		gen.Spec.Process.Capabilities.Bounding,
 		gen.Spec.Process.Capabilities.Effective,
-		gen.Spec.Process.Capabilities.Inheritable,
 		gen.Spec.Process.Capabilities.Permitted,
-		gen.Spec.Process.Capabilities.Ambient,
 	}
 	for idx, set := range capSets {
 		if !slices.Equal(set, wantCaps) {
@@ -189,6 +190,10 @@ func TestGenerateHardenedBundleAndSnapshot(t *testing.T) {
 				t.Errorf("cap set %d contains forbidden capability %s", idx, bad)
 			}
 		}
+	}
+	if len(gen.Spec.Process.Capabilities.Inheritable) != 0 || len(gen.Spec.Process.Capabilities.Ambient) != 0 {
+		t.Errorf("expected empty inheritable & ambient caps so non-root exec/su processes never retain caps, got inh=%v amb=%v",
+			gen.Spec.Process.Capabilities.Inheritable, gen.Spec.Process.Capabilities.Ambient)
 	}
 
 	// Verify zero host mounts outside sandboxRoot/{home,etc}.

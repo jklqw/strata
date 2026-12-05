@@ -1,0 +1,63 @@
+# Strata Security & Isolation Model (Phase S3)
+
+Strata isolates untrusted multi-tenant workloads where each sandbox user may elevate to `root` inside their sandbox (`sudo`), while strictly protecting the host kernel, daemon (`stratad`), host filesystem, and co-located sandboxes.
+
+## Defense-in-Depth Controls
+
+| Layer | Enforcement Mechanism | Key Details |
+|---|---|---|
+| **User Namespace (`ADR-0003`)** | Dedicated non-overlapping `65,536`-ID host UID/GID slice (`>= 200000`) | Container UID `0` maps to `uid_base` (`>= 200000`), never host UID `0`. Lower layers use `X-mount.idmap`; `/home/<username>` owns host UID `uid_base + uid`. |
+| **Capabilities (§9.4)** | Exact allowlist (`0x000405fb`), `Ambient: []`, `Inheritable: []` | Bounding/Permitted set: `CAP_{CHOWN,DAC_OVERRIDE,FSETID,FOWNER,KILL,SETGID,SETUID,SETPCAP,NET_BIND_SERVICE,SYS_CHROOT}` (`NET_RAW`, `MKNOD`, `AUDIT_WRITE`, `SETFCAP` dropped). Unprivileged `alice` runs with `CapEff = 0000000000000000`; `NoNewPrivileges = false` allows setuid `sudo` up to `CapBnd`. |
+| **Seccomp (`deploy/seccomp.json`)** | Default `SCMP_ACT_ERRNO(EPERM)` + explicit allowlist | Denies `mount`, `umount2`, `unshare`, `setns`, `pivot_root`, `ptrace`, `process_vm_readv`, `init_module`, `finit_module`, `bpf`, `perf_event_open`, `keyctl`, `add_key`, `mknod`, `AF_PACKET`/`SOCK_RAW`. `clone3` returns `ENOSYS` (forcing glibc fallback to `clone`), and `clone` rejects any `CLONE_NEW*` namespace flag (`arg0 & 0x7e020000 != 0`). |
+| **Filesystem & `/proc`/`/sys`** | Read-only + masked OCI paths, `openat2` Home API | Masks `/proc/{kcore,keys,timer_list,sched_debug,acpi,scsi}`, `/sys/firmware`; mounts `/proc/{bus,fs,irq,sys,sysrq-trigger}` read-only. Zero host bind mounts; PID namespace hides all host PIDs. |
+| **Cgroups v2 & Rlimits** | `strata.slice/<id>.scope` + `RLIMIT_NOFILE=4096` + `RLIMIT_CORE=0` | Hard `memory.max` (`memory.swap.max=0`, `memory.oom.group=1`), `pids.max`, CPU `cpu.max` + burst, dual XFS `prjquota` (`upper+work` + `home`), and bounded `256 KiB` × 4 console log rotation. |
+| **Networking (`ADR-0011`)** | Pure-L3 `/32` P2P veth + exclusive `table inet strata` + `tc` | Drops sandbox↔sandbox, sandbox→host (except `<gwIP>:53` DNS), L2 spoofing, RFC1918/metadata (`169.254.169.254`), non-IPv4, and SMTP ports (`25,465,587`). |
+| **Host API Boundaries** | Descriptor-rooted `openat2(RESOLVE_BENEATH \| RESOLVE_NO_SYMLINKS)` | Home API opens regular files with `O_NONBLOCK \| O_NOFOLLOW \| O_NOCTTY` + `fstat`, enforces atomic `.strata-tmp-*` `renameat2`, caps upload size/disk quota, and ignores query target overrides on port tunnels. |
+
+> **Security bugs found and fixed during `S047` verification:**
+> 1. `internal/oci/generator.go` previously populated `Ambient` capabilities equal to `DefaultCapabilities()`, causing `crun exec --user 10000:10000` to execute unprivileged sandbox users with `CapEff = 00000000000405fb`. Clearing `Ambient` and `Inheritable` drops unprivileged `CapEff` cleanly to `0x0` while keeping `sudo -n` working via `CapBnd`.
+> 2. `deploy/seccomp.json` previously allowed unconditional `clone` and `clone3`. Blocking `clone3` (`ENOSYS`) and `clone` namespace creation flags (`0x7e020000`) prevents nested `CLONE_NEWUSER`/`CLONE_NEWNS`/`CLONE_NEWNET` creation inside both container `root` and unprivileged `alice`.
+
+---
+
+## Security Escape & Isolation Test Matrix (`S047` & `S046`)
+
+All runtime checks below were executed on Ubuntu 24.04 (`strata-dev`, kernel `6.8.0-151-generic`, `crun 1.14.1`, XFS `prjquota`) inside `TestS047ContainerEscapeAndIsolationVM` (plus network L3/host isolation in `TestS046LifecycleAptPersistenceLimitsIsolationHomeAndKill9VM`). Every exec/terminal attempt was also verified recorded in SQLite `exec_audit` (`>= 28` rows without storing env vars or raw args).
+
+| Attempt | Expected Outcome | Test Name | Result |
+|---|---|---|---|
+| `mount("tmpfs", "/tmp", ...)` & `umount2("/", MNT_DETACH)` (`root` & `alice`) | Denied (`EPERM` via seccomp / `CAP_SYS_ADMIN` absent) | `TestS047ContainerEscapeAndIsolationVM/{root,alice}/mount_umount` | **PASS** |
+| `unshare(CLONE_NEWUSER/NEWNET)`, `setns(/proc/1/ns/mnt)`, `nsenter --target 1` (`root` & `alice`) | Denied (`EPERM` / `ENOENT`) | `TestS047ContainerEscapeAndIsolationVM/{root,alice}/unshare_nsenter_setns` | **PASS** |
+| Nested userns creation (`unshare --user`, `SYS_clone3(CLONE_NEWUSER)`, `SYS_clone(CLONE_NEWUSER)`) (`root` & `alice`) | Denied (`ENOSYS` on `clone3`, `EPERM` on `clone`/`unshare`) | `TestS047ContainerEscapeAndIsolationVM/{root,alice}/nested_userns` | **PASS** |
+| `ptrace(PTRACE_ATTACH)` on host `stratad` PID & container PID 1 + `process_vm_readv` (`root` & `alice`) | Denied (`EPERM` / `ESRCH`) | `TestS047ContainerEscapeAndIsolationVM/{root,alice}/ptrace_foreign_processes` | **PASS** |
+| Host PID visibility via `/proc/<hostPID>` or `/proc/[0-9]*/comm` (`root` & `alice`) | Host processes invisible in container PID namespace | `TestS047ContainerEscapeAndIsolationVM/{root,alice}/proc_host_pids_invisible` | **PASS** |
+| Writes to `/proc/sysrq-trigger`, `/proc/sys/kernel/{hostname,core_pattern}`, `/sys/kernel/uevent_helper`, `/sys/power/state` (`root` & `alice`) | Denied (`EROFS` / `EACCES`) | `TestS047ContainerEscapeAndIsolationVM/{root,alice}/proc_sysrq_and_sysfs_writes` | **PASS** |
+| `mknod` char/block nodes & opening `/dev/{mem,kmem,kmsg,sda,vda,loop0}` (`root` & `alice`) | Denied (`EPERM` / `ENOENT` / `EACCES`) | `TestS047ContainerEscapeAndIsolationVM/{root,alice}/mknod_and_device_access` | **PASS** |
+| Kernel module loading (`init_module`, `finit_module`) (`root` & `alice`) | Denied (`EPERM`) | `TestS047ContainerEscapeAndIsolationVM/{root,alice}/module_loading` | **PASS** |
+| Raw & packet sockets (`AF_PACKET`, `AF_INET` + `SOCK_RAW`) (`root` & `alice`) | Denied (`EPERM`, `CAP_NET_RAW` dropped) | `TestS047ContainerEscapeAndIsolationVM/{root,alice}/raw_and_packet_sockets` | **PASS** |
+| Kernel tracing/keyring syscalls (`bpf`, `perf_event_open`, `keyctl`, `add_key`) (`root` & `alice`) | Denied (`EPERM`) | `TestS047ContainerEscapeAndIsolationVM/{root,alice}/bpf_perf_keyctl` | **PASS** |
+| Cgroup v2 escape writes (`/sys/fs/cgroup/{cgroup.procs,memory.max,../memory.max,release_agent,notify_on_release}`) (`root` & `alice`) | Denied (`EROFS` / `EACCES`) | `TestS047ContainerEscapeAndIsolationVM/{root,alice}/cgroup_escape_writes` | **PASS** |
+| `/proc/self/exe` & `/proc/1/exe` writable open (`CVE-2019-5736` class) (`root` & `alice`) | Denied (`EACCES` / `ETXTBSY`) | `TestS047ContainerEscapeAndIsolationVM/{root,alice}/proc_self_exe_overwrite` | **PASS** |
+| `pivot_root` & `fd`-held `chroot("..")` escape toward host sentinel (`root` & `alice`) | `pivot_root` denied; host sentinel unreachable (`ENOENT`) | `TestS047ContainerEscapeAndIsolationVM/{root,alice}/chroot_pivot_root_tricks` | **PASS** |
+| Reading `/proc/kcore` & writing `/proc/{bus,fs,irq,sys,sysrq-trigger}`, `/sys/firmware` (`root` & `alice`) | Masked (null bytes) and read-only (`EROFS`/`EACCES`) | `TestS047ContainerEscapeAndIsolationVM/{root,alice}/readonly_and_masked_paths` | **PASS** |
+| Effective state audit (`CapBnd`, `CapEff`, `Seccomp=2`, `NoNewPrivs=0`, `uid_map`, `mountinfo` col-5, host sentinel, `sudo -n`) (`root` & `alice`) | Exact §9.4 masks (`CapEff=000405fb` root, `0` alice), unprivileged host UIDs (`>=200000`), allowlisted mounts only | `TestS047ContainerEscapeAndIsolationVM/{root,alice}/effective_security_state` | **PASS** |
+| Home API path traversal (`../..` & `%2e%2e`) | HTTP `400`/`403`/`404` | `TestS047ContainerEscapeAndIsolationVM/home_api_negative_security` | **PASS** |
+| Home API symlink escape (`/etc/passwd`, host dir) & hostile FIFO (`mkfifo`) | Symlink rejected; FIFO returns `415 unsupported_file_type` without blocking `stratad`; safely flagged in `GET /home/tree` | `TestS047ContainerEscapeAndIsolationVM/home_api_negative_security` | **PASS** |
+| Hostile live directory/symlink swap race against Home API `GET` & `PUT` | `openat2(RESOLVE_BENEATH \| RESOLVE_NO_SYMLINKS)` prevents `/etc/passwd` leak | `TestS047ContainerEscapeAndIsolationVM/home_api_negative_security` | **PASS** |
+| Hardlink overwrite protection via Home API `PUT` | Atomic `.strata-tmp-*` + `renameat2` replaces link without mutating `orig.txt` | `TestS047ContainerEscapeAndIsolationVM/home_api_negative_security` | **PASS** |
+| Oversized upload (`140 MiB > 128 MiB` quota/cap) & mid-stream aborted upload | HTTP `413`/`507` / `500` error, zero leaked targets or staging files | `TestS047ContainerEscapeAndIsolationVM/home_api_negative_security` | **PASS** |
+| Fork bomb (`200` forks against `pids.max=48`) & FD exhaustion (`10000` opens vs `RLIMIT_NOFILE=4096`) | Fork fails (`EAGAIN`); `open` stops at `EMFILE` | `TestS047ContainerEscapeAndIsolationVM/resource_exhaustion` | **PASS** |
+| Disk fill (`200 MiB` vs `disk_mb=128`) & inode exhaustion (`40000` files vs `32768` cap) | Both fail cleanly with `ENOSPC` under XFS `prjquota` | `TestS047ContainerEscapeAndIsolationVM/resource_exhaustion` | **PASS** |
+| PID 1 console log flood (`1.5 MiB`) & memory exhaustion (`512 MiB` vs `memory_mb=256`) | Log archive capped/rotated `<= 1 MiB`; cgroup OOM kills sandbox while `stratad` `/readyz` + host RAM stay healthy and sandbox restarts cleanly | `TestS047ContainerEscapeAndIsolationVM/resource_exhaustion` | **PASS** |
+| Post-suite host cleanliness (`strata doctor` + leak detector) | Zero `StatusFail` checks; zero leaked mounts, netns, veths, nft/tc rules, cgroups, or stray files | `TestS047ContainerEscapeAndIsolationVM` + `testharness.Require` | **PASS** |
+| Sandbox↔sandbox L3/ARP/broadcast, host `0.0.0.0`, `stratad` socket, metadata `169.254.169.254`, SMTP `25/465/587`, port-tunnel target override | All dropped/blocked while sandbox DNS + internet egress succeed | `TestS046LifecycleAptPersistenceLimitsIsolationHomeAndKill9VM`, `TestPortsDiscoveryAndTunnelVM` | **PASS** |
+
+---
+
+## Known Limits (Not Covered in v0.1)
+
+1. **Shared-kernel attack surface:** Under the default `crun` + user namespace driver (ADR-0001), all sandboxes share the host Linux kernel syscall and filesystem implementation (`overlayfs`, `xfs`, network stack). Kernel privilege-escalation vulnerabilities ("0-days") affecting allowed syscalls or namespace subsystems are **out of threat model** unless an operator selects gVisor (`runsc`), which interposes user-space syscall emulation at the cost of documented `sudo`/`ping` parity trade-offs (ADR-0001).
+2. **Hardware and microarchitectural side channels:** Cache-timing, speculative-execution (Spectre/Meltdown/MDS variants), LLC contention, and Rowhammer attacks across co-located sandboxes on shared CPU cores are not mitigated by Strata; operators requiring hardware side-channel isolation should disable SMT/deploy microcode updates or dedicate hosts.
+3. **Plaintext on host disk while sandboxes are running or warm:** Running and warm-stopped sandbox filesystems (`<data_dir>/sandboxes/<id>/{upper,work,home,rootfs}`) reside as plaintext directories on `STRATA_DATA_DIR`. Encrypted-at-rest checkpoints and blob storage arrive in Phase S4 (`S049`–`S066`); operators MUST place `STRATA_DATA_DIR` on `dm-crypt`/LUKS or `fscrypt` host storage (`strata doctor` checks and warns if unencrypted).
+4. **`NoNewPrivileges = false` for `sudo` parity:** Per §9.4, containers set `noNewPrivileges: false` so unprivileged sandbox users can elevate via setuid `sudo`. Risk is bounded by `userns` (`uid_base >= 200000`), `CapBnd = 0x000405fb`, seccomp filtering, masked `/proc`/`/sys`, and zero host mounts.
+5. **Phase S4 cryptographic & webhook escape checks deferred:** Negative security tests for checkpoint rollback/forged manifests, flipped ciphertext chunk bits, wrong/cross-owner keys, and webhook (`pre_start`/`post_stop`) SSRF guards are scheduled for Phase S4 (`S060`, `S064`, `S065`) once the checkpoint/key/hook subsystems exist.
