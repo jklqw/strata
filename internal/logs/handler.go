@@ -15,13 +15,17 @@ import (
 
 // RegisterRoutes mounts GET /v1/sandboxes/{id}/logs onto mux.
 func RegisterRoutes(mux *http.ServeMux, svc *Service) {
-	if mux == nil || svc == nil {
+	if mux == nil {
 		return
 	}
 	mux.HandleFunc("GET /v1/sandboxes/{id}/logs", svc.handleGetLogs)
 }
 
 func (s *Service) handleGetLogs(w http.ResponseWriter, r *http.Request) {
+	if s == nil {
+		api.WriteError(w, r, http.StatusServiceUnavailable, "logs_unavailable", "logs service is not configured", nil)
+		return
+	}
 	id := strings.TrimSpace(r.PathValue("id"))
 	q, err := parseQueryOptions(r)
 	if err != nil {

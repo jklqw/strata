@@ -16,7 +16,7 @@ import (
 
 // RegisterRoutes mounts the WebSocket interactive terminal endpoint (§9.7, §14).
 func RegisterRoutes(mux *http.ServeMux, svc *Service) {
-	if mux == nil || svc == nil {
+	if mux == nil {
 		return
 	}
 	mux.Handle("GET /v1/sandboxes/{id}/terminal", NewHandler(svc))
@@ -25,6 +25,10 @@ func RegisterRoutes(mux *http.ServeMux, svc *Service) {
 // NewHandler builds an http.Handler serving GET /v1/sandboxes/{id}/terminal WebSocket upgrades.
 func NewHandler(svc *Service) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if svc == nil {
+			api.WriteError(w, r, http.StatusServiceUnavailable, "terminal_unavailable", "terminal service is not configured", nil)
+			return
+		}
 		sandboxID := r.PathValue("id")
 		params, err := svc.ParseConnectParams(r.Context(), sandboxID, r.URL.Query())
 		if err != nil {

@@ -71,4 +71,7 @@ Strata implements isolated sandbox networking on Linux using **pure L3 routed po
   - Protected by dial timeouts (`5s`), per-sandbox concurrent tunnel cap (`16`, HTTP `429`), idle timeout (`5m` default, configurable up to `1h`), bidirectional token-bucket rate limits (`10 MiB/s` default) with backpressure, TCP `CloseWrite` half-close propagation on clean WS close, debounced `last_activity_at` updates, and immediate teardown via `runtime.Controller.RegisterStopHook(portsSvc.CloseSandbox)` on sandbox stop.
   - Because `nft` `chain input` accepts `ct state established,related` while trailing-dropping new packets from `@strata_veths`, **host-initiated** tunnels into `<sandboxIP>:<port>` succeed while **sandbox-initiated** connections to host sockets (other than `<gwIP>:53`) remain blocked.
 
+## Configuration & Related Docs
 
+- Configurable knobs (`net.bridge`, `net.cidr`, `net.dns_upstreams`, `net.blocked_ports`, `net.allow_private`, `abuse.conn_rate_per_s`) are documented in [`docs/configuration.md`](configuration.md).
+- Isolation verification results (L3 peer drop, ARP spoofing, broadcast, host services, metadata `169.254.169.254`, SMTP ports, raw sockets) are recorded in [`docs/security.md`](security.md) and [`docs/runtime.md`](runtime.md).

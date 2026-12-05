@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -354,27 +353,22 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("init api server: %w", err)
 	}
-	srv.RegisterRoutes(func(mux *http.ServeMux) {
-		mux.Handle("GET /v1/events", events.NewSSEHandler(bus))
-		mux.Handle("GET /v1/host", host.NewHandler(cfg, nil))
-		jobs.RegisterRoutes(mux, runner)
-		imagebuild.RegisterRoutes(mux, imagebuild.HandlerOptions{
-			LayerStore: layerStore,
-			Registry:   imageReg,
-			Builder:    builder,
-			Runner:     runner,
-			RecipesDir: resolveRecipesDir(),
-		})
-		sandbox.RegisterRoutes(mux, sandbox.HandlerOptions{
-			Manager:          sbxMgr,
-			LifecycleHandler: rtCtrl.HandleLifecycle,
-		})
-		strataexec.RegisterRoutes(mux, execSvc)
-		stratapty.RegisterRoutes(mux, ptySvc)
-		stratalogs.RegisterRoutes(mux, logsSvc)
-		strataports.RegisterRoutes(mux, portsSvc)
-		stratahome.RegisterRoutes(mux, homeSvc)
-		quota.RegisterRoutes(mux, quotaMgr)
+	registerDaemonRoutes(srv, routeDeps{
+		Config:     cfg,
+		Bus:        bus,
+		Runner:     runner,
+		LayerStore: layerStore,
+		Registry:   imageReg,
+		Builder:    builder,
+		RecipesDir: resolveRecipesDir(),
+		Sandboxes:  sbxMgr,
+		Lifecycle:  rtCtrl.HandleLifecycle,
+		Exec:       execSvc,
+		PTY:        ptySvc,
+		Logs:       logsSvc,
+		Ports:      portsSvc,
+		Home:       homeSvc,
+		Quota:      quotaMgr,
 	})
 	if err := srv.Start(); err != nil {
 		return fmt.Errorf("start api server: %w", err)

@@ -56,7 +56,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S045** `feat(logs): add console log capture and exec audit trail` (2026-12-05, `5818416`)
 - [x] **S046** `test(runtime): add lifecycle, persistence, isolation and limits integration suite` (2026-12-05)
 - [x] **S047** `test(security): add container escape and isolation test suite` (2026-12-05)
-- [ ] **S048** `docs(runtime): document runtime, isolation model and initial security notes`
+- [x] **S048** `docs(runtime): document runtime, isolation model and initial security notes` (2026-12-05)
 
 ## Phase S4 — Checkpoints & encryption (`phase/04-checkpoints`)
 - [ ] **S049** `feat(keys): add KeyProvider interface, local provider and HKDF derivation`

@@ -1,10 +1,21 @@
 # Sandbox Runtime
 
-> Note: Full runtime, isolation model, and security documentation will be expanded in `S048`. This document records verified runtime invariants and troubleshooting notes established during Phase S3.
+Strata runs isolated Ubuntu sandboxes from shared read-only layers using direct OCI bundles (`crun` default per [ADR-0001](adr/0001-oci-runtime.md)), idmapped OverlayFS mounts ([ADR-0003](adr/0003-overlay-userns-uid-mapping.md)), per-sandbox cgroups v2, pure-L3 networking ([`docs/networking.md`](networking.md)), daemon-mediated Home access ([`docs/home-api.md`](home-api.md)), and defense-in-depth hardening ([`docs/security.md`](security.md)).
 
-## OCI Driver & State Directories (`internal/runtime`)
+## Architecture Overview: Drivers, Rootfs, PID 1 & Lifecycle
 
-Strata drives `crun` (default, ADR-0001) or `runc` directly using argument vectors (never invoking a shell) over `stratad`-managed idmapped OverlayFS mounts (ADR-0003):
+- **OCI Drivers (`internal/runtime`):** Drives `crun` (primary), `runc` (compatible), or `runsc` (`--overlay2=none` + `--detach`, gVisor trade-offs documented in ADR-0001) directly via argument vectors — **never invoking a shell**.
+- **Shared Rootfs & User Namespaces (`internal/overlay`, `internal/userns`, `internal/oci`):**
+  - Each sandbox receives a disjoint `65,536`-ID host UID/GID slice (`>= 200000`) persisted in SQLite (`subid_allocations`) and released only on hard purge.
+  - Lower image/toolchain layers (`<= 10`, total mount options `<= 4095` bytes) are bind-mounted with kernel `X-mount.idmap=0:<uid_base>:65536` and stacked over `upper/` and `work/` with `redirect_dir=off,metacopy=off,index=off,xino=off`.
+  - `/home/<username>` (`uid_base + uid`) and generated `/etc/{hostname,hosts,resolv.conf}` (`uid_base:uid_base`) are bind-mounted outside `upper/`. `/tmp` (`min(25% memory, 512 MiB)`, `nosuid,nodev`) and `/dev/shm` are bounded tmpfs mounts.
+- **PID 1 Supervisor (`cmd/strata-init`):** Static `CGO_ENABLED=0` binary inside the base image validating CLI flags (never trusting container env), provisioning `/etc/{group,passwd,shadow}` and `visudo -cf -`-verified `0440` sudoers atomically via `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`, setting top-level `/home/<username>` ownership, reaping zombies (`wait4`), forwarding shutdown signals with grace timeout, and emitting `strata-init: ready` + PID-bound `.strata-init-ready`.
+- **Lifecycle, Cgroups v2 & Crash Recovery (`internal/cgroup`, `internal/runtime/controller.go`):**
+  - Enforces strict §11.1 transitions (`created`, `starting`, `running`, `pausing`, `paused`, `stopping`, `stopped`, `deleting`, `deleted`) via atomic SQLite CAS (`TransitionState`).
+  - Places each sandbox in `/sys/fs/cgroup/strata.slice/<id>.scope` (`memory.max`, 90% `memory.high`, `memory.swap.max=0`, `memory.oom.group=1`, clamped `cpu.max.burst` + `cpu.max`, `pids.max`, `cgroup.freeze`, `inotify` `memory.events` `sandbox.oom`), while protecting `stratad` in `strata-daemon.slice`.
+  - Synchronous startup and periodic `Controller.Reconcile` preserve running containers across `kill -9 stratad`, mark exited ones `sandbox.crashed`, unwind half-transitioned states, and sweep orphan containers/scopes/mounts/veths without touching foreign host resources.
+
+## OCI Runtime Root & State Layout
 
 - **Bundle dir:** `<data_dir>/sandboxes/<id>/bundle/config.json` (generated via `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`).
 - **Runtime state root:** `<data_dir>/runtime/<driver>/<id>/` (`--root`). `crun create` copies the bundle spec into `<rt_root>/<id>/config.json` alongside `<rt_root>/<id>/status` and `<rt_root>/<id>/seccomp.bpf`.

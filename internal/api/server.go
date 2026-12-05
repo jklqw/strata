@@ -152,6 +152,11 @@ func (s *Server) Handler() http.Handler {
 	return s.handler
 }
 
+// Mux returns the underlying ServeMux used by the API server.
+func (s *Server) Mux() *http.ServeMux {
+	return s.mux
+}
+
 // Start binds all configured listeners (Unix domain socket and/or TLS TCP)
 // without blocking. Use Shutdown to stop gracefully.
 func (s *Server) Start() error {
