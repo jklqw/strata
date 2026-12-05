@@ -27,6 +27,7 @@ lint: ## Run golangci-lint and go vet
 test: ## Run unit tests
 	$(GO) test -race ./...
 
+# Sequential (-p 1) integration budget: <= 60m full suite (includes ~25m imagebuild); <= 10m runtime packages only.
 itest: ## Run gated integration tests (requires root/Linux VM and STRATA_ITEST=1)
 	@if [ "$$(id -u)" -ne 0 ] && [ "$${STRATA_ITEST:-0}" != "1" ]; then \
 		echo "error: integration tests require STRATA_ITEST=1 (and usually root inside the dev VM)"; \

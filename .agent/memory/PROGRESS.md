@@ -54,7 +54,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S043** `feat(ports): add listening-port discovery and TCP-over-WebSocket tunnel` (2026-12-05, `90b63a2`)
 - [x] **S044** `feat(cli): add sandbox management commands` (2026-12-05, `c970eb4`)
 - [x] **S045** `feat(logs): add console log capture and exec audit trail` (2026-12-05, `5818416`)
-- [ ] **S046** `test(runtime): add lifecycle, persistence, isolation and limits integration suite`
+- [x] **S046** `test(runtime): add lifecycle, persistence, isolation and limits integration suite` (2026-12-05)
 - [ ] **S047** `test(security): add container escape and isolation test suite`
 - [ ] **S048** `docs(runtime): document runtime, isolation model and initial security notes`
 

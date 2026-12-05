@@ -16,13 +16,14 @@ Strata drives `crun` (default, ADR-0001) or `runc` directly using argument vecto
 **Status & what is proven vs. not proven:**
 1. **Proven:** `crun 1.14.1` `exec` resolves `<rt_root>/<id>/status` first and then reads **`<rt_root>/<id>/config.json`** (NOT `<bundle>/config.json`). Previously, `CrunRuncDriver.Exec` discarded `stderr` classification whenever `opts.Stderr != nil` (masking runtime `error loading config.json` / missing-container errors as guest `ExitCode: 1`), and `Controller.Exec` checked only SQLite state instead of live `Driver.State == running` + `strata-init: ready`.
 2. **NOT proven (open):** The underlying reason `<rt_root>/<id>/config.json` was missing or unreadable right after the cold VM boot is **not proven** (e.g., cold loopback XFS / page-cache ordering or `crun` state visibility latency). Therefore this issue is recorded as **MITIGATED** (also tracked in `.agent/memory/BLOCKERS.md` `B004`), not root-caused to closure.
+3. **Cold-boot flake hunt (2026-12-05, S046):** Stopped VM (`make vm-down`), booted cold (`make vm-up`), and immediately ran `TestExecStressImmediatelyAfterLifecycleTransitionsVM` (`N=50` post-transition execs) + `scripts/demo-s3b.sh` + `scripts/demo-s3c.sh` **3 consecutive times** without error (`<rt_root>/<id>` consistently showed `[config.json seccomp.bpf status]`). Also note during S046 iteration one transient `re-StartSandbox` after `apt-get install` failed (`cannot mkdir 'proc': Permission denied`) and one cold `stratad` startup `CheckHost` idmap `umount` exceeded 20s; subsequent runs (`198.29s`) and soak (`26.39s`) passed cleanly — capture `crun state`, `stratad.log`, and `upper` `stat` per below if either recurs.
 
 **Mitigation:**
 - [`CrunRuncDriver.Exec`](../internal/runtime/crun_runc.go) always tees up to 8 KiB of `stderr` via a bounded buffer regardless of `opts.Stderr`, surfacing `ErrNotFound` and `ErrTransient` cleanly.
 - [`Controller.Exec`](../internal/runtime/controller.go) and `Controller.ExecPTY` wait for `StateRunning`, live `StatusRunning`, and `strata-init: ready` in `console.log` before executing, and perform bounded exponential-backoff retries **only** on classified `ErrTransient` errors while live container state remains `StatusRunning`. Non-zero guest exit codes and stopped containers fail immediately without retry.
 
 **What to capture if it ever recurs:**
-1. Directory listing and `stat` output for `<rt_root>/<id>/` (`status`, `config.json`, `seccomp.bpf`) plus the contents of `status`.
+1. Directory listing and `stat` output for `<rt_root>/<id>/` (`status`, `config.json`, `seccomp.bpf`) plus the contents of `status` (and `<sandboxesDir>/<id>/upper` `stat` if `create` fails).
 2. `crun --root <rt_root> state <id>` output and `<sbDir>/logs/console.log`.
 3. `stratad` stderr/logs with microsecond timestamps around `:start` and `exec`.
 4. `dmesg -T | tail -n 50` inside the host/VM to check for loopback XFS writeback stalls or AppArmor denials.
