@@ -115,20 +115,22 @@ func (h *handler) getFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", strconv.FormatInt(rf.Length, 10))
+	if rf.Length == 0 {
+		w.Header().Set("Content-Length", "0")
+		if rf.HasRange {
+			w.WriteHeader(http.StatusPartialContent)
+		} else {
+			w.WriteHeader(http.StatusOK)
+		}
+		return
+	}
 	w.Header().Add("Trailer", "X-Strata-File-Modified")
 
 	if rf.HasRange {
-		if rf.Length > 0 {
-			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", rf.Offset, rf.Offset+rf.Length-1, rf.TotalSize))
-		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", rf.Offset, rf.Offset+rf.Length-1, rf.TotalSize))
 		w.WriteHeader(http.StatusPartialContent)
 	} else {
 		w.WriteHeader(http.StatusOK)
-	}
-
-	if rf.Length == 0 {
-		return
 	}
 
 	buf := make([]byte, copyBufSize)

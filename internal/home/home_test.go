@@ -782,3 +782,324 @@ func FuzzValidateRelativePath(f *testing.F) {
 		}
 	})
 }
+
+func TestHomeHostileWriterSwapRacesWriteDeleteMove(t *testing.T) {
+	env := setupHomeEnv(t, nil)
+
+	outside := filepath.Join(env.dir, "outside_target_dir")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outside, "target.txt")
+	if err := os.WriteFile(outsideFile, []byte("DO_NOT_TOUCH"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raceSub := filepath.Join(env.homeDir, "race_w")
+	if err := os.MkdirAll(raceSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(raceSub, "target.txt"), []byte("seed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		linkTmp := filepath.Join(env.homeDir, ".race_w_link")
+		for i := 0; !stop.Load(); i++ {
+			if i%2 == 0 {
+				_ = os.RemoveAll(raceSub)
+				_ = os.Symlink(outside, linkTmp)
+				_ = os.Rename(linkTmp, raceSub)
+			} else {
+				_ = os.RemoveAll(raceSub)
+				_ = os.MkdirAll(raceSub, 0o755)
+				_ = os.WriteFile(filepath.Join(raceSub, "target.txt"), []byte("seed"), 0o600)
+			}
+		}
+	}()
+
+	for i := range 90 {
+		switch i % 3 {
+		case 0:
+			_, err := env.svc.PutFile(context.Background(), env.sbID, "race_w/target.txt", strings.NewReader("overwrite"), PutOptions{})
+			if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrUnsupportedType) && !errors.Is(err, ErrConflict) {
+				stop.Store(true)
+				wg.Wait()
+				t.Fatalf("unexpected PutFile error during swap race: %v", err)
+			}
+		case 1:
+			_, err := env.svc.Delete(context.Background(), env.sbID, "race_w/target.txt", false)
+			if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrUnsupportedType) && !errors.Is(err, ErrConflict) {
+				stop.Store(true)
+				wg.Wait()
+				t.Fatalf("unexpected Delete error during swap race: %v", err)
+			}
+		default:
+			_, err := env.svc.PutFile(context.Background(), env.sbID, "move_src.txt", strings.NewReader("mv"), PutOptions{})
+			if err == nil {
+				_, mErr := env.svc.Move(context.Background(), env.sbID, MoveRequest{
+					From:      "move_src.txt",
+					To:        "race_w/target.txt",
+					Overwrite: true,
+				})
+				if mErr != nil && !errors.Is(mErr, ErrNotFound) && !errors.Is(mErr, ErrUnsupportedType) && !errors.Is(mErr, ErrConflict) {
+					stop.Store(true)
+					wg.Wait()
+					t.Fatalf("unexpected Move error during swap race: %v", mErr)
+				}
+			}
+		}
+	}
+	stop.Store(true)
+	wg.Wait()
+
+	gotOutside, err := os.ReadFile(outsideFile)
+	if err != nil || string(gotOutside) != "DO_NOT_TOUCH" {
+		t.Fatalf("SECURITY VIOLATION: outside file altered during write/delete/move race! got=%q err=%v", string(gotOutside), err)
+	}
+}
+
+func TestHomeSpecialFilesPutMoveAndHTTP(t *testing.T) {
+	env := setupHomeEnv(t, nil)
+
+	fifoPath := filepath.Join(env.homeDir, "hang.fifo")
+	if err := unix.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(env.homeDir, "sock.unix")
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	// PutFile overwriting FIFO/socket must fail fast without opening/blocking on special file.
+	done := make(chan error, 2)
+	go func() {
+		_, putErr := env.svc.PutFile(context.Background(), env.sbID, "hang.fifo", strings.NewReader("x"), PutOptions{})
+		done <- putErr
+	}()
+	go func() {
+		_, putErr := env.svc.PutFile(context.Background(), env.sbID, "sock.unix", strings.NewReader("x"), PutOptions{})
+		done <- putErr
+	}()
+	for range 2 {
+		select {
+		case pErr := <-done:
+			if !errors.Is(pErr, ErrUnsupportedType) {
+				t.Fatalf("PutFile on special file err=%v, want ErrUnsupportedType", pErr)
+			}
+		case <-time.After(1 * time.Second):
+			t.Fatal("daemon hung on PutFile targeting FIFO/socket")
+		}
+	}
+
+	// HTTP GET on FIFO returns 415 immediately.
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/sandboxes/"+env.sbID+"/home/files/hang.fifo", nil)
+	rec := httptest.NewRecorder()
+	env.mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("HTTP GET FIFO status=%d, want 415 body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Move over a FIFO with overwrite=true replaces the directory entry via renameat2 without opening FIFO.
+	if _, err := env.svc.PutFile(context.Background(), env.sbID, "regular.txt", strings.NewReader("safe"), PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	mvDone := make(chan error, 1)
+	go func() {
+		_, mvErr := env.svc.Move(context.Background(), env.sbID, MoveRequest{From: "regular.txt", To: "hang.fifo", Overwrite: true})
+		mvDone <- mvErr
+	}()
+	select {
+	case mvErr := <-mvDone:
+		if mvErr != nil {
+			t.Fatalf("Move overwrite FIFO err=%v", mvErr)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("Move targeting FIFO blocked")
+	}
+}
+
+func TestHomeHardlinksAndFileModifiedDuringRead(t *testing.T) {
+	env := setupHomeEnv(t, func(o *Options) {
+		o.MaxFileBytes = 16 << 20
+	})
+
+	// Hardlink detection + non-mutating atomic PUT replacement + non-UTF8 symlink target.
+	orig := filepath.Join(env.homeDir, "hl_a.txt")
+	alias := filepath.Join(env.homeDir, "hl_b.txt")
+	if err := os.WriteFile(orig, []byte("original-link-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(orig, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("bad\xfftarget", filepath.Join(env.homeDir, "bad_sym")); err != nil {
+		t.Fatal(err)
+	}
+
+	tree, err := env.svc.ListTree(context.Background(), env.sbID, TreeOptions{Limit: 50, Recursive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawHardlink, sawBadSym bool
+	for _, ent := range tree.Entries {
+		if ent.Path == "hl_a.txt" {
+			sawHardlink = slicesContains(ent.Flags, "hardlink")
+		}
+		if ent.Path == "bad_sym" {
+			sawBadSym = ent.SymlinkTargetBase64 != "" && slicesContains(ent.Flags, "invalid_utf8_target")
+		}
+	}
+	if !sawHardlink || !sawBadSym {
+		t.Fatalf("expected hardlink (%v) and invalid_utf8_target (%v) flags, entries=%+v", sawHardlink, sawBadSym, tree.Entries)
+	}
+	hlRF, _, err := env.svc.OpenRead(context.Background(), env.sbID, "hl_a.txt", "", "")
+	if err != nil || !hlRF.Meta.Hardlinks {
+		t.Fatalf("expected OpenRead Meta.Hardlinks=true, got rf=%+v err=%v", hlRF, err)
+	}
+	_ = hlRF.File.Close()
+
+	// PutFile replaces hl_a atomically without altering hardlink alias hl_b.
+	if _, err := env.svc.PutFile(context.Background(), env.sbID, "hl_a.txt", strings.NewReader("replaced"), PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	aliasBytes, err := os.ReadFile(alias)
+	if err != nil || string(aliasBytes) != "original-link-data" {
+		t.Fatalf("hardlink alias mutated on PutFile: %q err=%v", string(aliasBytes), err)
+	}
+
+	// File changing during read over real HTTP/1.1 delivers Trailer X-Strata-File-Modified: true.
+	ts := httptest.NewServer(env.mux)
+	t.Cleanup(ts.Close)
+
+	streamPath := filepath.Join(env.homeDir, "mutating.bin")
+	payload := bytes.Repeat([]byte("A"), 16<<20)
+	if err := os.WriteFile(streamPath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Untouched read reports trailer false.
+	reqOK, err := http.NewRequestWithContext(context.Background(), http.MethodGet, ts.URL+"/v1/sandboxes/"+env.sbID+"/home/files/mutating.bin", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respOK, err := ts.Client().Do(reqOK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, respOK.Body)
+	_ = respOK.Body.Close()
+	if got := respOK.Trailer.Get("X-Strata-File-Modified"); got != "false" {
+		t.Fatalf("untouched GET Trailer X-Strata-File-Modified=%q, want false", got)
+	}
+
+	// Mutate backing inode while reading chunks slowly -> trailer reports true.
+	reqMod, err := http.NewRequestWithContext(context.Background(), http.MethodGet, ts.URL+"/v1/sandboxes/"+env.sbID+"/home/files/mutating.bin", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respMod, err := ts.Client().Do(reqMod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mutStop atomic.Bool
+	var mutWG sync.WaitGroup
+	mutWG.Add(1)
+	go func() {
+		defer mutWG.Done()
+		f, oErr := os.OpenFile(streamPath, os.O_WRONLY, 0)
+		if oErr != nil {
+			return
+		}
+		defer func() { _ = f.Close() }()
+		for !mutStop.Load() {
+			_, _ = f.WriteAt([]byte("MUTATED_MID_STREAM"), 8<<20)
+			time.Sleep(1 * time.Millisecond)
+		}
+	}()
+	buf := make([]byte, 4096)
+	_, _ = io.ReadFull(respMod.Body, buf)
+	time.Sleep(15 * time.Millisecond)
+	_, _ = io.Copy(io.Discard, respMod.Body)
+	_ = respMod.Body.Close()
+	mutStop.Store(true)
+	mutWG.Wait()
+	if got := respMod.Trailer.Get("X-Strata-File-Modified"); got != "true" {
+		t.Fatalf("mutated mid-read Trailer X-Strata-File-Modified=%q, want true", got)
+	}
+
+	// Direct unit check on truncation detection as well.
+	rf, _, err := env.svc.OpenRead(context.Background(), env.sbID, "mutating.bin", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rf.File.Close() }()
+	if !modifiedDuringRead(rf, rf.TotalSize-10) {
+		t.Fatal("expected modifiedDuringRead=true on short copy")
+	}
+}
+
+func TestHomeLargeDirPaginationAndRecursiveDeleteCap(t *testing.T) {
+	env := setupHomeEnv(t, func(o *Options) {
+		o.MaxTreePageSize = 50
+		o.MaxDeleteEntries = 200
+	})
+
+	bigDir := filepath.Join(env.homeDir, "hugeflat")
+	if err := os.MkdirAll(bigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 250 {
+		if err := os.WriteFile(filepath.Join(bigDir, fmt.Sprintf("f_%03d.txt", i)), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cursor := ""
+	seen := make(map[string]struct{}, 250)
+	pages := 0
+	for {
+		tree, err := env.svc.ListTree(context.Background(), env.sbID, TreeOptions{
+			Prefix: "hugeflat",
+			Cursor: cursor,
+			Limit:  50,
+		})
+		if err != nil {
+			t.Fatalf("ListTree page %d err=%v", pages, err)
+		}
+		if len(tree.Entries) > 50 {
+			t.Fatalf("page size %d exceeded MaxTreePageSize=50", len(tree.Entries))
+		}
+		for _, ent := range tree.Entries {
+			seen[ent.Path] = struct{}{}
+		}
+		pages++
+		if tree.NextCursor == "" {
+			break
+		}
+		cursor = tree.NextCursor
+	}
+	if len(seen) != 250 || pages != 5 {
+		t.Fatalf("expected 250 entries across 5 pages, got entries=%d pages=%d", len(seen), pages)
+	}
+
+	// Recursive delete exceeding MaxDeleteEntries=200 must abort cleanly with ErrPayloadTooLarge.
+	if _, err := env.svc.Delete(context.Background(), env.sbID, "hugeflat", true); !errors.Is(err, ErrPayloadTooLarge) {
+		t.Fatalf("recursive Delete > MaxDeleteEntries err=%v, want ErrPayloadTooLarge", err)
+	}
+}
+
+func slicesContains(ss []string, target string) bool {
+	for _, s := range ss {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}
