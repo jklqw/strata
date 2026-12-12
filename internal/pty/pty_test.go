@@ -91,6 +91,14 @@ func newSocketpairPTY(cols, rows uint16, echoLoop bool) (*socketpairPTY, error) 
 	if err != nil {
 		return nil, err
 	}
+	for _, fd := range fds {
+		syscall.CloseOnExec(fd)
+		if err := syscall.SetNonblock(fd, true); err != nil {
+			_ = syscall.Close(fds[0])
+			_ = syscall.Close(fds[1])
+			return nil, err
+		}
+	}
 	master := os.NewFile(uintptr(fds[0]), "fake-pty-master")
 	slave := os.NewFile(uintptr(fds[1]), "fake-pty-slave")
 	p := &socketpairPTY{
