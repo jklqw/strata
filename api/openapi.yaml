@@ -665,6 +665,56 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /v1/sandboxes/{id}:evict:
+    post:
+      summary: Evict a stopped warm sandbox to cold storage after durable checkpoint verification
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EvictSandboxRequest"
+      responses:
+        "200":
+          description: Evicted cold sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}:hydrate:
+    post:
+      summary: Hydrate a cold sandbox back to warm stopped state from verified checkpoints
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Hydrated warm stopped sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
   /v1/sandboxes/{id}/exec:
     post:
       summary: Execute a non-interactive command inside a running sandbox and stream stdout/stderr/exit
@@ -2273,6 +2323,15 @@ components:
         request_id:
           type: string
           example: req_0123456789abcdef01234567
+
+    EvictSandboxRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        take_checkpoint:
+          type: boolean
+          default: true
+          description: Create fresh consistent checkpoints if current ones are missing or stale
 
     HomeTreeEntry:
       type: object

@@ -170,6 +170,23 @@ func (s *Service) Reconcile(ctx context.Context) error {
 			firstErr = err
 		}
 	}
+
+	// Mark any interrupted synchronous checkpoint runs (from eviction) failed and clear their inflight claims.
+	nowNs := time.Now().UTC().UnixNano()
+	if _, uErr := s.db.DB().ExecContext(
+		ctx,
+		`UPDATE checkpoint_runs SET phase = ?, error_msg = ?, updated_at = ?
+		 WHERE job_id LIKE 'sync_%' AND phase NOT IN (?, ?)`,
+		PhaseFailed, "interrupted synchronous checkpoint on daemon restart", nowNs, PhaseCompleted, PhaseFailed,
+	); uErr != nil && firstErr == nil {
+		firstErr = uErr
+	}
+	if _, dErr := s.db.DB().ExecContext(
+		ctx,
+		`DELETE FROM inflight_run_chunks WHERE job_id LIKE 'sync_%'`,
+	); dErr != nil && firstErr == nil {
+		firstErr = dErr
+	}
 	return firstErr
 }
 
@@ -617,6 +634,28 @@ func (s *Service) finishDeletingCheckpointTx(
 		return fmt.Errorf("checkpoint: write delete audit event: %w", err)
 	}
 	return nil
+}
+
+// VerifyRestorable re-verifies a committed checkpoint's manifest root signature
+// and confirms every referenced manifest and data chunk exists in BlobStore.
+func (s *Service) VerifyRestorable(ctx context.Context, sandboxID, checkpointID string) error {
+	sb, err := s.sandboxes.Get(ctx, sandboxID)
+	if err != nil {
+		if errors.Is(err, sandbox.ErrNotFound) {
+			return fmt.Errorf("%w: sandbox %s", ErrNotFound, sandboxID)
+		}
+		return err
+	}
+	cp, err := s.Get(ctx, sandboxID, checkpointID)
+	if err != nil {
+		return err
+	}
+	if cp.Status != "completed" {
+		return fmt.Errorf("%w: checkpoint %s is not completed (%s)", ErrConflict, checkpointID, cp.Status)
+	}
+	unlockOwner := s.rlockOwner(sb.OwnerID)
+	defer unlockOwner()
+	return s.verifyCheckpointRestorable(ctx, sb, cp)
 }
 
 func (s *Service) verifyCheckpointRestorable(ctx context.Context, sb *sandbox.Sandbox, cp Checkpoint) error {

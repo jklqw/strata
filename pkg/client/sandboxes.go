@@ -201,6 +201,33 @@ func (c *Client) ResumeSandbox(ctx context.Context, id string) (*Sandbox, error)
 	return &out, nil
 }
 
+// EvictSandboxRequest configures POST /v1/sandboxes/{id}:evict.
+type EvictSandboxRequest struct {
+	TakeCheckpoint *bool `json:"take_checkpoint,omitempty"`
+}
+
+// EvictSandbox calls POST /v1/sandboxes/{id}:evict.
+func (c *Client) EvictSandbox(ctx context.Context, id string, req *EvictSandboxRequest) (*Sandbox, error) {
+	var out Sandbox
+	var body any
+	if req != nil {
+		body = req
+	}
+	if err := c.DoJSON(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+":evict", body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// HydrateSandbox calls POST /v1/sandboxes/{id}:hydrate.
+func (c *Client) HydrateSandbox(ctx context.Context, id string) (*Sandbox, error) {
+	var out Sandbox
+	if err := c.DoJSON(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+":hydrate", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ExecRequest parameterizes POST /v1/sandboxes/{id}/exec.
 type ExecRequest struct {
 	Cmd      []string          `json:"cmd"`

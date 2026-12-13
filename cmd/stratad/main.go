@@ -227,41 +227,6 @@ func run(args []string) error {
 	}
 	quotaMgr.SetSandboxes(sbxMgr)
 
-	rtRoot := cfg.Runtime.Root
-	if rtRoot == "" {
-		rtRoot = filepath.Join(cfg.DataDir, "runtime", cfg.Runtime.Driver)
-	}
-	rtDriver, err := runtime.NewCrunRuncDriver(runtime.CrunRuncOptions{
-		Driver:  cfg.Runtime.Driver,
-		Binary:  cfg.Runtime.Binary,
-		RootDir: rtRoot,
-	})
-	if err != nil {
-		return fmt.Errorf("init runtime driver: %w", err)
-	}
-	rtCtrl, err := runtime.NewController(runtime.ControllerOptions{
-		DB:           st,
-		Sandboxes:    sbxMgr,
-		Overlays:     overlayMgr,
-		Cgroups:      cgMgr,
-		Net:          netMgr,
-		Quota:        quotaMgr,
-		Driver:       rtDriver,
-		Bus:          bus,
-		Logger:       logger,
-		SandboxesDir: cfg.SandboxesDir(),
-	})
-	if err != nil {
-		return fmt.Errorf("init runtime controller: %w", err)
-	}
-	defer func() { _ = rtCtrl.Close() }()
-
-	if recErr := rtCtrl.Reconcile(ctx); recErr != nil {
-		logger.Warn("startup runtime reconcile reported errors", slog.String("error", recErr.Error()))
-	}
-	rtCtrl.RunReconcileLoop(ctx, 30*time.Second)
-	quotaMgr.StartLoop(ctx)
-
 	blobStore, closeBlobs, err := initBlobStore(cfg)
 	if err != nil {
 		return fmt.Errorf("init blob store: %w", err)
@@ -338,6 +303,44 @@ func run(args []string) error {
 		logger.Warn("startup restore reconcile reported errors", slog.String("error", recErr.Error()))
 	}
 	restoreSvc.RegisterJobHandlers(runner)
+
+	rtRoot := cfg.Runtime.Root
+	if rtRoot == "" {
+		rtRoot = filepath.Join(cfg.DataDir, "runtime", cfg.Runtime.Driver)
+	}
+	rtDriver, err := runtime.NewCrunRuncDriver(runtime.CrunRuncOptions{
+		Driver:  cfg.Runtime.Driver,
+		Binary:  cfg.Runtime.Binary,
+		RootDir: rtRoot,
+	})
+	if err != nil {
+		return fmt.Errorf("init runtime driver: %w", err)
+	}
+	rtCtrl, err := runtime.NewController(runtime.ControllerOptions{
+		DB:                st,
+		Sandboxes:         sbxMgr,
+		Overlays:          overlayMgr,
+		Cgroups:           cgMgr,
+		Net:               netMgr,
+		Quota:             quotaMgr,
+		Driver:            rtDriver,
+		Bus:               bus,
+		Logger:            logger,
+		SandboxesDir:      cfg.SandboxesDir(),
+		Checkpoints:       ckptSvc,
+		Restorer:          restoreSvc,
+		EvictTrashMinutes: cfg.Checkpoint.EvictTrashMinutes,
+	})
+	if err != nil {
+		return fmt.Errorf("init runtime controller: %w", err)
+	}
+	defer func() { _ = rtCtrl.Close() }()
+
+	if recErr := rtCtrl.Reconcile(ctx); recErr != nil {
+		logger.Warn("startup runtime reconcile reported errors", slog.String("error", recErr.Error()))
+	}
+	rtCtrl.RunReconcileLoop(ctx, 30*time.Second)
+	quotaMgr.StartLoop(ctx)
 
 	if err := runner.Start(ctx); err != nil {
 		return fmt.Errorf("start job runner: %w", err)

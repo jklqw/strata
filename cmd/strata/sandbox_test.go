@@ -80,8 +80,17 @@ func TestCLISandboxCommandsAgainstFakeServer(t *testing.T) {
 			cp.State = "running"
 		case "pause":
 			cp.State = "paused"
-		case "stop":
+		case "stop", "hydrate":
 			cp.State = "stopped"
+		case "evict":
+			var er client.EvictSandboxRequest
+			if r.ContentLength > 0 {
+				if err := json.NewDecoder(r.Body).Decode(&er); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+			}
+			cp.State = "cold"
 		}
 		_ = json.NewEncoder(w).Encode(cp)
 	})
@@ -199,13 +208,21 @@ func TestCLISandboxCommandsAgainstFakeServer(t *testing.T) {
 	})
 
 	t.Run("lifecycle rm and ports", func(t *testing.T) {
-		for _, act := range []string{"start", "pause", "resume", "restart", "stop"} {
+		for _, act := range []string{"start", "pause", "resume", "restart", "stop", "evict", "hydrate"} {
 			var out, errBuf bytes.Buffer
 			if c := Run(t.Context(), []string{"--host", ts.URL, act, sb.ID}, &out, &errBuf); c != ExitOK {
 				t.Fatalf("%s code=%d err=%s", act, c, errBuf.String())
 			}
 			if lastAction != act {
 				t.Fatalf("lastAction=%q, want %q", lastAction, act)
+			}
+		}
+
+		// evict --no-checkpoint flag accepted cleanly
+		{
+			var out, errBuf bytes.Buffer
+			if c := Run(t.Context(), []string{"--host", ts.URL, "evict", "--no-checkpoint", sb.ID}, &out, &errBuf); c != ExitOK {
+				t.Fatalf("evict --no-checkpoint code=%d err=%s", c, errBuf.String())
 			}
 		}
 

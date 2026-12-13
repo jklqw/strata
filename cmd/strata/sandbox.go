@@ -289,12 +289,59 @@ func runSandboxLifecycle(ctx context.Context, opts *globalOpts, action string, a
 		sb, err = cl.PauseSandbox(ctx, id)
 	case "resume":
 		sb, err = cl.ResumeSandbox(ctx, id)
+	case "hydrate":
+		sb, err = cl.HydrateSandbox(ctx, id)
 	default:
 		_, _ = fmt.Fprintf(stderr, "strata %s: unsupported lifecycle action\n", action)
 		return ExitUsage
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "strata %s: %v\n", action, err)
+		return exitCodeForError(err)
+	}
+
+	if opts.output == "json" {
+		_ = json.NewEncoder(stdout).Encode(sb)
+		return ExitOK
+	}
+	_, _ = fmt.Fprintf(stdout, "%s\t%s\n", sb.ID, sb.State)
+	return ExitOK
+}
+
+func runSandboxEvict(ctx context.Context, opts *globalOpts, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("strata evict", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	bindGlobalFlags(fs, opts)
+	noCheckpoint := fs.Bool("no-checkpoint", false, "require existing verified current system/home checkpoints instead of creating fresh ones")
+	if err := fs.Parse(reorderTrailingFlags(args)); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if !validateOutput(opts, stderr) {
+		return ExitUsage
+	}
+	if len(fs.Args()) != 1 {
+		_, _ = fmt.Fprintln(stderr, "usage: strata evict [--no-checkpoint] <sandbox-id>")
+		return ExitUsage
+	}
+	id := strings.TrimSpace(fs.Args()[0])
+
+	cl, err := newClient(opts)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata evict: %v\n", err)
+		return ExitErr
+	}
+
+	var req *client.EvictSandboxRequest
+	if *noCheckpoint {
+		f := false
+		req = &client.EvictSandboxRequest{TakeCheckpoint: &f}
+	}
+	sb, err := cl.EvictSandbox(ctx, id, req)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata evict: %v\n", err)
 		return exitCodeForError(err)
 	}
 
@@ -663,6 +710,8 @@ func printSandboxSummary(w io.Writer, sb *client.Sandbox) {
 	}
 	_, _ = fmt.Fprintf(tw, "LIMITS\tmem=%dMiB cpu=%dm pids=%d disk=%dMiB net=%dkbps\n",
 		sb.Limits.MemoryMB, sb.Limits.CPUMillis, sb.Limits.PIDs, sb.Limits.DiskMB, sb.Limits.NetEgressKBps)
+	_, _ = fmt.Fprintf(tw, "CHECKPOINT_POLICY\tkeep_last_auto=%d keep_daily=%d keep_weekly=%d\n",
+		sb.CheckpointPolicy.KeepLastAuto, sb.CheckpointPolicy.KeepDaily, sb.CheckpointPolicy.KeepWeekly)
 	_, _ = fmt.Fprintf(tw, "QUOTA_PROJ_IDS\tsys=%d home=%d\n", sb.ProjIDSys, sb.ProjIDHome)
 	_, _ = fmt.Fprintf(tw, "CREATED\t%s\n", sb.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"))
 	_ = tw.Flush()

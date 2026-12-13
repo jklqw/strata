@@ -296,6 +296,7 @@ func (c *Config) ApplyEnv(lookup func(string) (string, bool)) error {
 	setInt("STRATA_CHECKPOINT_KEEP_LAST_AUTO", &c.Checkpoint.KeepLastAuto)
 	setInt("STRATA_CHECKPOINT_KEEP_DAILY", &c.Checkpoint.KeepDaily)
 	setInt("STRATA_CHECKPOINT_KEEP_WEEKLY", &c.Checkpoint.KeepWeekly)
+	setInt("STRATA_CHECKPOINT_EVICT_TRASH_MINUTES", &c.Checkpoint.EvictTrashMinutes)
 
 	setDuration("STRATA_GC_GRACE", &c.GC.Grace)
 	setFloat64("STRATA_GC_MIN_REFERENCED_FRACTION", &c.GC.MinReferencedFraction)

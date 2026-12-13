@@ -68,8 +68,8 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S055** `feat(checkpoint): add resumable checkpoint job for system diff and home` (2026-12-13, `8e115e8`)
 - [x] **S056** `feat(restore): add restore and hydrate job with verification and atomic swap` (2026-12-13, `f546e1b`)
 - [x] **S057** `feat(checkpoint): add retention policy and checkpoint deletion` (2026-12-13, `5bf56cb`)
-- [x] **S058** `feat(gc): add mark-and-sweep chunk GC with grace period and per-owner usage` (2026-12-13)
-- [ ] **S059** `feat(evict): add warm-to-cold eviction and cold-to-warm hydrate on start`
+- [x] **S058** `feat(gc): add mark-and-sweep chunk GC with grace period and per-owner usage` (2026-12-13, `bab478a`)
+- [x] **S059** `feat(evict): add warm-to-cold eviction and cold-to-warm hydrate on start` (2026-12-13)
 - [ ] **S060** `feat(hooks): add signed pre_start and post_stop hooks with timeouts and SSRF guards`
 - [ ] **S061** `feat(clone): add clone from checkpoint`
 - [ ] **S062** `feat(diff): add diff API against base, checkpoint and current state`

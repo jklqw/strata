@@ -47,6 +47,7 @@ See [`config.example.yaml`](../config.example.yaml) for a complete, validated te
 | `chunk.{min,avg,max}` | `STRATA_CHUNK_{MIN,AVG,MAX}` | `262144` / `1048576` / `4194304` | Race-free FastCDC sizes in bytes (`4096 <= min < avg < max <= 16 MiB`; see [`docs/chunker.md`](chunker.md)). |
 | `checkpoint.parallelism` / `zstd_level` | `STRATA_CHECKPOINT_*` | `4` / `3` | Concurrent workers (`1..64`) and Zstd compression level (`1..22`; skips incompressible chunks, bounded decompression in [`docs/chunker.md`](chunker.md)). |
 | `checkpoint.keep_last_auto` / `keep_daily` / `keep_weekly` | `STRATA_CHECKPOINT_KEEP_*` | `5` / `0` / `0` | Default per-sandbox auto-checkpoint retention policy (`>= 0`; newest 2 checkpoints per scope and manual/labeled/pinned checkpoints are never auto-pruned). |
+| `checkpoint.evict_trash_minutes` | `STRATA_CHECKPOINT_EVICT_TRASH_MINUTES` | `10` | Safety rollback window (`>= 0` minutes) before evicted local `upper/work/home` trash directories are permanently removed. |
 | `gc.grace` | `STRATA_GC_GRACE` | `24h` | Retention window before unreferenced chunks may be deleted (minimum floor enforced in GC service). |
 | `gc.min_referenced_fraction` / `batch_size` / `max_deletes_per_sec` | `STRATA_GC_*` | `0.10` / `64` / `200` | GC sanity-brake minimum referenced ratio, sweep batch size, and delete rate cap. |
 | `idle.defaults.*` | `STRATA_IDLE_DEFAULTS_*` | `300s` / `1800s` / `21600s` / `2.0%` | Default freeze/stop/evict timeouts and CPU threshold. |

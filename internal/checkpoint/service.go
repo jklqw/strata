@@ -260,7 +260,7 @@ func (s *Service) CreateAsync(ctx context.Context, sandboxID string, req CreateR
 	case sandbox.StateDeleted, sandbox.StateDeleting, sandbox.StateCold, sandbox.StateEvicting, sandbox.StateHydrating, sandbox.StateCreating:
 		return jobs.Job{}, fmt.Errorf("%w: cannot checkpoint sandbox in state %q", ErrConflict, sb.State)
 	}
-	if req.Mode == snapshot.ModeConsistent && s.freezer == nil {
+	if req.Mode == snapshot.ModeConsistent && sb.State != sandbox.StateStopped && s.freezer == nil {
 		return jobs.Job{}, fmt.Errorf("%w: consistent checkpoint requires cgroup freezer", ErrUnavailable)
 	}
 
@@ -393,6 +393,61 @@ func (s *Service) Get(ctx context.Context, sandboxID, checkpointID string) (Chec
 	return cp, nil
 }
 
+type syncReporter struct {
+	job jobs.Job
+}
+
+func (r *syncReporter) Job() jobs.Job { return r.job }
+func (r *syncReporter) Progress(_ context.Context, pct int, msg string) error {
+	r.job.ProgressPct = pct
+	r.job.ProgressMsg = msg
+	return nil
+}
+
+// CreateSync executes a synchronous checkpoint creation using the exact same
+// two-phase commit pipeline and per-owner/per-sandbox locking as CreateAsync.
+func (s *Service) CreateSync(ctx context.Context, sandboxID string, req CreateRequest) (CreateResult, error) {
+	if err := sandbox.ValidateID(sandboxID); err != nil {
+		return CreateResult{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+	}
+	scopes, err := req.NormalizeAndValidate()
+	if err != nil {
+		return CreateResult{}, err
+	}
+	sb, err := s.sandboxes.Get(ctx, sandboxID)
+	if err != nil {
+		if errors.Is(err, sandbox.ErrNotFound) {
+			return CreateResult{}, fmt.Errorf("%w: sandbox %s", ErrNotFound, sandboxID)
+		}
+		return CreateResult{}, err
+	}
+	switch sb.State {
+	case sandbox.StateDeleted, sandbox.StateDeleting, sandbox.StateCold, sandbox.StateEvicting, sandbox.StateHydrating, sandbox.StateCreating:
+		return CreateResult{}, fmt.Errorf("%w: cannot checkpoint sandbox in state %q", ErrConflict, sb.State)
+	}
+	if req.Mode == snapshot.ModeConsistent && sb.State != sandbox.StateStopped && s.freezer == nil {
+		return CreateResult{}, fmt.Errorf("%w: consistent checkpoint requires cgroup freezer", ErrUnavailable)
+	}
+
+	var rnd [8]byte
+	_, _ = rand.Read(rnd[:])
+	rep := &syncReporter{
+		job: jobs.Job{
+			ID:        "sync_ckpt_" + hex.EncodeToString(rnd[:]),
+			Kind:      JobKindCreate,
+			OwnerID:   sb.OwnerID,
+			SandboxID: sb.ID,
+			Status:    jobs.StatusRunning,
+		},
+	}
+	payload := jobPayload{
+		SandboxID: sb.ID,
+		OwnerID:   sb.OwnerID,
+		Request:   req,
+	}
+	return s.executeCreate(ctx, payload, scopes, rep)
+}
+
 func (s *Service) runJob(ctx context.Context, rep jobs.Reporter) (json.RawMessage, error) {
 	var payload jobPayload
 	if err := json.Unmarshal(rep.Job().Payload, &payload); err != nil {
@@ -402,13 +457,24 @@ func (s *Service) runJob(ctx context.Context, rep jobs.Reporter) (json.RawMessag
 	if err != nil {
 		return nil, err
 	}
+	result, err := s.executeCreate(ctx, payload, scopes, rep)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return nil, fmt.Errorf("checkpoint: marshal result: %w", err)
+	}
+	return raw, nil
+}
 
+func (s *Service) executeCreate(ctx context.Context, payload jobPayload, scopes []manifest.ScopeKind, rep jobs.Reporter) (CreateResult, error) {
 	// Global concurrency cap across sandboxes.
 	select {
 	case s.globalSem <- struct{}{}:
 		defer func() { <-s.globalSem }()
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return CreateResult{}, ctx.Err()
 	}
 
 	unlockOwner := s.rlockOwner(payload.OwnerID)
@@ -422,30 +488,30 @@ func (s *Service) runJob(ctx context.Context, rep jobs.Reporter) (json.RawMessag
 
 	sb, err := s.sandboxes.Get(ctx, payload.SandboxID)
 	if err != nil {
-		return nil, err
+		return CreateResult{}, err
 	}
 	sbDir, err := s.sandboxes.SandboxDir(sb.ID)
 	if err != nil {
-		return nil, err
+		return CreateResult{}, err
 	}
 
 	kp, err := s.resolveKeyProvider()
 	if err != nil {
-		return nil, err
+		return CreateResult{}, err
 	}
 	encKey, err := kp.GetOwnerKey(ctx, sb.OwnerID, keys.PurposeEnc, 0)
 	if err != nil {
-		return nil, fmt.Errorf("checkpoint: derive enc key: %w", err)
+		return CreateResult{}, fmt.Errorf("checkpoint: derive enc key: %w", err)
 	}
 	defer encKey.Zeroize()
 	idKey, err := kp.GetOwnerKey(ctx, sb.OwnerID, keys.PurposeID, 0)
 	if err != nil {
-		return nil, fmt.Errorf("checkpoint: derive id key: %w", err)
+		return CreateResult{}, fmt.Errorf("checkpoint: derive id key: %w", err)
 	}
 	defer idKey.Zeroize()
 	manKey, err := kp.GetOwnerKey(ctx, sb.OwnerID, keys.PurposeManifest, 0)
 	if err != nil {
-		return nil, fmt.Errorf("checkpoint: derive manifest key: %w", err)
+		return CreateResult{}, fmt.Errorf("checkpoint: derive manifest key: %w", err)
 	}
 	defer manKey.Zeroize()
 
@@ -458,7 +524,7 @@ func (s *Service) runJob(ctx context.Context, rep jobs.Reporter) (json.RawMessag
 			ctx, rep, sb, sbDir, scope, payload.Request, encKey, idKey, manKey, basePct, spanPct,
 		)
 		if sErr != nil {
-			return nil, sErr
+			return CreateResult{}, sErr
 		}
 		result.Checkpoints = append(result.Checkpoints, cp)
 		result.ChunksUploaded += upChunks
@@ -475,11 +541,7 @@ func (s *Service) runJob(ctx context.Context, rep jobs.Reporter) (json.RawMessag
 	}
 
 	_ = rep.Progress(ctx, 100, "completed")
-	raw, err := json.Marshal(result)
-	if err != nil {
-		return nil, fmt.Errorf("checkpoint: marshal result: %w", err)
-	}
-	return raw, nil
+	return result, nil
 }
 
 type pendingChunk struct {
@@ -623,6 +685,12 @@ func (s *Service) runScopeCheckpoint(
 		return failScope(err)
 	}
 
+	scanMode := req.Mode
+	if scanMode == snapshot.ModeConsistent && sb.State == sandbox.StateStopped {
+		// Stopped sandboxes have no running processes or cgroup scope; syncfs ensures disk consistency.
+		scanMode = snapshot.ModeBestEffort
+	}
+
 	var entriesScanned uint64
 	scanReq := &snapshot.ScanRequest{
 		SandboxID:      sb.ID,
@@ -630,11 +698,11 @@ func (s *Service) runScopeCheckpoint(
 		Kind:           scope,
 		SandboxDir:     sbDir,
 		UIDBase:        sb.UsernsUIDBase,
-		Mode:           req.Mode,
+		Mode:           scanMode,
 		Freezer:        s.freezer,
 		ForceRehash:    req.ForceRehash,
 		FullVerify:     req.FullVerify,
-		SyncBeforeScan: sb.State == sandbox.StateStopped && scope == manifest.ScopeSystem,
+		SyncBeforeScan: sb.State == sandbox.StateStopped,
 		Excludes:       req.Excludes,
 		MaxReadBPS:     s.maxReadBPS,
 		Chunker:        s.chunker,

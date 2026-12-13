@@ -20,6 +20,8 @@ const (
 	EventSandboxCrashed         = "sandbox.crashed"
 	EventSandboxIdlePaused      = "sandbox.idle_paused"
 	EventSandboxIdleStopped     = "sandbox.idle_stopped"
+	EventSandboxEvicted         = "sandbox.evicted"
+	EventSandboxHydrated        = "sandbox.hydrated"
 	EventCheckpointStarted      = "checkpoint.started"
 	EventCheckpointProgress     = "checkpoint.progress"
 	EventCheckpointCompleted    = "checkpoint.completed"

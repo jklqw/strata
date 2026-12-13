@@ -210,7 +210,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 				_ = cleanupSubdirRooted(sbDir, r.stageRel)
 			}
 			sb, gErr := s.sandboxes.Get(ctx, r.sandboxID)
-			if gErr == nil && s.quota != nil {
+			if gErr == nil && s.quota != nil && sb.State != sandbox.StateHydrating {
 				if qErr := s.quota.EnsureSandbox(ctx, sb); qErr != nil && firstErr == nil {
 					firstErr = qErr
 				}
@@ -234,6 +234,27 @@ func (s *Service) Reconcile(ctx context.Context) error {
 		}
 		if r.oldStageRel != "" {
 			_ = cleanupSubdirRooted(sbDir, r.oldStageRel)
+		}
+		// Synchronous hydrate runs (hydrate_*) and non-resumable runs have no active jobs row.
+		if strings.HasPrefix(r.jobID, "hydrate_") || strings.HasPrefix(r.jobID, "sync_") {
+			_, _ = s.db.DB().ExecContext(
+				ctx,
+				`UPDATE restore_runs SET phase = ?, error_msg = ?, updated_at = ? WHERE job_id = ?`,
+				PhaseFailed, "interrupted synchronous hydrate on daemon restart", time.Now().UTC().UnixNano(), r.jobID,
+			)
+		} else {
+			var active int
+			if qErr := s.db.DB().QueryRowContext(
+				ctx,
+				`SELECT COUNT(*) FROM jobs WHERE id = ? AND status IN ('queued', 'running')`,
+				r.jobID,
+			).Scan(&active); qErr == nil && active == 0 {
+				_, _ = s.db.DB().ExecContext(
+					ctx,
+					`UPDATE restore_runs SET phase = ?, error_msg = ?, updated_at = ? WHERE job_id = ?`,
+					PhaseFailed, "restore job no longer active on daemon restart", time.Now().UTC().UnixNano(), r.jobID,
+				)
+			}
 		}
 	}
 	return firstErr
@@ -341,16 +362,77 @@ func (s *Service) RestoreAsync(
 	return job, nil
 }
 
+type hydrateReporter struct {
+	job jobs.Job
+	svc *Service
+	sb  *sandbox.Sandbox
+}
+
+func (r *hydrateReporter) Job() jobs.Job { return r.job }
+func (r *hydrateReporter) Progress(ctx context.Context, pct int, msg string) error {
+	r.job.ProgressPct = pct
+	r.job.ProgressMsg = msg
+	if r.svc != nil && r.sb != nil {
+		r.svc.emitEvent(ctx, events.EventHydrateProgress, r.sb.OwnerID, r.sb.ID, r.job.ID, map[string]any{
+			"operation":    "hydrate",
+			"progress_pct": pct,
+			"message":      msg,
+		})
+	}
+	return nil
+}
+
+// HydrateCheckpoint synchronously restores checkpointID into sandboxID while the sandbox
+// is in StateHydrating (used by Controller.Hydrate and auto-hydrate in Controller.Start).
+func (s *Service) HydrateCheckpoint(ctx context.Context, sandboxID, checkpointID string) (Result, error) {
+	if strings.TrimSpace(sandboxID) == "" || strings.TrimSpace(checkpointID) == "" {
+		return Result{}, fmt.Errorf("%w: sandbox id and checkpoint id are required", ErrInvalidRequest)
+	}
+	sb, err := s.sandboxes.Get(ctx, sandboxID)
+	if err != nil {
+		if errors.Is(err, sandbox.ErrNotFound) {
+			return Result{}, fmt.Errorf("%w: %w", ErrNotFound, err)
+		}
+		return Result{}, err
+	}
+	var rnd [8]byte
+	_, _ = rand.Read(rnd[:])
+	rep := &hydrateReporter{
+		job: jobs.Job{
+			ID:        "hydrate_" + hex.EncodeToString(rnd[:]),
+			Kind:      JobKindRestore,
+			OwnerID:   sb.OwnerID,
+			SandboxID: sb.ID,
+			Status:    jobs.StatusRunning,
+		},
+		svc: s,
+		sb:  sb,
+	}
+	payload := restorePayload{
+		SandboxID:    sb.ID,
+		CheckpointID: checkpointID,
+		Request:      Request{Actor: "hydrate"},
+	}
+	return s.executeRestore(ctx, payload, rep, true)
+}
+
 func (s *Service) runJob(ctx context.Context, rep jobs.Reporter) (json.RawMessage, error) {
 	var payload restorePayload
 	if err := json.Unmarshal(rep.Job().Payload, &payload); err != nil {
 		return nil, fmt.Errorf("%w: decode job payload: %w", ErrInvalidRequest, err)
 	}
 	payload.Request.Normalize()
-
-	sbInit, err := s.sandboxes.Get(ctx, payload.SandboxID)
+	res, err := s.executeRestore(ctx, payload, rep, false)
 	if err != nil {
 		return nil, err
+	}
+	return marshalResult(res)
+}
+
+func (s *Service) executeRestore(ctx context.Context, payload restorePayload, rep jobs.Reporter, allowHydrating bool) (Result, error) {
+	sbInit, err := s.sandboxes.Get(ctx, payload.SandboxID)
+	if err != nil {
+		return Result{}, err
 	}
 	if s.ownerLocker != nil && sbInit.OwnerID != "" {
 		unlockOwner := s.ownerLocker.RLockOwner(sbInit.OwnerID)
@@ -363,35 +445,36 @@ func (s *Service) runJob(ctx context.Context, rep jobs.Reporter) (json.RawMessag
 	jobID := rep.Job().ID
 	sb, err := s.sandboxes.Get(ctx, payload.SandboxID)
 	if err != nil {
-		return nil, err
+		return Result{}, err
 	}
-	if sb.State != sandbox.StateStopped && sb.State != sandbox.StateCold {
-		return nil, fmt.Errorf("%w: sandbox %s must be stopped or cold before restore (state %s)", ErrConflict, sb.ID, sb.State)
+	validState := sb.State == sandbox.StateStopped || sb.State == sandbox.StateCold || (allowHydrating && sb.State == sandbox.StateHydrating)
+	if !validState {
+		return Result{}, fmt.Errorf("%w: sandbox %s must be stopped or cold before restore (state %s)", ErrConflict, sb.ID, sb.State)
 	}
 	sbDir, err := s.sandboxes.SandboxDir(sb.ID)
 	if err != nil {
-		return nil, err
+		return Result{}, err
 	}
 
 	cp, err := s.loadCheckpointRow(ctx, sb.ID, sb.OwnerID, payload.CheckpointID)
 	if err != nil {
-		return nil, err
+		return Result{}, err
 	}
 	if cp.status != "completed" {
-		return nil, fmt.Errorf("%w: checkpoint %s is not completed (%s)", ErrConflict, payload.CheckpointID, cp.status)
+		return Result{}, fmt.Errorf("%w: checkpoint %s is not completed (%s)", ErrConflict, payload.CheckpointID, cp.status)
 	}
 	scope := manifest.ScopeKind(cp.scope)
 	if err := manifest.ValidateScopeKind(scope); err != nil {
-		return nil, fmt.Errorf("%w: invalid checkpoint scope %q", ErrCorrupt, cp.scope)
+		return Result{}, fmt.Errorf("%w: invalid checkpoint scope %q", ErrCorrupt, cp.scope)
 	}
 
 	stageName, oldStageName, phase, err := s.initOrLoadRun(ctx, jobID, sb, cp.id, scope, payload.Request.Force)
 	if err != nil {
-		return nil, err
+		return Result{}, err
 	}
 
 	swapped := false
-	failRun := func(err error, emitCorrupt bool) (json.RawMessage, error) {
+	failRun := func(err error, emitCorrupt bool) (Result, error) {
 		if swapped {
 			_ = s.updateRunPhase(ctx, jobID, PhaseCleanup, err.Error())
 		} else {
@@ -410,7 +493,7 @@ func (s *Service) runJob(ctx context.Context, rep jobs.Reporter) (json.RawMessag
 				"error":         err.Error(),
 			})
 		}
-		return nil, err
+		return Result{}, err
 	}
 
 	kp, err := s.resolveKeyProvider()
@@ -493,7 +576,7 @@ func (s *Service) runJob(ctx context.Context, rep jobs.Reporter) (json.RawMessag
 			return failRun(err, false)
 		}
 		_ = rep.Progress(ctx, 100, "completed")
-		return marshalResult(Result{
+		return Result{
 			CheckpointID:    cp.id,
 			SandboxID:       sb.ID,
 			Scope:           scope,
@@ -501,7 +584,7 @@ func (s *Service) runJob(ctx context.Context, rep jobs.Reporter) (json.RawMessag
 			TreeSummaryHash: root.TreeSummaryHash,
 			EntriesRestored: root.EntryCount,
 			BytesRestored:   int64(root.TotalDataBytes), //nolint:gosec // bounded
-		})
+		}, nil
 	}
 
 	_ = rep.Progress(ctx, 30, fmt.Sprintf("materializing %s staging tree", scope))
@@ -560,7 +643,7 @@ func (s *Service) runJob(ctx context.Context, rep jobs.Reporter) (json.RawMessag
 	})
 	_ = rep.Progress(ctx, 100, "completed")
 
-	return marshalResult(Result{
+	return Result{
 		CheckpointID:    cp.id,
 		SandboxID:       sb.ID,
 		Scope:           scope,
@@ -568,7 +651,7 @@ func (s *Service) runJob(ctx context.Context, rep jobs.Reporter) (json.RawMessag
 		TreeSummaryHash: root.TreeSummaryHash,
 		EntriesRestored: stats.entriesRestored,
 		BytesRestored:   stats.bytesRestored,
-	})
+	}, nil
 }
 
 func (s *Service) finalizeRestoreState(

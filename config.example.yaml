@@ -94,6 +94,7 @@ checkpoint:
   keep_last_auto: 5
   keep_daily: 0
   keep_weekly: 0
+  evict_trash_minutes: 10
 
 gc:
   grace: 24h

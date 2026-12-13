@@ -1,0 +1,681 @@
+package runtime
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/jklqw/strata/internal/checkpoint"
+	"github.com/jklqw/strata/internal/events"
+	"github.com/jklqw/strata/internal/manifest"
+	"github.com/jklqw/strata/internal/restore"
+	"github.com/jklqw/strata/internal/sandbox"
+	"github.com/jklqw/strata/internal/snapshot"
+)
+
+// CheckpointManager handles synchronous checkpointing and restorability checks for eviction.
+type CheckpointManager interface {
+	CreateSync(ctx context.Context, sandboxID string, req checkpoint.CreateRequest) (checkpoint.CreateResult, error)
+	List(ctx context.Context, sandboxID, scope string) ([]checkpoint.Checkpoint, error)
+	VerifyRestorable(ctx context.Context, sandboxID, checkpointID string) error
+}
+
+// RestoreManager handles synchronous cold-to-warm hydration through the verified restore pipeline.
+type RestoreManager interface {
+	HydrateCheckpoint(ctx context.Context, sandboxID, checkpointID string) (restore.Result, error)
+	Reconcile(ctx context.Context) error
+}
+
+// PostStopHook executes caller-configured post_stop synchronization before eviction.
+type PostStopHook interface {
+	PostStop(ctx context.Context, sb *sandbox.Sandbox) error
+}
+
+type noopPostStopHook struct{}
+
+func (noopPostStopHook) PostStop(context.Context, *sandbox.Sandbox) error { return nil }
+
+// EvictOptions configures POST /v1/sandboxes/{id}:evict.
+type EvictOptions struct {
+	// TakeCheckpoint controls whether Evict automatically creates a fresh consistent checkpoint
+	// when existing system/home checkpoints are missing or stale (default true when nil).
+	TakeCheckpoint *bool `json:"take_checkpoint,omitempty"`
+}
+
+const (
+	evictPhasePrepare    = "prepare"
+	evictPhaseTrashed    = "trashed"
+	evictPhaseCold       = "cold"
+	evictPhaseRolledBack = "rolled_back"
+	evictPhasePurged     = "purged_trash"
+)
+
+// Lock order across lifecycle, checkpoints, restores, and GC (deadlock-free DAG):
+//  1. Controller.opMu (RLock for sandbox ops; Lock for Controller.Reconcile)
+//  2. Controller.lockSandbox(sandboxID)
+//  3. gc.OwnerLocks (RLockOwner for checkpoint/restore/evict/hydrate; LockOwner for GC)
+//  4. checkpoint.Service.lockSandbox / restore.Service.lockSandbox
+//  5. store.Store SQLite Tx
+
+// Evict transitions a stopped(warm) sandbox to cold after ensuring fresh durable checkpoints
+// for both system and home, re-verifying every chunk in BlobStore, moving local upper/work/home
+// into a same-FS trash directory for evict_trash_minutes, and preserving spec/subid/quota/IPAM.
+func (c *Controller) Evict(ctx context.Context, sandboxID string, opts EvictOptions) (*sandbox.Sandbox, error) {
+	if err := sandbox.ValidateID(sandboxID); err != nil {
+		return nil, err
+	}
+	c.opMu.RLock()
+	defer c.opMu.RUnlock()
+	unlock := c.lockSandbox(sandboxID)
+	defer unlock()
+	return c.evictLocked(ctx, sandboxID, opts)
+}
+
+func (c *Controller) evictLocked(ctx context.Context, sandboxID string, opts EvictOptions) (*sandbox.Sandbox, error) {
+	sb, err := c.sandboxes.Get(ctx, sandboxID)
+	if err != nil {
+		return nil, err
+	}
+	if sb.State != sandbox.StateStopped {
+		return nil, fmt.Errorf("%w: sandbox %s must be stopped before eviction (current state %s)", sandbox.ErrConflict, sb.ID, sb.State)
+	}
+	if err := c.ensureNoActiveSandboxJobs(ctx, sb.ID); err != nil {
+		return nil, err
+	}
+	if c.checkpoints == nil {
+		return nil, fmt.Errorf("%w: checkpoint service unavailable for eviction", sandbox.ErrConflict)
+	}
+
+	hook := c.postStopHook
+	if hook == nil {
+		hook = noopPostStopHook{}
+	}
+	if err := hook.PostStop(ctx, sb); err != nil {
+		return nil, fmt.Errorf("%w: post_stop hook failed: %w", sandbox.ErrConflict, err)
+	}
+
+	sbDir, err := c.sandboxes.SandboxDir(sb.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	takeCkpt := true
+	if opts.TakeCheckpoint != nil {
+		takeCkpt = *opts.TakeCheckpoint
+	}
+
+	sysCkpt, homeCkpt, currentErr := c.resolveCurrentEvictCheckpoints(ctx, sb, sbDir)
+	if currentErr != nil {
+		if !takeCkpt {
+			return nil, fmt.Errorf("%w: %w", sandbox.ErrConflict, currentErr)
+		}
+		if _, cErr := c.checkpoints.CreateSync(ctx, sb.ID, checkpoint.CreateRequest{
+			Scope: checkpoint.ScopeBoth,
+			Mode:  snapshot.ModeConsistent,
+			Kind:  checkpoint.KindAuto,
+		}); cErr != nil {
+			return nil, fmt.Errorf("evict final checkpoint failed: %w", cErr)
+		}
+		sysCkpt, homeCkpt, currentErr = c.resolveCurrentEvictCheckpoints(ctx, sb, sbDir)
+		if currentErr != nil {
+			return nil, fmt.Errorf("%w: post-checkpoint freshness check failed: %w", sandbox.ErrConflict, currentErr)
+		}
+	}
+
+	// Re-verify every manifest and data chunk of BOTH checkpoints immediately before touching local data.
+	if err := c.checkpoints.VerifyRestorable(ctx, sb.ID, sysCkpt.ID); err != nil {
+		return nil, fmt.Errorf("%w: system checkpoint verification failed: %w", sandbox.ErrConflict, err)
+	}
+	if err := c.checkpoints.VerifyRestorable(ctx, sb.ID, homeCkpt.ID); err != nil {
+		return nil, fmt.Errorf("%w: home checkpoint verification failed: %w", sandbox.ErrConflict, err)
+	}
+
+	if _, err := c.sandboxes.TransitionState(ctx, sb.ID, sandbox.StateStopped, sandbox.StateEvicting); err != nil {
+		return nil, err
+	}
+	if err := c.fault("evict.after_cas_evicting", sb.ID); err != nil {
+		_, _ = c.sandboxes.TransitionState(context.WithoutCancel(ctx), sb.ID, sandbox.StateEvicting, sandbox.StateStopped)
+		return nil, err
+	}
+
+	runID := newEvictID()
+	trashRel := ".evict-trash-" + runID
+	now := c.nowFn().UTC()
+	nowNs := now.UnixNano()
+	trashExpires := now.Add(time.Duration(max(0, c.evictTrashMinutes)) * time.Minute).UnixNano()
+
+	if _, err := c.db.DB().ExecContext(
+		ctx,
+		`INSERT INTO eviction_runs (
+			id, sandbox_id, owner_id, phase, system_ckpt_id, home_ckpt_id, trash_rel, trash_expires_at, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		runID, sb.ID, sb.OwnerID, evictPhasePrepare, sysCkpt.ID, homeCkpt.ID, trashRel, trashExpires, nowNs, nowNs,
+	); err != nil {
+		_, _ = c.sandboxes.TransitionState(context.WithoutCancel(ctx), sb.ID, sandbox.StateEvicting, sandbox.StateStopped)
+		return nil, fmt.Errorf("evict: record eviction_run: %w", err)
+	}
+	if err := c.fault("evict.after_record", sb.ID); err != nil {
+		_, _ = c.db.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE eviction_runs SET phase = ?, error_msg = ?, updated_at = ? WHERE id = ?`,
+			evictPhaseRolledBack, err.Error(), time.Now().UTC().UnixNano(), runID)
+		_, _ = c.sandboxes.TransitionState(context.WithoutCancel(ctx), sb.ID, sandbox.StateEvicting, sandbox.StateStopped)
+		return nil, err
+	}
+
+	if err := moveDirsToTrashRooted(sbDir, trashRel, []string{"upper", "work", "home"}); err != nil {
+		_, _ = c.db.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE eviction_runs SET phase = ?, error_msg = ?, updated_at = ? WHERE id = ?`,
+			evictPhaseRolledBack, err.Error(), time.Now().UTC().UnixNano(), runID)
+		_, _ = c.sandboxes.TransitionState(context.WithoutCancel(ctx), sb.ID, sandbox.StateEvicting, sandbox.StateStopped)
+		return nil, fmt.Errorf("evict: move local directories to trash: %w", err)
+	}
+	_, _ = c.db.DB().ExecContext(
+		ctx,
+		`UPDATE eviction_runs SET phase = ?, updated_at = ? WHERE id = ?`,
+		evictPhaseTrashed, c.nowFn().UTC().UnixNano(), runID,
+	)
+	if err := c.fault("evict.after_trash", sb.ID); err != nil {
+		// Leave trashed state in place so either crash Reconcile completes to cold or RollbackEviction restores instantly.
+		return nil, err
+	}
+
+	coldSB, err := c.sandboxes.TransitionState(ctx, sb.ID, sandbox.StateEvicting, sandbox.StateCold)
+	if err != nil {
+		_ = restoreDirsFromTrashRooted(sbDir, trashRel, []string{"upper", "work", "home"})
+		_, _ = c.db.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE eviction_runs SET phase = ?, error_msg = ?, updated_at = ? WHERE id = ?`,
+			evictPhaseRolledBack, err.Error(), time.Now().UTC().UnixNano(), runID)
+		_, _ = c.sandboxes.TransitionState(context.WithoutCancel(ctx), sb.ID, sandbox.StateEvicting, sandbox.StateStopped)
+		return nil, err
+	}
+	_, _ = c.db.DB().ExecContext(
+		ctx,
+		`UPDATE eviction_runs SET phase = ?, updated_at = ? WHERE id = ?`,
+		evictPhaseCold, c.nowFn().UTC().UnixNano(), runID,
+	)
+
+	if c.bus != nil {
+		payload, _ := json.Marshal(map[string]any{
+			"system_checkpoint_id": sysCkpt.ID,
+			"home_checkpoint_id":   homeCkpt.ID,
+			"trash_expires_at":     time.Unix(0, trashExpires).UTC(),
+		})
+		_, _ = c.bus.Publish(ctx, events.Event{
+			Type:      events.EventSandboxEvicted,
+			OwnerID:   sb.OwnerID,
+			SandboxID: sb.ID,
+			Payload:   payload,
+		})
+	}
+
+	if c.evictTrashMinutes == 0 {
+		_ = c.purgeEvictTrashRun(ctx, runID, sb.ID, sbDir, trashRel)
+	}
+	return coldSB, nil
+}
+
+// RollbackEviction restores local upper/work/home from an unexpired eviction trash directory
+// back into stopped(warm) state without needing to download from BlobStore.
+func (c *Controller) RollbackEviction(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
+	if err := sandbox.ValidateID(sandboxID); err != nil {
+		return nil, err
+	}
+	c.opMu.RLock()
+	defer c.opMu.RUnlock()
+	unlock := c.lockSandbox(sandboxID)
+	defer unlock()
+
+	sb, err := c.sandboxes.Get(ctx, sandboxID)
+	if err != nil {
+		return nil, err
+	}
+	if sb.State != sandbox.StateCold && sb.State != sandbox.StateEvicting {
+		return nil, fmt.Errorf("%w: sandbox %s is in state %q (not cold or evicting)", sandbox.ErrConflict, sb.ID, sb.State)
+	}
+
+	var runID, phase, trashRel string
+	var expiresAtNs int64
+	err = c.db.DB().QueryRowContext(
+		ctx,
+		`SELECT id, phase, trash_rel, trash_expires_at
+		 FROM eviction_runs
+		 WHERE sandbox_id = ? AND phase IN (?, ?)
+		 ORDER BY created_at DESC LIMIT 1`,
+		sb.ID, evictPhaseTrashed, evictPhaseCold,
+	).Scan(&runID, &phase, &trashRel, &expiresAtNs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: no active eviction trash rollback window for sandbox %s", sandbox.ErrConflict, sb.ID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	nowNs := c.nowFn().UTC().UnixNano()
+	if nowNs > expiresAtNs {
+		return nil, fmt.Errorf("%w: eviction trash rollback window expired for sandbox %s", sandbox.ErrConflict, sb.ID)
+	}
+
+	sbDir, err := c.sandboxes.SandboxDir(sb.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := restoreDirsFromTrashRooted(sbDir, trashRel, []string{"upper", "work", "home"}); err != nil {
+		return nil, err
+	}
+	_, _ = c.db.DB().ExecContext(
+		ctx,
+		`UPDATE eviction_runs SET phase = ?, updated_at = ? WHERE id = ?`,
+		evictPhaseRolledBack, nowNs, runID,
+	)
+
+	// Transition cold -> hydrating -> stopped or evicting -> stopped cleanly.
+	if sb.State == sandbox.StateEvicting {
+		return c.sandboxes.TransitionState(ctx, sb.ID, sandbox.StateEvicting, sandbox.StateStopped)
+	}
+	if _, err := c.sandboxes.TransitionState(ctx, sb.ID, sandbox.StateCold, sandbox.StateHydrating); err != nil {
+		return nil, err
+	}
+	return c.sandboxes.TransitionState(ctx, sb.ID, sandbox.StateHydrating, sandbox.StateStopped)
+}
+
+// Hydrate transitions a cold sandbox back to stopped(warm) by restoring its latest
+// verified system and home checkpoints. On any failure, the sandbox stays cold with zero partial data.
+func (c *Controller) Hydrate(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
+	if err := sandbox.ValidateID(sandboxID); err != nil {
+		return nil, err
+	}
+	c.opMu.RLock()
+	defer c.opMu.RUnlock()
+	unlock := c.lockSandbox(sandboxID)
+	defer unlock()
+
+	sb, err := c.sandboxes.Get(ctx, sandboxID)
+	if err != nil {
+		return nil, err
+	}
+	if sb.State != sandbox.StateCold {
+		return nil, fmt.Errorf("%w: sandbox %s must be cold to hydrate (current state %s)", sandbox.ErrConflict, sb.ID, sb.State)
+	}
+	return c.hydrateLocked(ctx, sandboxID)
+}
+
+func (c *Controller) hydrateLocked(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
+	sb, err := c.sandboxes.Get(ctx, sandboxID)
+	if err != nil {
+		return nil, err
+	}
+	if sb.State != sandbox.StateCold {
+		return nil, fmt.Errorf("%w: sandbox %s is in state %q (expected cold)", sandbox.ErrConflict, sb.ID, sb.State)
+	}
+	if err := c.ensureNoActiveSandboxJobs(ctx, sb.ID); err != nil {
+		return nil, err
+	}
+	if c.checkpoints == nil || c.restorer == nil {
+		return nil, fmt.Errorf("%w: checkpoint/restore service unavailable for hydration", sandbox.ErrConflict)
+	}
+
+	sysCkpt, homeCkpt, err := c.findLatestScopeCheckpoints(ctx, sb.ID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", sandbox.ErrConflict, err)
+	}
+
+	sbDir, err := c.sandboxes.SandboxDir(sb.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := c.sandboxes.TransitionState(ctx, sb.ID, sandbox.StateCold, sandbox.StateHydrating); err != nil {
+		return nil, err
+	}
+
+	// Ensure any leftover trash from an earlier eviction is removed before materializing.
+	c.cleanupSandboxTrashOnHydrate(ctx, sb.ID, sbDir)
+
+	cleanupAndRevertCold := func(cause error) (*sandbox.Sandbox, error) {
+		_ = removeSubdirRooted(sbDir, "upper")
+		_ = removeSubdirRooted(sbDir, "work")
+		_ = removeSubdirRooted(sbDir, "home")
+		_, _ = c.sandboxes.TransitionState(context.WithoutCancel(ctx), sb.ID, sandbox.StateHydrating, sandbox.StateCold)
+		return nil, cause
+	}
+
+	// Pre-create empty upper/work/home so HydrateCheckpoint(sysCkpt) swap and
+	// post-swap quota labeling find all three directories present on disk.
+	if err := ensureSubdirsRooted(sbDir, []string{"upper", "work", "home"}, sb.UsernsUIDBase, sb.UID); err != nil {
+		return cleanupAndRevertCold(fmt.Errorf("hydrate prepare local dirs: %w", err))
+	}
+
+	c.emitHydrateProgress(ctx, sb, 5, "hydrating system diff")
+	if err := c.fault("hydrate.before_system", sb.ID); err != nil {
+		return cleanupAndRevertCold(err)
+	}
+	if _, err := c.restorer.HydrateCheckpoint(ctx, sb.ID, sysCkpt.ID); err != nil {
+		return cleanupAndRevertCold(fmt.Errorf("hydrate system checkpoint %s: %w", sysCkpt.ID, err))
+	}
+
+	c.emitHydrateProgress(ctx, sb, 55, "hydrating home directory")
+	if err := c.fault("hydrate.after_system", sb.ID); err != nil {
+		return cleanupAndRevertCold(err)
+	}
+	if _, err := c.restorer.HydrateCheckpoint(ctx, sb.ID, homeCkpt.ID); err != nil {
+		return cleanupAndRevertCold(fmt.Errorf("hydrate home checkpoint %s: %w", homeCkpt.ID, err))
+	}
+
+	if err := c.fault("hydrate.after_home", sb.ID); err != nil {
+		return cleanupAndRevertCold(err)
+	}
+
+	if err := ensureSubdirsRooted(sbDir, []string{"etc", "logs", "rootfs", "work"}, sb.UsernsUIDBase, sb.UID); err != nil {
+		return cleanupAndRevertCold(fmt.Errorf("hydrate recreate sandbox dirs: %w", err))
+	}
+
+	warmSB, err := c.sandboxes.TransitionState(ctx, sb.ID, sandbox.StateHydrating, sandbox.StateStopped)
+	if err != nil {
+		return cleanupAndRevertCold(err)
+	}
+	c.emitHydrateProgress(ctx, warmSB, 100, "hydrated")
+
+	if c.bus != nil {
+		payload, _ := json.Marshal(map[string]any{
+			"system_checkpoint_id": sysCkpt.ID,
+			"home_checkpoint_id":   homeCkpt.ID,
+		})
+		_, _ = c.bus.Publish(ctx, events.Event{
+			Type:      events.EventSandboxHydrated,
+			OwnerID:   warmSB.OwnerID,
+			SandboxID: warmSB.ID,
+			Payload:   payload,
+		})
+	}
+	return warmSB, nil
+}
+
+// SweepExpiredEvictTrash permanently removes expired same-FS trash directories for cold sandboxes.
+func (c *Controller) SweepExpiredEvictTrash(ctx context.Context) error {
+	c.opMu.RLock()
+	defer c.opMu.RUnlock()
+	return c.sweepExpiredEvictTrashLocked(ctx)
+}
+
+func (c *Controller) sweepExpiredEvictTrashLocked(ctx context.Context) error {
+	nowNs := c.nowFn().UTC().UnixNano()
+	rows, err := c.db.DB().QueryContext(
+		ctx,
+		`SELECT e.id, e.sandbox_id, e.trash_rel
+		 FROM eviction_runs e
+		 JOIN sandboxes s ON s.id = e.sandbox_id
+		 WHERE e.phase = ? AND e.trash_expires_at <= ? AND s.state = ?`,
+		evictPhaseCold, nowNs, string(sandbox.StateCold),
+	)
+	if err != nil {
+		return err
+	}
+	type item struct{ id, sandboxID, trashRel string }
+	var due []item
+	for rows.Next() {
+		var it item
+		if sErr := rows.Scan(&it.id, &it.sandboxID, &it.trashRel); sErr != nil {
+			_ = rows.Close()
+			return sErr
+		}
+		due = append(due, it)
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return rErr
+	}
+	_ = rows.Close()
+
+	var firstErr error
+	for _, it := range due {
+		unlock := c.lockSandbox(it.sandboxID)
+		sb, gErr := c.sandboxes.Get(ctx, it.sandboxID)
+		if gErr == nil && sb.State == sandbox.StateCold {
+			sbDir, dErr := c.sandboxes.SandboxDir(it.sandboxID)
+			if dErr == nil {
+				if pErr := c.purgeEvictTrashRun(ctx, it.id, it.sandboxID, sbDir, it.trashRel); pErr != nil && firstErr == nil {
+					firstErr = pErr
+				}
+			}
+		}
+		unlock()
+	}
+	return firstErr
+}
+
+func (c *Controller) purgeEvictTrashRun(ctx context.Context, runID, sandboxID, sbDir, trashRel string) error {
+	if trashRel != "" {
+		if err := removeSubdirRooted(sbDir, trashRel); err != nil {
+			return err
+		}
+	}
+	_, err := c.db.DB().ExecContext(
+		ctx,
+		`UPDATE eviction_runs SET phase = ?, updated_at = ? WHERE id = ? AND sandbox_id = ?`,
+		evictPhasePurged, c.nowFn().UTC().UnixNano(), runID, sandboxID,
+	)
+	return err
+}
+
+func (c *Controller) cleanupSandboxTrashOnHydrate(ctx context.Context, sandboxID, sbDir string) {
+	rows, err := c.db.DB().QueryContext(
+		ctx,
+		`SELECT id, trash_rel FROM eviction_runs WHERE sandbox_id = ? AND phase IN (?, ?)`,
+		sandboxID, evictPhaseCold, evictPhaseTrashed,
+	)
+	if err != nil {
+		return
+	}
+	type item struct{ id, trashRel string }
+	var items []item
+	for rows.Next() {
+		var it item
+		if rows.Scan(&it.id, &it.trashRel) == nil {
+			items = append(items, it)
+		}
+	}
+	_ = rows.Close()
+	for _, it := range items {
+		_ = c.purgeEvictTrashRun(ctx, it.id, sandboxID, sbDir, it.trashRel)
+	}
+}
+
+func (c *Controller) reconcileEvictingLocked(ctx context.Context, sb *sandbox.Sandbox, sbDir string) error {
+	c.cleanupSandboxResources(ctx, sb.ID, sbDir)
+
+	var runID, phase, sysCkptID, homeCkptID, trashRel string
+	err := c.db.DB().QueryRowContext(
+		ctx,
+		`SELECT id, phase, system_ckpt_id, home_ckpt_id, trash_rel
+		 FROM eviction_runs WHERE sandbox_id = ? ORDER BY created_at DESC LIMIT 1`,
+		sb.ID,
+	).Scan(&runID, &phase, &sysCkptID, &homeCkptID, &trashRel)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+
+	if err == nil && phase == evictPhaseTrashed && c.checkpointsExistCompleted(ctx, sb.ID, sysCkptID, homeCkptID) {
+		if _, tErr := c.sandboxes.TransitionState(ctx, sb.ID, sandbox.StateEvicting, sandbox.StateCold); tErr != nil {
+			return tErr
+		}
+		_, _ = c.db.DB().ExecContext(
+			ctx,
+			`UPDATE eviction_runs SET phase = ?, updated_at = ? WHERE id = ?`,
+			evictPhaseCold, c.nowFn().UTC().UnixNano(), runID,
+		)
+		return nil
+	}
+
+	// Interrupted pre-trash or missing durable checkpoint: roll back cleanly to stopped(warm).
+	if trashRel != "" {
+		if rErr := restoreDirsFromTrashRooted(sbDir, trashRel, []string{"upper", "work", "home"}); rErr != nil {
+			return fmt.Errorf("reconcile evicting rollback trash %s: %w", sb.ID, rErr)
+		}
+	}
+	if runID != "" {
+		_, _ = c.db.DB().ExecContext(
+			ctx,
+			`UPDATE eviction_runs SET phase = ?, updated_at = ? WHERE id = ?`,
+			evictPhaseRolledBack, c.nowFn().UTC().UnixNano(), runID,
+		)
+	}
+	_, tErr := c.sandboxes.TransitionState(ctx, sb.ID, sandbox.StateEvicting, sandbox.StateStopped)
+	return tErr
+}
+
+func (c *Controller) reconcileHydratingLocked(ctx context.Context, sb *sandbox.Sandbox, sbDir string) error {
+	c.cleanupSandboxResources(ctx, sb.ID, sbDir)
+	if c.restorer != nil {
+		_ = c.restorer.Reconcile(ctx)
+	}
+	// Interrupted hydrate must NEVER leave partial local data or boot warm. Revert cleanly to cold.
+	_ = removeSubdirRooted(sbDir, "upper")
+	_ = removeSubdirRooted(sbDir, "work")
+	_ = removeSubdirRooted(sbDir, "home")
+	_, err := c.sandboxes.TransitionState(ctx, sb.ID, sandbox.StateHydrating, sandbox.StateCold)
+	return err
+}
+
+func (c *Controller) checkpointsExistCompleted(ctx context.Context, sandboxID, sysID, homeID string) bool {
+	if sysID == "" || homeID == "" {
+		return false
+	}
+	var cnt int
+	err := c.db.DB().QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM checkpoints WHERE sandbox_id = ? AND id IN (?, ?) AND status = 'completed'`,
+		sandboxID, sysID, homeID,
+	).Scan(&cnt)
+	return err == nil && cnt == 2
+}
+
+func (c *Controller) ensureNoActiveSandboxJobs(ctx context.Context, sandboxID string) error {
+	var cnt int
+	if err := c.db.DB().QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM jobs
+		 WHERE sandbox_id = ? AND status IN ('queued', 'running')
+		   AND kind IN ('checkpoint.create', 'checkpoint.restore', 'sandbox.evict', 'sandbox.hydrate')`,
+		sandboxID,
+	).Scan(&cnt); err != nil {
+		return err
+	}
+	if cnt > 0 {
+		return fmt.Errorf("%w: active checkpoint/restore/evict/hydrate job running for sandbox %s", sandbox.ErrConflict, sandboxID)
+	}
+	if err := c.db.DB().QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM checkpoint_runs WHERE sandbox_id = ? AND phase NOT IN ('completed', 'failed')`,
+		sandboxID,
+	).Scan(&cnt); err != nil {
+		return err
+	}
+	if cnt > 0 {
+		return fmt.Errorf("%w: in-flight checkpoint run exists for sandbox %s", sandbox.ErrConflict, sandboxID)
+	}
+	if err := c.db.DB().QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM restore_runs WHERE sandbox_id = ? AND phase NOT IN ('completed', 'failed')`,
+		sandboxID,
+	).Scan(&cnt); err != nil {
+		return err
+	}
+	if cnt > 0 {
+		return fmt.Errorf("%w: in-flight restore run exists for sandbox %s", sandbox.ErrConflict, sandboxID)
+	}
+	return nil
+}
+
+func (c *Controller) findLatestScopeCheckpoints(ctx context.Context, sandboxID string) (sysCkpt, homeCkpt checkpoint.Checkpoint, err error) {
+	all, err := c.checkpoints.List(ctx, sandboxID, "")
+	if err != nil {
+		return checkpoint.Checkpoint{}, checkpoint.Checkpoint{}, err
+	}
+	var hasSys, hasHome bool
+	for _, cp := range all {
+		if cp.Status != "completed" {
+			continue
+		}
+		switch cp.Scope {
+		case manifest.ScopeSystem:
+			if !hasSys || cp.Seq > sysCkpt.Seq {
+				sysCkpt = cp
+				hasSys = true
+			}
+		case manifest.ScopeHome:
+			if !hasHome || cp.Seq > homeCkpt.Seq {
+				homeCkpt = cp
+				hasHome = true
+			}
+		}
+	}
+	if !hasSys || !hasHome {
+		return checkpoint.Checkpoint{}, checkpoint.Checkpoint{}, fmt.Errorf("no checkpoint covering both system and home scopes")
+	}
+	return sysCkpt, homeCkpt, nil
+}
+
+func (c *Controller) resolveCurrentEvictCheckpoints(ctx context.Context, sb *sandbox.Sandbox, sbDir string) (sysCkpt, homeCkpt checkpoint.Checkpoint, err error) {
+	sysCkpt, homeCkpt, err = c.findLatestScopeCheckpoints(ctx, sb.ID)
+	if err != nil {
+		return checkpoint.Checkpoint{}, checkpoint.Checkpoint{}, err
+	}
+	if c.fileIndex == nil {
+		return checkpoint.Checkpoint{}, checkpoint.Checkpoint{}, fmt.Errorf("checkpoint stale: snapshot file index unavailable")
+	}
+
+	for _, pair := range []struct {
+		scope manifest.ScopeKind
+		cp    checkpoint.Checkpoint
+	}{
+		{manifest.ScopeSystem, sysCkpt},
+		{manifest.ScopeHome, homeCkpt},
+	} {
+		idxRows, iErr := c.fileIndex.LoadAll(ctx, sb.ID, pair.scope)
+		if iErr != nil {
+			return checkpoint.Checkpoint{}, checkpoint.Checkpoint{}, iErr
+		}
+		ok, reason, cErr := isScopeTreeCurrentRooted(ctx, sbDir, pair.scope, pair.cp.CreatedAt.UnixNano(), idxRows)
+		if cErr != nil {
+			return checkpoint.Checkpoint{}, checkpoint.Checkpoint{}, cErr
+		}
+		if !ok {
+			return checkpoint.Checkpoint{}, checkpoint.Checkpoint{}, fmt.Errorf("checkpoint stale (%s): %s", pair.scope, reason)
+		}
+	}
+	return sysCkpt, homeCkpt, nil
+}
+
+func (c *Controller) emitHydrateProgress(ctx context.Context, sb *sandbox.Sandbox, pct int, msg string) {
+	if c.bus == nil || sb == nil {
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"operation":    "hydrate",
+		"progress_pct": pct,
+		"message":      msg,
+	})
+	_, _ = c.bus.Publish(ctx, events.Event{
+		Type:      events.EventHydrateProgress,
+		OwnerID:   sb.OwnerID,
+		SandboxID: sb.ID,
+		Payload:   payload,
+	})
+}
+
+func (c *Controller) nowFn() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+func newEvictID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+var _ = slog.Default

@@ -41,7 +41,8 @@ See [`docs/runtime.md`](runtime.md), [`docs/networking.md`](networking.md), [`do
 | `strata create --owner ID --name NAME --username USER [flags]` | Creates a sandbox (`--uid`, `--image`, `--toolchain`, `--memory-mb`, `--cpu-millis`, `--cpu-burst-millis`, `--pids`, `--disk-mb`, `--net-egress-kbps`, `--stop-after-s`, `--freeze-after-s`, `--evict-after-s`, `--env K=V`, `--keep-alive`, `--start`). |
 | `strata ls [--owner ID]` | Lists sandboxes in table or JSON (`list` alias; `GET /v1/sandboxes`). |
 | `strata inspect <id>` | Displays sandbox spec, state, IP, allocated IDs, and resource limits (`GET /v1/sandboxes/{id}`). |
-| `strata start\|stop\|restart\|pause\|resume <id>` | Transitions sandbox runtime/cgroup state. |
+| `strata start\|stop\|restart\|pause\|resume\|hydrate <id>` | Transitions sandbox runtime/cgroup state (`hydrate` warms a cold sandbox without starting it). |
+| `strata evict [--no-checkpoint] <id>` | Evicts a stopped warm sandbox to cold storage after creating/verifying durable system and home checkpoints. |
 | `strata shell [--user U] [--cwd DIR] [--session ID] [--cols N] [--rows N] [--grace S] <id> [cmd...]` | Opens or resumes an interactive WebSocket PTY terminal (`golang.org/x/term` raw mode + `SIGWINCH` resize forwarding). |
 | `strata exec [--user U] [--cwd DIR] [--timeout S] [--env K=V]... <id> -- <cmd...>` | Executes argv directly (no shell string) with streamed stdout/stderr and preserves the sandbox process exit code. |
 | `strata ports <id>` | Discovers listening TCP/TCP6 ports inside the sandbox network namespace (`GET /v1/sandboxes/{id}/ports`). |

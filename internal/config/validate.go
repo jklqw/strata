@@ -230,6 +230,9 @@ func (c *Config) validateStorageAndCrypto(add func(string, ...any)) {
 	if c.Checkpoint.KeepWeekly < 0 {
 		add("checkpoint.keep_weekly must be >= 0 (got %d)", c.Checkpoint.KeepWeekly)
 	}
+	if c.Checkpoint.EvictTrashMinutes < 0 {
+		add("checkpoint.evict_trash_minutes must be >= 0 (got %d)", c.Checkpoint.EvictTrashMinutes)
+	}
 }
 
 func (c *Config) validateOps(add func(string, ...any)) {

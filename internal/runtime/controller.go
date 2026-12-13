@@ -22,6 +22,7 @@ import (
 	"github.com/jklqw/strata/internal/oci"
 	"github.com/jklqw/strata/internal/overlay"
 	"github.com/jklqw/strata/internal/sandbox"
+	"github.com/jklqw/strata/internal/snapshot"
 	"github.com/jklqw/strata/internal/store"
 )
 
@@ -70,8 +71,13 @@ type ControllerOptions struct {
 	SandboxesDir string
 
 	// Extension slots for Phase S4 hooks/checkpoints (nil until wired).
-	PreStartHook func(ctx context.Context, sb *sandbox.Sandbox) error
-	PreStopHook  func(ctx context.Context, sb *sandbox.Sandbox) error
+	PreStartHook      func(ctx context.Context, sb *sandbox.Sandbox) error
+	PreStopHook       func(ctx context.Context, sb *sandbox.Sandbox) error
+	Checkpoints       CheckpointManager
+	Restorer          RestoreManager
+	PostStopHook      PostStopHook
+	EvictTrashMinutes int
+	Now               func() time.Time
 
 	// FaultHook allows deterministic unit testing of mid-operation crash/rollback paths.
 	FaultHook func(step, sandboxID string) error
@@ -80,19 +86,25 @@ type ControllerOptions struct {
 // Controller orchestrates sandbox lifecycle across overlay, cgroups, networking, OCI bundle generation,
 // runtime driver calls, and crash-safe startup/periodic reconciliation.
 type Controller struct {
-	db           *store.Store
-	sandboxes    *sandbox.Manager
-	overlays     *overlay.Manager
-	cgroups      CgroupManager
-	net          NetworkManager
-	quota        QuotaManager
-	driver       Driver
-	bus          *events.Bus
-	logger       *slog.Logger
-	sandboxesDir string
-	preStartHook func(ctx context.Context, sb *sandbox.Sandbox) error
-	preStopHook  func(ctx context.Context, sb *sandbox.Sandbox) error
-	faultHook    func(step, sandboxID string) error
+	db                *store.Store
+	sandboxes         *sandbox.Manager
+	overlays          *overlay.Manager
+	cgroups           CgroupManager
+	net               NetworkManager
+	quota             QuotaManager
+	driver            Driver
+	bus               *events.Bus
+	logger            *slog.Logger
+	sandboxesDir      string
+	preStartHook      func(ctx context.Context, sb *sandbox.Sandbox) error
+	preStopHook       func(ctx context.Context, sb *sandbox.Sandbox) error
+	checkpoints       CheckpointManager
+	restorer          RestoreManager
+	postStopHook      PostStopHook
+	fileIndex         *snapshot.FileIndexStore
+	evictTrashMinutes int
+	now               func() time.Time
+	faultHook         func(step, sandboxID string) error
 
 	mu          sync.Mutex
 	locks       map[string]*sync.Mutex
@@ -117,22 +129,33 @@ func NewController(opts ControllerOptions) (*Controller, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	fi, _ := snapshot.NewFileIndexStore(opts.DB)
+	trashMin := opts.EvictTrashMinutes
+	if trashMin < 0 {
+		trashMin = 0
+	}
 	return &Controller{
-		db:           opts.DB,
-		sandboxes:    opts.Sandboxes,
-		overlays:     opts.Overlays,
-		cgroups:      opts.Cgroups,
-		net:          opts.Net,
-		quota:        opts.Quota,
-		driver:       opts.Driver,
-		bus:          opts.Bus,
-		logger:       logger,
-		sandboxesDir: strings.TrimSpace(opts.SandboxesDir),
-		preStartHook: opts.PreStartHook,
-		preStopHook:  opts.PreStopHook,
-		faultHook:    opts.FaultHook,
-		locks:        make(map[string]*sync.Mutex),
-		closedCh:     make(chan struct{}),
+		db:                opts.DB,
+		sandboxes:         opts.Sandboxes,
+		overlays:          opts.Overlays,
+		cgroups:           opts.Cgroups,
+		net:               opts.Net,
+		quota:             opts.Quota,
+		driver:            opts.Driver,
+		bus:               opts.Bus,
+		logger:            logger,
+		sandboxesDir:      strings.TrimSpace(opts.SandboxesDir),
+		preStartHook:      opts.PreStartHook,
+		preStopHook:       opts.PreStopHook,
+		checkpoints:       opts.Checkpoints,
+		restorer:          opts.Restorer,
+		postStopHook:      opts.PostStopHook,
+		fileIndex:         fi,
+		evictTrashMinutes: trashMin,
+		now:               opts.Now,
+		faultHook:         opts.FaultHook,
+		locks:             make(map[string]*sync.Mutex),
+		closedCh:          make(chan struct{}),
 	}, nil
 }
 
@@ -204,6 +227,12 @@ func (c *Controller) startLocked(ctx context.Context, sandboxID string) (*sandbo
 			return nil, err
 		}
 		c.emitCrashedEvent(ctx, sb.OwnerID, sb.ID, sandbox.StateRunning, "container missing prior to start")
+	}
+	if sb.State == sandbox.StateCold {
+		sb, err = c.hydrateLocked(ctx, sandboxID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if sb.State != sandbox.StateStopped && sb.State != sandbox.StateError {
 		return nil, fmt.Errorf("%w: cannot start sandbox in state %q", sandbox.ErrConflict, sb.State)
@@ -703,6 +732,10 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 		errs = append(errs, fmt.Errorf("reconcile overlays: %w", err))
 	}
 
+	if err := c.sweepExpiredEvictTrashLocked(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("sweep expired evict trash: %w", err))
+	}
+
 	return errors.Join(errs...)
 }
 
@@ -773,6 +806,12 @@ func (c *Controller) reconcileOne(ctx context.Context, sb *sandbox.Sandbox, acti
 			return fmt.Errorf("reconcile interrupted create sandbox %s: %w", sb.ID, err)
 		}
 		return nil
+
+	case sandbox.StateEvicting:
+		return c.reconcileEvictingLocked(ctx, sb, sbDir)
+
+	case sandbox.StateHydrating:
+		return c.reconcileHydratingLocked(ctx, sb, sbDir)
 
 	default:
 		// Warm stopped / cold / deleting / error sandboxes must not hold active runtime/cgroup state.
@@ -1029,6 +1068,16 @@ func (c *Controller) HandleLifecycle(w http.ResponseWriter, r *http.Request, san
 		sb, err = c.Pause(r.Context(), sandboxID)
 	case "resume":
 		sb, err = c.Resume(r.Context(), sandboxID)
+	case "evict":
+		var opts EvictOptions
+		if r.ContentLength != 0 {
+			if !api.DecodeJSON(w, r, &opts) {
+				return
+			}
+		}
+		sb, err = c.Evict(r.Context(), sandboxID, opts)
+	case "hydrate":
+		sb, err = c.Hydrate(r.Context(), sandboxID)
 	default:
 		api.WriteError(w, r, http.StatusNotImplemented, "not_implemented", "lifecycle action not yet wired", map[string]string{
 			"action": action,
