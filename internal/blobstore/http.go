@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -347,7 +348,7 @@ func (c *HTTPClient) Put(ctx context.Context, owner, id string, r io.Reader, siz
 
 	endpoint := c.endpoint("/v1/blobs/" + id)
 	attempt := 0
-	return c.withRetry(ctx, func() error {
+	runOnce := func() error {
 		if attempt > 0 && isSeekable {
 			if _, seekErr := seeker.Seek(startOffset, io.SeekStart); seekErr != nil {
 				return fmt.Errorf("%w: rewind stream for retry: %w", ErrFatal, seekErr)
@@ -373,29 +374,28 @@ func (c *HTTPClient) Put(ctx context.Context, owner, id string, r io.Reader, siz
 
 		resp, doErr := c.client.Do(req)
 		if doErr != nil {
-			if tracker != nil && tracker.exceeded {
+			if tracker != nil && tracker.exceeded.Load() {
 				if size == MaxBlobSizeBytes {
 					return fmt.Errorf("%w: %w: stream exceeded %d", ErrFatal, ErrTooLarge, MaxBlobSizeBytes)
 				}
 				return fmt.Errorf("%w: %w: stream exceeded declared size %d", ErrFatal, ErrInvalidInput, size)
 			}
-			if tracker != nil && tracker.shortEOF {
-				return fmt.Errorf("%w: %w: short stream (%d < %d)", ErrFatal, ErrInvalidInput, tracker.readBytes, size)
+			if tracker != nil && tracker.shortEOF.Load() {
+				return fmt.Errorf("%w: %w: short stream (%d < %d)", ErrFatal, ErrInvalidInput, tracker.readBytes.Load(), size)
 			}
 			classified := c.classifyTransportError(ctx, doErr)
-			if tracker != nil && tracker.readBytes > 0 && !isSeekable {
-				// Non-seekable stream bytes were already consumed; never retry a truncated upload.
-				return fmt.Errorf("%w: non-seekable upload failed after %d bytes: %w", ErrFatal, tracker.readBytes, doErr)
+			if !isSeekable && size > 0 {
+				return fmt.Errorf("%w: non-seekable upload failed: %w", ErrFatal, doErr)
 			}
 			return classified
 		}
 		defer func() { _ = resp.Body.Close() }()
 
-		if tracker != nil && tracker.exceeded {
+		if tracker != nil && tracker.exceeded.Load() {
 			return fmt.Errorf("%w: %w: stream exceeded declared size %d", ErrFatal, ErrInvalidInput, size)
 		}
-		if tracker != nil && tracker.readBytes < size && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			return fmt.Errorf("%w: %w: short stream (%d < %d)", ErrFatal, ErrInvalidInput, tracker.readBytes, size)
+		if tracker != nil && tracker.readBytes.Load() < size && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return fmt.Errorf("%w: %w: short stream (%d < %d)", ErrFatal, ErrInvalidInput, tracker.readBytes.Load(), size)
 		}
 
 		switch resp.StatusCode {
@@ -403,12 +403,18 @@ func (c *HTTPClient) Put(ctx context.Context, owner, id string, r io.Reader, siz
 			return nil
 		default:
 			err := readAndClassifyHTTPError(resp)
-			if IsRetryable(err) && tracker != nil && tracker.readBytes > 0 && !isSeekable {
-				return fmt.Errorf("%w: non-seekable upload failed with retryable status: %w", ErrFatal, err)
+			if IsRetryable(err) && !isSeekable && size > 0 {
+				// Non-seekable streams cannot be rewound safely after passing to net/http.
+				return fmt.Errorf("%w: non-seekable upload failed: %w", ErrFatal, err)
 			}
 			return err
 		}
-	})
+	}
+
+	if size > 0 && !isSeekable {
+		return runOnce()
+	}
+	return c.withRetry(ctx, runOnce)
 }
 
 // Get streams GET /v1/blobs/{id} with response size capped at MaxBlobSizeBytes.
@@ -777,18 +783,18 @@ func readTokenFile(path string) ([]byte, error) {
 type countingLimitReader struct {
 	r         io.Reader
 	max       int64
-	readBytes int64
-	exceeded  bool
-	shortEOF  bool
+	readBytes atomic.Int64
+	exceeded  atomic.Bool
+	shortEOF  atomic.Bool
 }
 
 func (c *countingLimitReader) Read(p []byte) (int, error) {
-	rem := c.max - c.readBytes
+	rem := c.max - c.readBytes.Load()
 	if rem <= 0 {
 		var probe [1]byte
 		n, err := c.r.Read(probe[:])
 		if n > 0 {
-			c.exceeded = true
+			c.exceeded.Store(true)
 			return 0, fmt.Errorf("%w: stream exceeded %d bytes", ErrTooLarge, c.max)
 		}
 		if err != nil {
@@ -800,9 +806,9 @@ func (c *countingLimitReader) Read(p []byte) (int, error) {
 		p = p[:rem]
 	}
 	n, err := c.r.Read(p)
-	c.readBytes += int64(n)
-	if errors.Is(err, io.EOF) && c.readBytes < c.max {
-		c.shortEOF = true
+	cur := c.readBytes.Add(int64(n))
+	if errors.Is(err, io.EOF) && cur < c.max {
+		c.shortEOF.Store(true)
 	}
 	return n, err
 }

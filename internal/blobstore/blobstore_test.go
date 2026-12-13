@@ -238,10 +238,14 @@ func TestHTTPErrorClassificationRetryStreamingAndSecurity(t *testing.T) {
 		t.Fatalf("Head after Put: ok=%v err=%v", ok, err)
 	}
 
-	// Non-seekable io.Pipe Put MUST NOT retry after bytes were consumed on 503.
+	// Non-seekable io.Pipe Put MUST NOT retry on 503.
 	beforeNonSeek := hits.Load()
 	failFirst.Store(1)
 	pr, pw := io.Pipe()
+	t.Cleanup(func() {
+		_ = pr.Close()
+		_ = pw.Close()
+	})
 	go func() {
 		_, _ = pw.Write(payload)
 		_ = pw.Close()
