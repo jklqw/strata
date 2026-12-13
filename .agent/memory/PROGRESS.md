@@ -66,8 +66,8 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S053** `feat(manifest): add encrypted file manifest format with whiteouts, xattrs and hardlinks` (2026-12-13, `295976c`)
 - [x] **S054** `feat(snapshot): add scanner with local file index and consistency modes` (2026-12-13, `6336076`)
 - [x] **S055** `feat(checkpoint): add resumable checkpoint job for system diff and home` (2026-12-13, `8e115e8`)
-- [x] **S056** `feat(restore): add restore and hydrate job with verification and atomic swap` (2026-12-13)
-- [ ] **S057** `feat(checkpoint): add retention policy and checkpoint deletion`
+- [x] **S056** `feat(restore): add restore and hydrate job with verification and atomic swap` (2026-12-13, `f546e1b`)
+- [x] **S057** `feat(checkpoint): add retention policy and checkpoint deletion` (2026-12-13)
 - [ ] **S058** `feat(gc): add mark-and-sweep chunk GC with grace period and per-owner usage`
 - [ ] **S059** `feat(evict): add warm-to-cold eviction and cold-to-warm hydrate on start`
 - [ ] **S060** `feat(hooks): add signed pre_start and post_stop hooks with timeouts and SSRF guards`

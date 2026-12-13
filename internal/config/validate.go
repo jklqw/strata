@@ -221,6 +221,15 @@ func (c *Config) validateStorageAndCrypto(add func(string, ...any)) {
 	if c.Checkpoint.ZstdLevel < 1 || c.Checkpoint.ZstdLevel > 22 {
 		add("checkpoint.zstd_level must be in 1..22 (got %d)", c.Checkpoint.ZstdLevel)
 	}
+	if c.Checkpoint.KeepLastAuto < 0 {
+		add("checkpoint.keep_last_auto must be >= 0 (got %d)", c.Checkpoint.KeepLastAuto)
+	}
+	if c.Checkpoint.KeepDaily < 0 {
+		add("checkpoint.keep_daily must be >= 0 (got %d)", c.Checkpoint.KeepDaily)
+	}
+	if c.Checkpoint.KeepWeekly < 0 {
+		add("checkpoint.keep_weekly must be >= 0 (got %d)", c.Checkpoint.KeepWeekly)
+	}
 }
 
 func (c *Config) validateOps(add func(string, ...any)) {

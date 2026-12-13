@@ -36,6 +36,8 @@ const (
 	PhaseCompleted = "completed"
 	// PhaseFailed indicates the checkpoint run aborted before commit.
 	PhaseFailed = "failed"
+	// PhaseDeleteMarked indicates a checkpoint row was marked deleting before final cleanup.
+	PhaseDeleteMarked = "delete_marked"
 )
 
 var (
@@ -94,6 +96,47 @@ type CreateResult struct {
 	BytesUploaded  int64        `json:"bytes_uploaded"`
 }
 
+// DeleteOptions configures checkpoint deletion behavior and audit metadata.
+type DeleteOptions struct {
+	Force  bool
+	Actor  string
+	Reason string
+}
+
+// DeleteResult describes DELETE /v1/sandboxes/{id}/checkpoints/{cid} output.
+type DeleteResult struct {
+	Deleted      bool   `json:"deleted"`
+	CheckpointID string `json:"checkpoint_id"`
+}
+
+// LabelRequest defines the body for POST /v1/sandboxes/{id}/checkpoints/{cid}:label.
+type LabelRequest struct {
+	Label string `json:"label"`
+}
+
+// PruneResult summarizes a retention prune pass on a sandbox.
+type PruneResult struct {
+	PrunedIDs     []string `json:"pruned_ids"`
+	KeptCount     int      `json:"kept_count"`
+	BlockedScopes []string `json:"blocked_scopes,omitempty"`
+}
+
+// ValidateLabel validates and trims an optional checkpoint label.
+func ValidateLabel(raw string) (string, error) {
+	label := strings.TrimSpace(raw)
+	if len(label) > 64 {
+		return "", fmt.Errorf("%w: label exceeds 64 chars", ErrInvalidRequest)
+	}
+	for i := range len(label) {
+		c := label[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+		if !ok {
+			return "", fmt.Errorf("%w: label contains invalid character", ErrInvalidRequest)
+		}
+	}
+	return label, nil
+}
+
 // NormalizeAndValidate normalizes defaults and validates req.
 func (r *CreateRequest) NormalizeAndValidate() ([]manifest.ScopeKind, error) {
 	if r == nil {
@@ -131,17 +174,11 @@ func (r *CreateRequest) NormalizeAndValidate() ([]manifest.ScopeKind, error) {
 		return nil, fmt.Errorf("%w: kind must be manual or auto (got %q)", ErrInvalidRequest, r.Kind)
 	}
 
-	r.Label = strings.TrimSpace(r.Label)
-	if len(r.Label) > 64 {
-		return nil, fmt.Errorf("%w: label exceeds 64 chars", ErrInvalidRequest)
+	lbl, err := ValidateLabel(r.Label)
+	if err != nil {
+		return nil, err
 	}
-	for i := range len(r.Label) {
-		c := r.Label[i]
-		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
-		if !ok {
-			return nil, fmt.Errorf("%w: label contains invalid character", ErrInvalidRequest)
-		}
-	}
+	r.Label = lbl
 
 	for _, pat := range r.Excludes {
 		if err := snapshot.ValidateExcludePattern(pat); err != nil {

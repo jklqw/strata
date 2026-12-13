@@ -293,6 +293,9 @@ func (c *Config) ApplyEnv(lookup func(string) (string, bool)) error {
 
 	setInt("STRATA_CHECKPOINT_PARALLELISM", &c.Checkpoint.Parallelism)
 	setInt("STRATA_CHECKPOINT_ZSTD_LEVEL", &c.Checkpoint.ZstdLevel)
+	setInt("STRATA_CHECKPOINT_KEEP_LAST_AUTO", &c.Checkpoint.KeepLastAuto)
+	setInt("STRATA_CHECKPOINT_KEEP_DAILY", &c.Checkpoint.KeepDaily)
+	setInt("STRATA_CHECKPOINT_KEEP_WEEKLY", &c.Checkpoint.KeepWeekly)
 
 	setDuration("STRATA_GC_GRACE", &c.GC.Grace)
 

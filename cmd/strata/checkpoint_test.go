@@ -101,15 +101,45 @@ func TestCLICheckpointCommandsAgainstFakeServer(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(cp)
 	})
 	mux.HandleFunc("POST /v1/sandboxes/{id}/checkpoints/{action}", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusAccepted)
-		_ = json.NewEncoder(w).Encode(client.CheckpointJobResponse{
-			JobID: "job_rst_1",
-			Job: client.Job{
-				ID:     "job_rst_1",
-				Kind:   "checkpoint.restore",
-				Status: "completed",
-				Result: restoreRes,
-			},
+		raw := r.PathValue("action")
+		_, act, _ := strings.Cut(raw, ":")
+		switch act {
+		case "pin":
+			cp.Pinned = true
+			_ = json.NewEncoder(w).Encode(cp)
+		case "unpin":
+			cp.Pinned = false
+			_ = json.NewEncoder(w).Encode(cp)
+		case "label":
+			var req struct {
+				Label string `json:"label"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			cp.Label = req.Label
+			_ = json.NewEncoder(w).Encode(cp)
+		default:
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(client.CheckpointJobResponse{
+				JobID: "job_rst_1",
+				Job: client.Job{
+					ID:     "job_rst_1",
+					Kind:   "checkpoint.restore",
+					Status: "completed",
+					Result: restoreRes,
+				},
+			})
+		}
+	})
+	mux.HandleFunc("DELETE /v1/sandboxes/{id}/checkpoints/{cid}", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(client.DeleteCheckpointResult{
+			Deleted:      true,
+			CheckpointID: r.PathValue("cid"),
+		})
+	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/checkpoints:prune", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(client.PruneCheckpointsResult{
+			PrunedIDs: []string{"ckpt_old"},
+			KeptCount: 2,
 		})
 	})
 
@@ -152,5 +182,30 @@ func TestCLICheckpointCommandsAgainstFakeServer(t *testing.T) {
 	code, out, errOut = runCLI("restore", "--force", "sbx_cli001", cp.ID)
 	if code != ExitOK || !strings.Contains(out, "Restored "+cp.ID) {
 		t.Fatalf("checkpoint restore failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+
+	code, out, errOut = runCLI("pin", "sbx_cli001", cp.ID)
+	if code != ExitOK || !strings.Contains(out, "pinned=true") {
+		t.Fatalf("checkpoint pin failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+
+	code, out, errOut = runCLI("unpin", "sbx_cli001", cp.ID)
+	if code != ExitOK || !strings.Contains(out, "pinned=false") {
+		t.Fatalf("checkpoint unpin failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+
+	code, out, errOut = runCLI("label", "sbx_cli001", cp.ID, "release-v2")
+	if code != ExitOK || !strings.Contains(out, `label="release-v2"`) {
+		t.Fatalf("checkpoint label failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+
+	code, out, errOut = runCLI("rm", "--force", "sbx_cli001", cp.ID)
+	if code != ExitOK || !strings.Contains(out, "Deleted checkpoint "+cp.ID) {
+		t.Fatalf("checkpoint rm failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+
+	code, out, errOut = runCLI("prune", "sbx_cli001")
+	if code != ExitOK || !strings.Contains(out, "Pruned 1 checkpoint(s), kept 2") {
+		t.Fatalf("checkpoint prune failed: code=%d out=%s err=%s", code, out, errOut)
 	}
 }

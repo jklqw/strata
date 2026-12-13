@@ -650,3 +650,49 @@ func TestIPAllocatorWiringCreateSoftDeletePurge(t *testing.T) {
 		t.Fatalf("expected ReleaseIP(%s) on purge, got %v", sb.ID, ipam.released)
 	}
 }
+
+func TestSandboxCheckpointPolicyCreatePatchAndValidation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mgr, _, _, mux := setupSandboxTestEnv(t)
+
+	sb, err := mgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID:  "u_pol",
+		Name:     "pol-box",
+		Username: "alice",
+		Image:    "ubuntu-24.04@1.0.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sb.CheckpointPolicy.KeepLastAuto != 5 || sb.CheckpointPolicy.KeepDaily != 0 || sb.CheckpointPolicy.KeepWeekly != 0 {
+		t.Fatalf("unexpected default checkpoint_policy: %+v", sb.CheckpointPolicy)
+	}
+
+	// PATCH checkpoint_policy via HTTP.
+	body := `{"checkpoint_policy":{"keep_last_auto":3,"keep_daily":7,"keep_weekly":4}}`
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPatch, "/v1/sandboxes/"+sb.ID, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH checkpoint_policy status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var updated sandbox.Sandbox
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.CheckpointPolicy.KeepLastAuto != 3 || updated.CheckpointPolicy.KeepDaily != 7 || updated.CheckpointPolicy.KeepWeekly != 4 {
+		t.Fatalf("unexpected updated checkpoint_policy: %+v", updated.CheckpointPolicy)
+	}
+
+	// Negative counts must be rejected with 400.
+	badBody := `{"checkpoint_policy":{"keep_last_auto":-1}}`
+	recBad := httptest.NewRecorder()
+	reqBad := httptest.NewRequestWithContext(ctx, http.MethodPatch, "/v1/sandboxes/"+sb.ID, strings.NewReader(badBody))
+	reqBad.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for negative keep_last_auto, got %d: %s", recBad.Code, recBad.Body.String())
+	}
+}

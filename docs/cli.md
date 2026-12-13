@@ -51,6 +51,10 @@ See [`docs/runtime.md`](runtime.md), [`docs/networking.md`](networking.md), [`do
 | `strata checkpoint ls [--scope system\|home] <sandbox-id>` | Lists committed checkpoints for a sandbox (`GET /v1/sandboxes/{id}/checkpoints`). |
 | `strata checkpoint inspect <sandbox-id> <checkpoint-id>` | Displays checkpoint manifest digest, sequence number, tree summary hash, and storage metrics (`GET /v1/sandboxes/{id}/checkpoints/{cid}`). |
 | `strata checkpoint restore [--force] [--actor A] [--wait] <sandbox-id> <checkpoint-id>` | Restores or hydrates a stopped/cold sandbox from a verified checkpoint using atomic swap (`POST /v1/sandboxes/{id}/checkpoints/{cid}:restore`). |
+| `strata checkpoint rm [--force] <sandbox-id> <checkpoint-id>` | Deletes checkpoint metadata and decrements chunk references (`--force` required for pinned/labeled checkpoints; `DELETE /v1/sandboxes/{id}/checkpoints/{cid}`). |
+| `strata checkpoint pin\|unpin <sandbox-id> <checkpoint-id>` | Pins or unpins a checkpoint so automatic retention never prunes it (`POST .../{cid}:pin\|:unpin`). |
+| `strata checkpoint label [--clear] <sandbox-id> <checkpoint-id> [label]` | Sets or clears a checkpoint label (`POST .../{cid}:label`). |
+| `strata checkpoint prune <sandbox-id>` | Applies the sandbox `checkpoint_policy` retention rules immediately (`POST .../checkpoints:prune`). |
 
 ## Exit Codes
 

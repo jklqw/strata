@@ -35,6 +35,16 @@ func runCheckpoint(ctx context.Context, opts *globalOpts, args []string, stdout,
 		return runCheckpointInspect(ctx, opts, subArgs, stdout, stderr)
 	case "restore":
 		return runCheckpointRestore(ctx, opts, subArgs, stdout, stderr)
+	case "rm", "delete":
+		return runCheckpointRemove(ctx, opts, subArgs, stdout, stderr)
+	case "pin":
+		return runCheckpointPin(ctx, opts, subArgs, true, stdout, stderr)
+	case "unpin":
+		return runCheckpointPin(ctx, opts, subArgs, false, stdout, stderr)
+	case "label":
+		return runCheckpointLabel(ctx, opts, subArgs, stdout, stderr)
+	case "prune":
+		return runCheckpointPrune(ctx, opts, subArgs, stdout, stderr)
 	default:
 		_, _ = fmt.Fprintf(stderr, "strata checkpoint: unknown subcommand %q\n\n", subcmd)
 		printCheckpointUsage(stderr)
@@ -173,10 +183,10 @@ func runCheckpointList(ctx context.Context, opts *globalOpts, args []string, std
 	}
 
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "ID\tSCOPE\tSEQ\tKIND\tLABEL\tRAW_BYTES\tSTORED_BYTES\tCREATED")
+	_, _ = fmt.Fprintln(tw, "ID\tSCOPE\tSEQ\tKIND\tPINNED\tLABEL\tRAW_BYTES\tSTORED_BYTES\tCREATED")
 	for _, cp := range items {
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%d\t%d\t%s\n",
-			cp.ID, cp.Scope, cp.Seq, cp.Kind, cp.Label, cp.BytesRaw, cp.BytesStored, cp.CreatedAt.UTC().Format(time.RFC3339))
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%t\t%s\t%d\t%d\t%s\n",
+			cp.ID, cp.Scope, cp.Seq, cp.Kind, cp.Pinned, cp.Label, cp.BytesRaw, cp.BytesStored, cp.CreatedAt.UTC().Format(time.RFC3339))
 	}
 	_ = tw.Flush()
 	return ExitOK
@@ -224,6 +234,7 @@ func runCheckpointInspect(ctx context.Context, opts *globalOpts, args []string, 
 	_, _ = fmt.Fprintf(tw, "SCOPE\t%s\n", cp.Scope)
 	_, _ = fmt.Fprintf(tw, "SEQ\t%d\n", cp.Seq)
 	_, _ = fmt.Fprintf(tw, "KIND\t%s\n", cp.Kind)
+	_, _ = fmt.Fprintf(tw, "PINNED\t%t\n", cp.Pinned)
 	_, _ = fmt.Fprintf(tw, "LABEL\t%s\n", cp.Label)
 	_, _ = fmt.Fprintf(tw, "ENTRIES\t%d\n", cp.EntryCount)
 	_, _ = fmt.Fprintf(tw, "RAW_BYTES\t%d\n", cp.BytesRaw)
@@ -309,6 +320,156 @@ func runCheckpointRestore(ctx context.Context, opts *globalOpts, args []string, 
 	return ExitOK
 }
 
+func runCheckpointRemove(ctx context.Context, opts *globalOpts, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("strata checkpoint rm", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	bindGlobalFlags(fs, opts)
+	force := fs.Bool("force", false, "delete pinned or labeled checkpoints")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if !validateOutput(opts, stderr) {
+		return ExitUsage
+	}
+	if fs.NArg() != 2 {
+		_, _ = fmt.Fprintln(stderr, "usage: strata checkpoint rm [--force] <sandbox-id> <checkpoint-id>")
+		return ExitUsage
+	}
+	cl, err := newClient(opts)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata checkpoint rm: %v\n", err)
+		return ExitErr
+	}
+	res, err := cl.DeleteCheckpoint(ctx, strings.TrimSpace(fs.Arg(0)), strings.TrimSpace(fs.Arg(1)), *force)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata checkpoint rm: %v\n", err)
+		return exitCodeForError(err)
+	}
+	if opts.output == "json" {
+		_ = json.NewEncoder(stdout).Encode(res)
+		return ExitOK
+	}
+	_, _ = fmt.Fprintf(stdout, "Deleted checkpoint %s\n", res.CheckpointID)
+	return ExitOK
+}
+
+func runCheckpointPin(ctx context.Context, opts *globalOpts, args []string, pin bool, stdout, stderr io.Writer) int {
+	name := "pin"
+	if !pin {
+		name = "unpin"
+	}
+	fs := flag.NewFlagSet("strata checkpoint "+name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	bindGlobalFlags(fs, opts)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if !validateOutput(opts, stderr) {
+		return ExitUsage
+	}
+	if fs.NArg() != 2 {
+		_, _ = fmt.Fprintf(stderr, "usage: strata checkpoint %s <sandbox-id> <checkpoint-id>\n", name)
+		return ExitUsage
+	}
+	cl, err := newClient(opts)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata checkpoint %s: %v\n", name, err)
+		return ExitErr
+	}
+	cp, err := cl.PinCheckpoint(ctx, strings.TrimSpace(fs.Arg(0)), strings.TrimSpace(fs.Arg(1)), pin)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata checkpoint %s: %v\n", name, err)
+		return exitCodeForError(err)
+	}
+	if opts.output == "json" {
+		_ = json.NewEncoder(stdout).Encode(cp)
+		return ExitOK
+	}
+	_, _ = fmt.Fprintf(stdout, "Checkpoint %s pinned=%t\n", cp.ID, cp.Pinned)
+	return ExitOK
+}
+
+func runCheckpointLabel(ctx context.Context, opts *globalOpts, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("strata checkpoint label", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	bindGlobalFlags(fs, opts)
+	clearLbl := fs.Bool("clear", false, "clear the label from the checkpoint")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if !validateOutput(opts, stderr) {
+		return ExitUsage
+	}
+	if (*clearLbl && fs.NArg() != 2) || (!*clearLbl && fs.NArg() != 3) {
+		_, _ = fmt.Fprintln(stderr, "usage: strata checkpoint label [--clear] <sandbox-id> <checkpoint-id> [label]")
+		return ExitUsage
+	}
+	lbl := ""
+	if !*clearLbl {
+		lbl = strings.TrimSpace(fs.Arg(2))
+	}
+	cl, err := newClient(opts)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata checkpoint label: %v\n", err)
+		return ExitErr
+	}
+	cp, err := cl.LabelCheckpoint(ctx, strings.TrimSpace(fs.Arg(0)), strings.TrimSpace(fs.Arg(1)), lbl)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata checkpoint label: %v\n", err)
+		return exitCodeForError(err)
+	}
+	if opts.output == "json" {
+		_ = json.NewEncoder(stdout).Encode(cp)
+		return ExitOK
+	}
+	_, _ = fmt.Fprintf(stdout, "Checkpoint %s label=%q\n", cp.ID, cp.Label)
+	return ExitOK
+}
+
+func runCheckpointPrune(ctx context.Context, opts *globalOpts, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("strata checkpoint prune", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	bindGlobalFlags(fs, opts)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if !validateOutput(opts, stderr) {
+		return ExitUsage
+	}
+	if fs.NArg() != 1 {
+		_, _ = fmt.Fprintln(stderr, "usage: strata checkpoint prune <sandbox-id>")
+		return ExitUsage
+	}
+	cl, err := newClient(opts)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata checkpoint prune: %v\n", err)
+		return ExitErr
+	}
+	res, err := cl.PruneCheckpoints(ctx, strings.TrimSpace(fs.Arg(0)))
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata checkpoint prune: %v\n", err)
+		return exitCodeForError(err)
+	}
+	if opts.output == "json" {
+		_ = json.NewEncoder(stdout).Encode(res)
+		return ExitOK
+	}
+	_, _ = fmt.Fprintf(stdout, "Pruned %d checkpoint(s), kept %d\n", len(res.PrunedIDs), res.KeptCount)
+	return ExitOK
+}
+
 func printCheckpointUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, `Usage: strata checkpoint <subcommand> [flags]
 
@@ -316,5 +477,10 @@ Subcommands:
   create     Create a checkpoint for a sandbox (--scope system|home|both, --mode live|consistent, --label, --wait)
   ls         List checkpoints for a sandbox
   inspect    Show metadata for a checkpoint
-  restore    Restore/hydrate a stopped sandbox from a verified checkpoint (--force, --wait)`)
+  restore    Restore/hydrate a stopped sandbox from a verified checkpoint (--force, --wait)
+  rm         Delete checkpoint metadata (--force for pinned/labeled)
+  pin        Pin a checkpoint so retention never prunes it
+  unpin      Unpin a checkpoint
+  label      Set or clear a checkpoint label (--clear)
+  prune      Apply the sandbox checkpoint_policy retention rules now`)
 }

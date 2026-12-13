@@ -214,10 +214,13 @@ type ChunkConfig struct {
 	Max int `yaml:"max" json:"max"`
 }
 
-// CheckpointConfig configures snapshot concurrency and compression level.
+// CheckpointConfig configures snapshot concurrency, compression level, and default retention.
 type CheckpointConfig struct {
-	Parallelism int `yaml:"parallelism" json:"parallelism"`
-	ZstdLevel   int `yaml:"zstd_level" json:"zstd_level"`
+	Parallelism  int `yaml:"parallelism" json:"parallelism"`
+	ZstdLevel    int `yaml:"zstd_level" json:"zstd_level"`
+	KeepLastAuto int `yaml:"keep_last_auto" json:"keep_last_auto"`
+	KeepDaily    int `yaml:"keep_daily" json:"keep_daily"`
+	KeepWeekly   int `yaml:"keep_weekly" json:"keep_weekly"`
 }
 
 // GCConfig configures unreferenced chunk garbage collection retention.
@@ -338,8 +341,11 @@ func Default() *Config {
 			Max: 4 * 1024 * 1024,
 		},
 		Checkpoint: CheckpointConfig{
-			Parallelism: 4,
-			ZstdLevel:   3,
+			Parallelism:  4,
+			ZstdLevel:    3,
+			KeepLastAuto: 5,
+			KeepDaily:    0,
+			KeepWeekly:   0,
 		},
 		GC: GCConfig{
 			Grace: Duration(24 * time.Hour),

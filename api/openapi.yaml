@@ -1222,6 +1222,27 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /v1/sandboxes/{id}/checkpoints:prune:
+    post:
+      summary: Run on-demand retention pruning for a sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Retention prune summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckpointPruneResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /v1/sandboxes/{id}/checkpoints/{cid}:
     get:
       summary: Inspect metadata for a single sandbox checkpoint
@@ -1247,6 +1268,132 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+    delete:
+      summary: Delete checkpoint metadata and decrement per-owner chunk references
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: cid
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: force
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: actor
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Checkpoint deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckpointDeleteResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}/checkpoints/{cid}:pin:
+    post:
+      summary: Pin a checkpoint so automatic retention does not prune it
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: cid
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Updated checkpoint metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Checkpoint"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}/checkpoints/{cid}:unpin:
+    post:
+      summary: Unpin a checkpoint
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: cid
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Updated checkpoint metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Checkpoint"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}/checkpoints/{cid}:label:
+    post:
+      summary: Set or clear the label on a checkpoint
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: cid
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckpointLabelRequest"
+      responses:
+        "200":
+          description: Updated checkpoint metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Checkpoint"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
 
   /v1/sandboxes/{id}/checkpoints/{cid}:restore:
     post:
@@ -1736,6 +1883,20 @@ components:
           type: integer
           minimum: 0
 
+    SandboxCheckpointPolicy:
+      type: object
+      additionalProperties: false
+      properties:
+        keep_last_auto:
+          type: integer
+          minimum: 0
+        keep_daily:
+          type: integer
+          minimum: 0
+        keep_weekly:
+          type: integer
+          minimum: 0
+
     SandboxHooks:
       type: object
       additionalProperties: false
@@ -1776,6 +1937,8 @@ components:
           $ref: "#/components/schemas/SandboxLimits"
         idle_policy:
           $ref: "#/components/schemas/SandboxIdlePolicy"
+        checkpoint_policy:
+          $ref: "#/components/schemas/SandboxCheckpointPolicy"
         env:
           type: object
           additionalProperties:
@@ -1799,6 +1962,8 @@ components:
           $ref: "#/components/schemas/SandboxLimits"
         idle_policy:
           $ref: "#/components/schemas/SandboxIdlePolicy"
+        checkpoint_policy:
+          $ref: "#/components/schemas/SandboxCheckpointPolicy"
         env:
           type: object
           additionalProperties:
@@ -1848,6 +2013,8 @@ components:
           $ref: "#/components/schemas/SandboxLimits"
         idle_policy:
           $ref: "#/components/schemas/SandboxIdlePolicy"
+        checkpoint_policy:
+          $ref: "#/components/schemas/SandboxCheckpointPolicy"
         env:
           type: object
           additionalProperties:
@@ -2228,6 +2395,44 @@ components:
           type: boolean
         actor:
           type: string
+
+    CheckpointLabelRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - label
+      properties:
+        label:
+          type: string
+
+    CheckpointDeleteResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - deleted
+        - checkpoint_id
+      properties:
+        deleted:
+          type: boolean
+        checkpoint_id:
+          type: string
+
+    CheckpointPruneResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - kept_count
+      properties:
+        pruned_ids:
+          type: array
+          items:
+            type: string
+        kept_count:
+          type: integer
+        blocked_scopes:
+          type: array
+          items:
+            type: string
 
     RestoreCheckpointResult:
       type: object

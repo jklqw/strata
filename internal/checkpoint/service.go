@@ -326,7 +326,7 @@ func (s *Service) List(ctx context.Context, sandboxID, scope string) ([]Checkpoi
 	query := `SELECT id, sandbox_id, owner_id, seq, scope, kind, label, pinned, expires_at,
 	                 manifest_blob_id, manifest_sha256, parent_manifest_hash, tree_summary_hash,
 	                 base_image_digest, entry_count, bytes_raw, bytes_stored, status, created_at, completed_at
-	          FROM checkpoints WHERE sandbox_id = ?`
+	          FROM checkpoints WHERE sandbox_id = ? AND status != 'deleting'`
 	args := []any{sandboxID}
 	if scope != "" {
 		if err := manifest.ValidateScopeKind(manifest.ScopeKind(scope)); err != nil {
@@ -449,6 +449,14 @@ func (s *Service) runJob(ctx context.Context, rep jobs.Reporter) (json.RawMessag
 		result.ChunksUploaded += upChunks
 		result.ChunksDeduped += dedupChunks
 		result.BytesUploaded += upBytes
+	}
+
+	if _, pErr := s.pruneSandboxLocked(ctx, sb, rep.Job().ID); pErr != nil {
+		s.logger.Warn("auto-retention prune failed after checkpoint commit",
+			slog.String("sandbox_id", sb.ID),
+			slog.String("job_id", rep.Job().ID),
+			slog.String("error", pErr.Error()),
+		)
 	}
 
 	_ = rep.Progress(ctx, 100, "completed")

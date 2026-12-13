@@ -308,6 +308,9 @@ func run(args []string) error {
 		return fmt.Errorf("init checkpoint service: %w", err)
 	}
 	defer func() { _ = ckptSvc.Close() }()
+	if recErr := ckptSvc.Reconcile(ctx); recErr != nil {
+		logger.Warn("startup checkpoint reconcile reported errors", slog.String("error", recErr.Error()))
+	}
 	ckptSvc.RegisterJobHandlers(runner)
 
 	restoreSvc, err := restore.NewService(restore.Options{

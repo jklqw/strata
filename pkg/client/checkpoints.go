@@ -147,3 +147,70 @@ func (c *Client) RestoreCheckpoint(
 	)
 	return out, err
 }
+
+// DeleteCheckpointResult is returned by DELETE /v1/sandboxes/{id}/checkpoints/{cid}.
+type DeleteCheckpointResult struct {
+	Deleted      bool   `json:"deleted"`
+	CheckpointID string `json:"checkpoint_id"`
+}
+
+// PruneCheckpointsResult is returned by POST /v1/sandboxes/{id}/checkpoints:prune.
+type PruneCheckpointsResult struct {
+	PrunedIDs     []string `json:"pruned_ids"`
+	KeptCount     int      `json:"kept_count"`
+	BlockedScopes []string `json:"blocked_scopes,omitempty"`
+}
+
+// DeleteCheckpoint deletes checkpoint metadata (pass force=true for pinned/labeled checkpoints).
+func (c *Client) DeleteCheckpoint(ctx context.Context, sandboxID, checkpointID string, force bool) (DeleteCheckpointResult, error) {
+	if strings.TrimSpace(sandboxID) == "" || strings.TrimSpace(checkpointID) == "" {
+		return DeleteCheckpointResult{}, fmt.Errorf("sandbox id and checkpoint id must not be empty")
+	}
+	p := "/v1/sandboxes/" + url.PathEscape(sandboxID) + "/checkpoints/" + url.PathEscape(checkpointID)
+	if force {
+		p += "?force=true"
+	}
+	var out DeleteCheckpointResult
+	err := c.DoJSON(ctx, http.MethodDelete, p, nil, &out)
+	return out, err
+}
+
+// PinCheckpoint pins or unpins a checkpoint so automatic retention will not prune it.
+func (c *Client) PinCheckpoint(ctx context.Context, sandboxID, checkpointID string, pin bool) (Checkpoint, error) {
+	if strings.TrimSpace(sandboxID) == "" || strings.TrimSpace(checkpointID) == "" {
+		return Checkpoint{}, fmt.Errorf("sandbox id and checkpoint id must not be empty")
+	}
+	action := ":pin"
+	if !pin {
+		action = ":unpin"
+	}
+	var out Checkpoint
+	err := c.DoJSON(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(sandboxID)+"/checkpoints/"+url.PathEscape(checkpointID)+action, nil, &out)
+	return out, err
+}
+
+// LabelCheckpoint updates or clears the user label on a checkpoint.
+func (c *Client) LabelCheckpoint(ctx context.Context, sandboxID, checkpointID, label string) (Checkpoint, error) {
+	if strings.TrimSpace(sandboxID) == "" || strings.TrimSpace(checkpointID) == "" {
+		return Checkpoint{}, fmt.Errorf("sandbox id and checkpoint id must not be empty")
+	}
+	var out Checkpoint
+	err := c.DoJSON(
+		ctx,
+		http.MethodPost,
+		"/v1/sandboxes/"+url.PathEscape(sandboxID)+"/checkpoints/"+url.PathEscape(checkpointID)+":label",
+		map[string]string{"label": label},
+		&out,
+	)
+	return out, err
+}
+
+// PruneCheckpoints runs on-demand retention pruning for sandboxID.
+func (c *Client) PruneCheckpoints(ctx context.Context, sandboxID string) (PruneCheckpointsResult, error) {
+	if strings.TrimSpace(sandboxID) == "" {
+		return PruneCheckpointsResult{}, fmt.Errorf("sandbox id must not be empty")
+	}
+	var out PruneCheckpointsResult
+	err := c.DoJSON(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(sandboxID)+"/checkpoints:prune", nil, &out)
+	return out, err
+}

@@ -111,6 +111,22 @@ type IdlePolicy struct {
 	EvictAfterS  int `json:"evict_after_s"`
 }
 
+// CheckpointPolicy configures per-sandbox automatic checkpoint retention (§10.5, S057).
+type CheckpointPolicy struct {
+	KeepLastAuto int `json:"keep_last_auto"`
+	KeepDaily    int `json:"keep_daily,omitempty"`
+	KeepWeekly   int `json:"keep_weekly,omitempty"`
+}
+
+// DefaultCheckpointPolicy returns Strata's baseline retention policy.
+func DefaultCheckpointPolicy() CheckpointPolicy {
+	return CheckpointPolicy{
+		KeepLastAuto: 5,
+		KeepDaily:    0,
+		KeepWeekly:   0,
+	}
+}
+
 // Hooks configures optional signed lifecycle webhook URLs (Appendix A.3).
 type Hooks struct {
 	PreStart  string `json:"pre_start,omitempty"`
@@ -129,6 +145,7 @@ type Sandbox struct {
 	Toolchains       []string          `json:"toolchains,omitempty"`
 	Limits           Limits            `json:"limits"`
 	IdlePolicy       IdlePolicy        `json:"idle_policy"`
+	CheckpointPolicy CheckpointPolicy  `json:"checkpoint_policy"`
 	Env              map[string]string `json:"env,omitempty"`
 	Hooks            Hooks             `json:"hooks,omitempty"`
 	State            State             `json:"state"`
@@ -147,31 +164,33 @@ type Sandbox struct {
 
 // CreateRequest defines the HTTP/manager input for creating a sandbox (§9.1).
 type CreateRequest struct {
-	OwnerID    string            `json:"owner_id"`
-	Name       string            `json:"name"`
-	Username   string            `json:"username"`
-	UID        *uint32           `json:"uid,omitempty"`
-	Image      string            `json:"image"`
-	Toolchains []string          `json:"toolchains,omitempty"`
-	Limits     *Limits           `json:"limits,omitempty"`
-	IdlePolicy *IdlePolicy       `json:"idle_policy,omitempty"`
-	Env        map[string]string `json:"env,omitempty"`
-	Hooks      *Hooks            `json:"hooks,omitempty"`
-	KeepAlive  bool              `json:"keep_alive,omitempty"`
+	OwnerID          string            `json:"owner_id"`
+	Name             string            `json:"name"`
+	Username         string            `json:"username"`
+	UID              *uint32           `json:"uid,omitempty"`
+	Image            string            `json:"image"`
+	Toolchains       []string          `json:"toolchains,omitempty"`
+	Limits           *Limits           `json:"limits,omitempty"`
+	IdlePolicy       *IdlePolicy       `json:"idle_policy,omitempty"`
+	CheckpointPolicy *CheckpointPolicy `json:"checkpoint_policy,omitempty"`
+	Env              map[string]string `json:"env,omitempty"`
+	Hooks            *Hooks            `json:"hooks,omitempty"`
+	KeepAlive        bool              `json:"keep_alive,omitempty"`
 }
 
 // UpdateRequest defines mutable fields accepted by PATCH /v1/sandboxes/{id} (§14).
 // Username and Image are rejected if present in JSON.
 type UpdateRequest struct {
-	Name       *string           `json:"name,omitempty"`
-	Username   *string           `json:"username,omitempty"`
-	Image      *string           `json:"image,omitempty"`
-	Toolchains *[]string         `json:"toolchains,omitempty"`
-	Limits     *Limits           `json:"limits,omitempty"`
-	IdlePolicy *IdlePolicy       `json:"idle_policy,omitempty"`
-	Env        map[string]string `json:"env,omitempty"`
-	Hooks      *Hooks            `json:"hooks,omitempty"`
-	KeepAlive  *bool             `json:"keep_alive,omitempty"`
+	Name             *string           `json:"name,omitempty"`
+	Username         *string           `json:"username,omitempty"`
+	Image            *string           `json:"image,omitempty"`
+	Toolchains       *[]string         `json:"toolchains,omitempty"`
+	Limits           *Limits           `json:"limits,omitempty"`
+	IdlePolicy       *IdlePolicy       `json:"idle_policy,omitempty"`
+	CheckpointPolicy *CheckpointPolicy `json:"checkpoint_policy,omitempty"`
+	Env              map[string]string `json:"env,omitempty"`
+	Hooks            *Hooks            `json:"hooks,omitempty"`
+	KeepAlive        *bool             `json:"keep_alive,omitempty"`
 }
 
 // ListFilter filters listed sandboxes.

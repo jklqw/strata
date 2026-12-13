@@ -184,6 +184,14 @@ func ValidateIdlePolicy(p IdlePolicy) error {
 	return nil
 }
 
+// ValidateCheckpointPolicy verifies non-negative checkpoint retention counts.
+func ValidateCheckpointPolicy(p CheckpointPolicy) error {
+	if p.KeepLastAuto < 0 || p.KeepDaily < 0 || p.KeepWeekly < 0 {
+		return fmt.Errorf("%w: checkpoint_policy keep counts must be >= 0", ErrInvalidSpec)
+	}
+	return nil
+}
+
 // ValidateEnv validates environment variable keys and rejects NUL bytes.
 func ValidateEnv(env map[string]string) error {
 	for k, v := range env {

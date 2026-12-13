@@ -91,6 +91,9 @@ chunk:
 checkpoint:
   parallelism: 4
   zstd_level: 3
+  keep_last_auto: 5
+  keep_daily: 0
+  keep_weekly: 0
 
 gc:
   grace: 24h

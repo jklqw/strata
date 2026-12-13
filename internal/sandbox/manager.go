@@ -166,6 +166,18 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 		idle = *req.IdlePolicy
 	}
 
+	cpPolicy := CheckpointPolicy{
+		KeepLastAuto: m.cfg.Checkpoint.KeepLastAuto,
+		KeepDaily:    m.cfg.Checkpoint.KeepDaily,
+		KeepWeekly:   m.cfg.Checkpoint.KeepWeekly,
+	}
+	if req.CheckpointPolicy != nil {
+		if err := ValidateCheckpointPolicy(*req.CheckpointPolicy); err != nil {
+			return nil, err
+		}
+		cpPolicy = *req.CheckpointPolicy
+	}
+
 	if err := ValidateEnv(req.Env); err != nil {
 		return nil, err
 	}
@@ -334,6 +346,10 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 		if err != nil {
 			return err
 		}
+		cpPolicyJSON, err := json.Marshal(cpPolicy)
+		if err != nil {
+			return err
+		}
 		envJSON, err := json.Marshal(nonNilMap(req.Env))
 		if err != nil {
 			return err
@@ -350,12 +366,12 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO sandboxes (
 				id, owner_id, name, username, uid, image, toolchains_json,
-				limits_json, idle_policy_json, env_json, hooks_json,
+				limits_json, idle_policy_json, checkpoint_policy_json, env_json, hooks_json,
 				state, userns_slot, userns_uid_base, proj_id_sys, proj_id_home,
 				ip_addr, keep_alive, last_checkpoint_id, created_at, updated_at, deleted_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, NULL)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, NULL)`,
 			sbID, req.OwnerID, req.Name, req.Username, assignedUID, resolvedImage, string(tcJSON),
-			string(limitsJSON), string(idleJSON), string(envJSON), string(hooksJSON),
+			string(limitsJSON), string(idleJSON), string(cpPolicyJSON), string(envJSON), string(hooksJSON),
 			string(StateStopped), *slotPtr, uidBase, projSys, projHome,
 			ipAddr, keepAlive, nowNS, nowNS,
 		); err != nil {
@@ -363,26 +379,27 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 		}
 
 		sb = &Sandbox{
-			ID:            sbID,
-			OwnerID:       req.OwnerID,
-			Name:          req.Name,
-			Username:      req.Username,
-			UID:           assignedUID,
-			Image:         resolvedImage,
-			Toolchains:    append([]string(nil), toolchains...),
-			Limits:        limits,
-			IdlePolicy:    idle,
-			Env:           cloneStringMap(req.Env),
-			Hooks:         hooks,
-			State:         StateStopped,
-			UsernsSlot:    slotPtr,
-			UsernsUIDBase: uidBase,
-			ProjIDSys:     projSys,
-			ProjIDHome:    projHome,
-			IPAddr:        ipAddr,
-			KeepAlive:     req.KeepAlive,
-			CreatedAt:     now,
-			UpdatedAt:     now,
+			ID:               sbID,
+			OwnerID:          req.OwnerID,
+			Name:             req.Name,
+			Username:         req.Username,
+			UID:              assignedUID,
+			Image:            resolvedImage,
+			Toolchains:       append([]string(nil), toolchains...),
+			Limits:           limits,
+			IdlePolicy:       idle,
+			CheckpointPolicy: cpPolicy,
+			Env:              cloneStringMap(req.Env),
+			Hooks:            hooks,
+			State:            StateStopped,
+			UsernsSlot:       slotPtr,
+			UsernsUIDBase:    uidBase,
+			ProjIDSys:        projSys,
+			ProjIDHome:       projHome,
+			IPAddr:           ipAddr,
+			KeepAlive:        req.KeepAlive,
+			CreatedAt:        now,
+			UpdatedAt:        now,
 		}
 		return nil
 	})
@@ -586,6 +603,13 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (*Sa
 			sb.IdlePolicy = *req.IdlePolicy
 		}
 
+		if req.CheckpointPolicy != nil {
+			if cErr := ValidateCheckpointPolicy(*req.CheckpointPolicy); cErr != nil {
+				return cErr
+			}
+			sb.CheckpointPolicy = *req.CheckpointPolicy
+		}
+
 		if req.Env != nil {
 			if eErr := ValidateEnv(req.Env); eErr != nil {
 				return eErr
@@ -609,6 +633,7 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (*Sa
 		tcJSON, _ := json.Marshal(nonNilSlice(sb.Toolchains))
 		limitsJSON, _ := json.Marshal(sb.Limits)
 		idleJSON, _ := json.Marshal(sb.IdlePolicy)
+		cpPolicyJSON, _ := json.Marshal(sb.CheckpointPolicy)
 		envJSON, _ := json.Marshal(nonNilMap(sb.Env))
 		hooksJSON, _ := json.Marshal(sb.Hooks)
 		ka := 0
@@ -619,10 +644,10 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (*Sa
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE sandboxes
 			SET name = ?, toolchains_json = ?, limits_json = ?, idle_policy_json = ?,
-			    env_json = ?, hooks_json = ?, keep_alive = ?, updated_at = ?
+			    checkpoint_policy_json = ?, env_json = ?, hooks_json = ?, keep_alive = ?, updated_at = ?
 			WHERE id = ?`,
 			sb.Name, string(tcJSON), string(limitsJSON), string(idleJSON),
-			string(envJSON), string(hooksJSON), ka, sb.UpdatedAt.UnixNano(), sb.ID,
+			string(cpPolicyJSON), string(envJSON), string(hooksJSON), ka, sb.UpdatedAt.UnixNano(), sb.ID,
 		); err != nil {
 			return fmt.Errorf("update sandbox: %w", err)
 		}
@@ -919,7 +944,7 @@ func (m *Manager) TouchActivity(ctx context.Context, id string, at time.Time) er
 
 const selectSandboxBase = `
 	SELECT id, owner_id, name, username, uid, image, toolchains_json,
-	       limits_json, idle_policy_json, env_json, hooks_json,
+	       limits_json, idle_policy_json, checkpoint_policy_json, env_json, hooks_json,
 	       state, userns_slot, userns_uid_base, proj_id_sys, proj_id_home,
 	       ip_addr, keep_alive, last_checkpoint_id, last_activity_at, created_at, updated_at, deleted_at
 	FROM sandboxes`
@@ -930,20 +955,20 @@ type scannable interface {
 
 func scanSandboxRow(row scannable) (*Sandbox, error) {
 	var (
-		sb                           Sandbox
-		uid                          int64
-		tcJSON, limJSON, idleJSON    string
-		envJSON, hooksJSON, stateStr string
-		slot                         sql.NullInt64
-		uidBase, projSys, projHome   int64
-		keepAlive                    int
-		lastActNS                    sql.NullInt64
-		createdNS, updatedNS         int64
-		deletedNS                    sql.NullInt64
+		sb                                      Sandbox
+		uid                                     int64
+		tcJSON, limJSON, idleJSON, cpPolicyJSON string
+		envJSON, hooksJSON, stateStr            string
+		slot                                    sql.NullInt64
+		uidBase, projSys, projHome              int64
+		keepAlive                               int
+		lastActNS                               sql.NullInt64
+		createdNS, updatedNS                    int64
+		deletedNS                               sql.NullInt64
 	)
 	if err := row.Scan(
 		&sb.ID, &sb.OwnerID, &sb.Name, &sb.Username, &uid, &sb.Image,
-		&tcJSON, &limJSON, &idleJSON, &envJSON, &hooksJSON,
+		&tcJSON, &limJSON, &idleJSON, &cpPolicyJSON, &envJSON, &hooksJSON,
 		&stateStr, &slot, &uidBase, &projSys, &projHome,
 		&sb.IPAddr, &keepAlive, &sb.LastCheckpointID, &lastActNS, &createdNS, &updatedNS, &deletedNS,
 	); err != nil {
@@ -958,6 +983,11 @@ func scanSandboxRow(row scannable) (*Sandbox, error) {
 	}
 	if err := json.Unmarshal([]byte(idleJSON), &sb.IdlePolicy); err != nil {
 		return nil, fmt.Errorf("decode sandbox idle policy: %w", err)
+	}
+	if strings.TrimSpace(cpPolicyJSON) == "" || strings.TrimSpace(cpPolicyJSON) == "{}" {
+		sb.CheckpointPolicy = DefaultCheckpointPolicy()
+	} else if err := json.Unmarshal([]byte(cpPolicyJSON), &sb.CheckpointPolicy); err != nil {
+		return nil, fmt.Errorf("decode sandbox checkpoint policy: %w", err)
 	}
 	if err := json.Unmarshal([]byte(envJSON), &sb.Env); err != nil {
 		return nil, fmt.Errorf("decode sandbox env: %w", err)
