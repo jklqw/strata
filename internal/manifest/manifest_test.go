@@ -393,13 +393,75 @@ func TestWatermarkRollbackAndForkProtection(t *testing.T) {
 		t.Fatalf("fork at seq 3: got %v, want ErrForkDetected", err)
 	}
 
-	// Explicit force flag succeeds and writes audit row.
+	// Explicit force flag succeeds, writes audit row, and does NOT lower highest_seq.
 	if err := ws.VerifyAndAdvance(t.Context(), "sbx_1", "u_alice", ScopeSystem, 1, h1, "", true, "admin@strata"); err != nil {
 		t.Fatalf("forced rollback: %v", err)
 	}
 	var auditCount int
 	if err := st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit WHERE action = 'manifest.rollback_override' AND actor = 'admin@strata'`).Scan(&auditCount); err != nil || auditCount != 1 {
 		t.Fatalf("expected 1 audit row for forced rollback, got %d (err=%v)", auditCount, err)
+	}
+	wmAfterForce, err := ws.Get(t.Context(), "sbx_1", ScopeSystem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wmAfterForce.HighestSeq != 2 || wmAfterForce.ManifestHash != h2 {
+		t.Fatalf("forced rollback lowered watermark: got %+v, want seq=2 hash=%s", wmAfterForce, h2)
+	}
+
+	// (a) Deliberate time-travel to an older checkpoint listed in DB is allowed WITHOUT force,
+	// and never lowers highest_seq.
+	nowNs := time.Now().UTC().UnixNano()
+	for _, row := range []struct {
+		id, hash, parent string
+		seq              int64
+	}{
+		{"ckpt_1", h1, "", 1},
+		{"ckpt_2", h2, h1, 2},
+	} {
+		if _, err := st.DB().ExecContext(
+			t.Context(),
+			`INSERT INTO checkpoints (
+				id, sandbox_id, owner_id, seq, scope, kind, label, pinned,
+				manifest_blob_id, manifest_sha256, parent_manifest_hash, tree_summary_hash,
+				base_image_digest, entry_count, bytes_raw, bytes_stored, status, meta_json, created_at, completed_at
+			) VALUES (?, 'sbx_1', 'u_alice', ?, 'system', 'manual', '', 0, ?, ?, ?, ?, '', 1, 10, 10, 'completed', '{}', ?, ?)`,
+			row.id, row.seq, row.hash, row.hash, row.parent, row.hash, nowNs, nowNs,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ws.Check(t.Context(), "sbx_1", ScopeSystem, 1, h1, "", false); err != nil {
+		t.Fatalf("DB-listed older checkpoint Check failed: %v", err)
+	}
+	if err := ws.VerifyAndAdvance(t.Context(), "sbx_1", "u_alice", ScopeSystem, 1, h1, "", false, "user@strata"); err != nil {
+		t.Fatalf("DB-listed older checkpoint VerifyAndAdvance failed: %v", err)
+	}
+	wmAfterTimeTravel, err := ws.Get(t.Context(), "sbx_1", ScopeSystem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wmAfterTimeTravel.HighestSeq != 2 || wmAfterTimeTravel.ManifestHash != h2 {
+		t.Fatalf("time-travel lowered watermark: got %+v, want seq=2 hash=%s", wmAfterTimeTravel, h2)
+	}
+
+	// (b) Forged hash or inconsistent parent chain for DB-listed seq=1 is refused.
+	if err := ws.Check(t.Context(), "sbx_1", ScopeSystem, 1, h2Fork, "", false); !errors.Is(err, ErrForkDetected) {
+		t.Fatalf("forged hash on DB seq 1: got %v, want ErrForkDetected", err)
+	}
+	if err := ws.Check(t.Context(), "sbx_1", ScopeSystem, 1, h1, testHexID("bad-parent"), false); !errors.Is(err, ErrForkDetected) {
+		t.Fatalf("inconsistent parent on DB seq 1: got %v, want ErrForkDetected", err)
+	}
+
+	// (c) Even if seq=2 is deleted from checkpoints, watermark remains seq=2 and blocks forged/unlisted seq=2 or seq=1 after ckpt_1 deletion.
+	if _, err := st.DB().ExecContext(t.Context(), `DELETE FROM checkpoints WHERE id IN ('ckpt_1', 'ckpt_2')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Check(t.Context(), "sbx_1", ScopeSystem, 1, h1, "", false); !errors.Is(err, ErrRollbackDetected) {
+		t.Fatalf("deleted seq 1 without force: got %v, want ErrRollbackDetected", err)
+	}
+	if err := ws.Check(t.Context(), "sbx_1", ScopeSystem, 2, h2Fork, h1, false); !errors.Is(err, ErrForkDetected) {
+		t.Fatalf("forged seq 2 after deletion: got %v, want ErrForkDetected", err)
 	}
 }
 

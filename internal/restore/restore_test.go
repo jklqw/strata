@@ -504,37 +504,92 @@ func TestRestoreRollbackAuditTamperAndNonLeakingAuthErrors(t *testing.T) {
 		t.Fatal(d2.ErrorMsg)
 	}
 
-	// 1. Rollback to cp1 (seq=1 < highest_seq=2) MUST be blocked without Force, leaving v2 intact!
-	rjNoForce, err := h.restoreSvc.RestoreAsync(ctx, sb.ID, cp1.ID, restore.Request{Force: false}, "")
+	// 1. Deliberate time-travel restore to DB-listed cp1 (seq=1 < highest_seq=2) MUST succeed WITHOUT Force,
+	// and MUST NOT lower manifest_watermarks.highest_seq!
+	rjTimeTravel, err := h.restoreSvc.RestoreAsync(ctx, sb.ID, cp1.ID, restore.Request{Force: false}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rdNoForce := waitJob(t, h.runner, rjNoForce.ID)
-	if rdNoForce.Status != jobs.StatusFailed || !bytes.Contains([]byte(rdNoForce.ErrorMsg), []byte("rollback")) {
-		t.Fatalf("expected rollback rejection, got %s: %s", rdNoForce.Status, rdNoForce.ErrorMsg)
+	rdTimeTravel := waitJob(t, h.runner, rjTimeTravel.ID)
+	if rdTimeTravel.Status != jobs.StatusCompleted {
+		t.Fatalf("expected DB-listed older checkpoint restore to succeed without Force, got %s: %s", rdTimeTravel.Status, rdTimeTravel.ErrorMsg)
 	}
-	if cur, _ := os.ReadFile(filepath.Join(homeDir, "ver.txt")); string(cur) != "version-2" {
-		t.Fatalf("failed rollback modified live tree: %q", string(cur))
+	if cur, _ := os.ReadFile(filepath.Join(homeDir, "ver.txt")); string(cur) != "version-1" {
+		t.Fatalf("time-travel restore did not restore v1: %q", string(cur))
+	}
+	var wmSeq int64
+	if err := h.db.DB().QueryRowContext(ctx, `SELECT highest_seq FROM manifest_watermarks WHERE sandbox_id = ? AND kind = 'home'`, sb.ID).Scan(&wmSeq); err != nil {
+		t.Fatal(err)
+	}
+	if wmSeq != 2 {
+		t.Fatalf("watermark lowered after time-travel restore: got %d, want 2", wmSeq)
 	}
 
-	// 2. Rollback with Force=true MUST succeed and emit immutable audit entry!
+	// Taking a new checkpoint after time-travel MUST advance to seq=3 (no seq collision or watermark regression).
+	_ = os.WriteFile(filepath.Join(homeDir, "ver.txt"), []byte("version-3"), 0o644)
+	j3, err := h.ckptSvc.CreateAsync(ctx, sb.ID, checkpoint.CreateRequest{Scope: string(manifest.ScopeHome)}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d3 := waitJob(t, h.runner, j3.ID)
+	if d3.Status != jobs.StatusCompleted {
+		t.Fatalf("checkpoint after time-travel failed: %s", d3.ErrorMsg)
+	}
+	var cr3 checkpoint.CreateResult
+	_ = json.Unmarshal(d3.Result, &cr3)
+	if cr3.Checkpoints[0].Seq != 3 {
+		t.Fatalf("expected post-time-travel checkpoint seq=3, got %d", cr3.Checkpoints[0].Seq)
+	}
+
+	// 2. Explicit Force=true remains audited even on valid restore, and still keeps watermark >= 3.
 	rjForce, err := h.restoreSvc.RestoreAsync(ctx, sb.ID, cp1.ID, restore.Request{Force: true, Actor: "sec-ops"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	rdForce := waitJob(t, h.runner, rjForce.ID)
 	if rdForce.Status != jobs.StatusCompleted {
-		t.Fatalf("forced rollback failed: %s", rdForce.ErrorMsg)
+		t.Fatalf("forced restore failed: %s", rdForce.ErrorMsg)
 	}
 	if cur, _ := os.ReadFile(filepath.Join(homeDir, "ver.txt")); string(cur) != "version-1" {
-		t.Fatalf("forced rollback did not restore v1: %q", string(cur))
+		t.Fatalf("forced restore did not restore v1: %q", string(cur))
 	}
 	var auditCount int
-	if err := h.db.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM audit WHERE sandbox_id = ? AND actor = 'sec-ops' AND outcome = 'forced'`, sb.ID).Scan(&auditCount); err != nil {
+	if err := h.db.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM audit WHERE sandbox_id = ? AND actor = 'sec-ops' AND outcome = 'forced'`, sb.ID).Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatalf("expected 1 forced restore audit row, got %d (err=%v)", auditCount, err)
+	}
+	if err := h.db.DB().QueryRowContext(ctx, `SELECT highest_seq FROM manifest_watermarks WHERE sandbox_id = ? AND kind = 'home'`, sb.ID).Scan(&wmSeq); err != nil || wmSeq != 3 {
+		t.Fatalf("watermark should remain 3 after forced restore, got %d (err=%v)", wmSeq, err)
+	}
+
+	// 2b. Forged older manifest served by store (stale/swapped sealed root for cp2 or forged manifest) MUST be refused.
+	cp2 := cr3.Checkpoints[0]
+	cp1Raw, err := readBlobBytes(ctx, h.blobs, sb.OwnerID, cp1.ManifestBlobID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if auditCount != 1 {
-		t.Fatalf("expected 1 forced rollback audit row, got %d", auditCount)
+	cp2Raw, err := readBlobBytes(ctx, h.blobs, sb.OwnerID, cp2.ManifestBlobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	overwriteLocalBlob(t, h.blobs, sb.OwnerID, cp2.ManifestBlobID, cp1Raw)
+	rjStale, _ := h.restoreSvc.RestoreAsync(ctx, sb.ID, cp2.ID, restore.Request{}, "")
+	rdStale := waitJob(t, h.runner, rjStale.ID)
+	if rdStale.Status != jobs.StatusFailed || rdStale.ErrorMsg != restore.ErrCorrupt.Error() {
+		t.Fatalf("expected stale older manifest returned for newer checkpoint to be refused with ErrCorrupt, got %s (%s)", rdStale.Status, rdStale.ErrorMsg)
+	}
+	overwriteLocalBlob(t, h.blobs, sb.OwnerID, cp2.ManifestBlobID, cp2Raw)
+
+	// 2c. Inconsistent DB seq/parent chain on cp1 MUST be refused without Force.
+	if _, err := h.db.DB().ExecContext(ctx, `UPDATE checkpoints SET parent_manifest_hash = ? WHERE id = ?`, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", cp1.ID); err != nil {
+		t.Fatal(err)
+	}
+	rjBadChain, _ := h.restoreSvc.RestoreAsync(ctx, sb.ID, cp1.ID, restore.Request{}, "")
+	rdBadChain := waitJob(t, h.runner, rjBadChain.ID)
+	if rdBadChain.Status != jobs.StatusFailed {
+		t.Fatalf("expected inconsistent DB parent chain to be refused")
+	}
+	if _, err := h.db.DB().ExecContext(ctx, `UPDATE checkpoints SET parent_manifest_hash = '' WHERE id = ?`, cp1.ID); err != nil {
+		t.Fatal(err)
 	}
 
 	// 3. Wrong key / tampered ciphertext / wrong-owner sealed root MUST all fail with IDENTICAL opaque error & emit checkpoint.corrupt!

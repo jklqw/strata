@@ -237,8 +237,8 @@ type restorePayload struct {
 }
 
 type checkpointRow struct {
-	id, sandboxID, ownerID, scope, manifestBlobID, manifestSHA256, treeSummaryHash, status string
-	seq                                                                                    uint64
+	id, sandboxID, ownerID, scope, manifestBlobID, manifestSHA256, parentManifestHash, treeSummaryHash, status string
+	seq                                                                                                        uint64
 }
 
 // RestoreAsync validates preconditions and queues an asynchronous verified restore job.
@@ -359,6 +359,9 @@ func (s *Service) runJob(ctx context.Context, rep jobs.Reporter) (json.RawMessag
 	if err != nil {
 		return nil, err
 	}
+	if cp.status != "completed" {
+		return nil, fmt.Errorf("%w: checkpoint %s is not completed (%s)", ErrConflict, payload.CheckpointID, cp.status)
+	}
 	scope := manifest.ScopeKind(cp.scope)
 	if err := manifest.ValidateScopeKind(scope); err != nil {
 		return nil, fmt.Errorf("%w: invalid checkpoint scope %q", ErrCorrupt, cp.scope)
@@ -430,6 +433,15 @@ func (s *Service) runJob(ctx context.Context, rep jobs.Reporter) (json.RawMessag
 			slog.String("sandbox_id", sb.ID),
 			slog.String("checkpoint_id", cp.id),
 			slog.String("detail", err.Error()),
+		)
+		return failRun(ErrCorrupt, true)
+	}
+	if root.Seq != cp.seq || root.ParentManifestHash != cp.parentManifestHash {
+		s.logger.Error("restore manifest metadata does not match DB checkpoint record",
+			slog.String("sandbox_id", sb.ID),
+			slog.String("checkpoint_id", cp.id),
+			slog.Uint64("root_seq", root.Seq),
+			slog.Uint64("db_seq", cp.seq),
 		)
 		return failRun(ErrCorrupt, true)
 	}
@@ -580,10 +592,10 @@ func (s *Service) loadCheckpointRow(ctx context.Context, sandboxID, ownerID, che
 	var seqInt int64
 	err := s.db.DB().QueryRowContext(
 		ctx,
-		`SELECT id, sandbox_id, owner_id, seq, scope, manifest_blob_id, manifest_sha256, tree_summary_hash, status
+		`SELECT id, sandbox_id, owner_id, seq, scope, manifest_blob_id, manifest_sha256, parent_manifest_hash, tree_summary_hash, status
 		 FROM checkpoints WHERE id = ? AND sandbox_id = ?`,
 		checkpointID, sandboxID,
-	).Scan(&cp.id, &cp.sandboxID, &cp.ownerID, &seqInt, &cp.scope, &cp.manifestBlobID, &cp.manifestSHA256, &cp.treeSummaryHash, &cp.status)
+	).Scan(&cp.id, &cp.sandboxID, &cp.ownerID, &seqInt, &cp.scope, &cp.manifestBlobID, &cp.manifestSHA256, &cp.parentManifestHash, &cp.treeSummaryHash, &cp.status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return checkpointRow{}, fmt.Errorf("%w: checkpoint %s not found", ErrNotFound, checkpointID)
 	}

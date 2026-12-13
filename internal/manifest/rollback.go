@@ -63,8 +63,87 @@ func (w *WatermarkStore) Get(ctx context.Context, sandboxID string, kind ScopeKi
 	}, nil
 }
 
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// verifyDBChainConsistency checks whether (sandboxID, kind, seq, manifestHash, parentHash)
+// matches a completed checkpoint row in the database and agrees with adjacent recorded
+// checkpoints in the (sandbox_id, scope, seq) chain.
+func verifyDBChainConsistency(
+	ctx context.Context,
+	q rowQuerier,
+	sandboxID string,
+	kind ScopeKind,
+	seq uint64,
+	manifestHash, parentHash string,
+) (listed bool, err error) {
+	var dbHash, dbParent string
+	err = q.QueryRowContext(
+		ctx,
+		`SELECT manifest_sha256, parent_manifest_hash
+		 FROM checkpoints
+		 WHERE sandbox_id = ? AND scope = ? AND seq = ? AND status = 'completed'`,
+		sandboxID, string(kind), int64(seq), //nolint:gosec // seq >= 1
+	).Scan(&dbHash, &dbParent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if dbHash != manifestHash {
+		return false, fmt.Errorf("%w: seq %d manifest hash %s != DB record %s", ErrForkDetected, seq, manifestHash, dbHash)
+	}
+	if dbParent != parentHash {
+		return false, fmt.Errorf("%w: seq %d parent hash %s != DB record %s", ErrForkDetected, seq, parentHash, dbParent)
+	}
+
+	if seq > 1 {
+		var prevHash string
+		pErr := q.QueryRowContext(
+			ctx,
+			`SELECT manifest_sha256
+			 FROM checkpoints
+			 WHERE sandbox_id = ? AND scope = ? AND seq = ? AND status = 'completed'`,
+			sandboxID, string(kind), int64(seq-1), //nolint:gosec // seq > 1
+		).Scan(&prevHash)
+		if pErr == nil {
+			if prevHash != parentHash {
+				return false, fmt.Errorf("%w: seq %d parent %s != DB seq %d hash %s", ErrForkDetected, seq, parentHash, seq-1, prevHash)
+			}
+		} else if !errors.Is(pErr, sql.ErrNoRows) {
+			return false, pErr
+		}
+	}
+
+	var nextParent string
+	nErr := q.QueryRowContext(
+		ctx,
+		`SELECT parent_manifest_hash
+		 FROM checkpoints
+		 WHERE sandbox_id = ? AND scope = ? AND seq = ? AND status = 'completed'`,
+		sandboxID, string(kind), int64(seq+1), //nolint:gosec // seq >= 1
+	).Scan(&nextParent)
+	if nErr == nil {
+		if nextParent != "" && nextParent != manifestHash {
+			return false, fmt.Errorf("%w: DB seq %d parent %s != seq %d hash %s", ErrForkDetected, seq+1, nextParent, seq, manifestHash)
+		}
+	} else if !errors.Is(nErr, sql.ErrNoRows) {
+		return false, nErr
+	}
+
+	return true, nil
+}
+
 // Check validates (seq, manifestHash, parentHash) against any persisted watermark
-// without mutating SQLite, allowing callers to fail fast before downloading blobs.
+// and recorded checkpoint chain without mutating SQLite, allowing callers to fail
+// fast before downloading blobs.
+//
+// Deliberate time-travel to an older checkpoint (seq < highest_seq) is permitted
+// when the checkpoint is listed in the database for (sandboxID, kind) with a
+// matching manifest hash and consistent seq/parent chain. Unlisted or inconsistent
+// older manifests are rejected with ErrRollbackDetected / ErrForkDetected unless force == true.
 func (w *WatermarkStore) Check(
 	ctx context.Context,
 	sandboxID string,
@@ -91,6 +170,11 @@ func (w *WatermarkStore) Check(
 		}
 	}
 
+	chainListed, chainErr := verifyDBChainConsistency(ctx, w.st.DB(), sandboxID, kind, seq, manifestHash, parentHash)
+	if chainErr != nil && !force {
+		return chainErr
+	}
+
 	cur, err := w.Get(ctx, sandboxID, kind)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -101,7 +185,13 @@ func (w *WatermarkStore) Check(
 
 	switch {
 	case seq < cur.HighestSeq:
+		if chainErr == nil && chainListed {
+			return nil
+		}
 		if !force {
+			if chainErr != nil {
+				return chainErr
+			}
 			return fmt.Errorf("%w: seq %d < highest %d for %s/%s", ErrRollbackDetected, seq, cur.HighestSeq, sandboxID, kind)
 		}
 	case seq == cur.HighestSeq:
@@ -117,11 +207,13 @@ func (w *WatermarkStore) Check(
 }
 
 // VerifyAndAdvance atomically validates (seq, manifestHash) against the persisted
-// watermark for (sandboxID, kind):
-//   - seq < highest_seq is rejected with ErrRollbackDetected unless force == true.
+// watermark and DB checkpoint chain for (sandboxID, kind):
+//   - seq < highest_seq is permitted without force only if listed in `checkpoints`
+//     with matching hash and consistent chain; otherwise rejected with ErrRollbackDetected
+//     / ErrForkDetected unless force == true. Never lowers `highest_seq`.
 //   - seq == highest_seq with a different manifestHash is rejected with ErrForkDetected unless force == true.
 //   - seq > highest_seq advances the watermark (and if seq == highest_seq+1 and parentHash != "", verifies parentHash == stored_hash unless force == true).
-//   - Whenever force == true overrides a rollback or fork, an immutable audit row is written in the same transaction.
+//   - Whenever force == true is used, an immutable audit row (`outcome = 'forced'`) is written in the same transaction.
 func (w *WatermarkStore) VerifyAndAdvance(
 	ctx context.Context,
 	sandboxID, ownerID string,
@@ -154,6 +246,11 @@ func (w *WatermarkStore) VerifyAndAdvance(
 
 	now := time.Now().UTC().UnixNano()
 	return w.st.Tx(ctx, func(tx *sql.Tx) error {
+		chainListed, chainErr := verifyDBChainConsistency(ctx, tx, sandboxID, kind, seq, manifestHash, parentHash)
+		if chainErr != nil && !force {
+			return chainErr
+		}
+
 		var curSeq int64
 		var curHash string
 		err := tx.QueryRowContext(
@@ -163,6 +260,15 @@ func (w *WatermarkStore) VerifyAndAdvance(
 		).Scan(&curSeq, &curHash)
 
 		if errors.Is(err, sql.ErrNoRows) {
+			if force {
+				action := "manifest.restore_forced"
+				if chainErr != nil {
+					action = "manifest.fork_override"
+				}
+				if aErr := insertForceAudit(ctx, tx, actor, ownerID, sandboxID, kind, action, 0, seq, "", manifestHash, now); aErr != nil {
+					return aErr
+				}
+			}
 			_, insErr := tx.ExecContext(
 				ctx,
 				`INSERT INTO manifest_watermarks (sandbox_id, kind, highest_seq, manifest_hash, updated_at) VALUES (?, ?, ?, ?, ?)`,
@@ -177,21 +283,34 @@ func (w *WatermarkStore) VerifyAndAdvance(
 		highest := uint64(curSeq) //nolint:gosec // seq >= 1
 		switch {
 		case seq < highest:
+			if chainErr == nil && chainListed {
+				if force {
+					return insertForceAudit(ctx, tx, actor, ownerID, sandboxID, kind, "manifest.restore_forced", highest, seq, curHash, manifestHash, now)
+				}
+				return nil
+			}
 			if !force {
+				if chainErr != nil {
+					return chainErr
+				}
 				return fmt.Errorf("%w: seq %d < highest %d for %s/%s", ErrRollbackDetected, seq, highest, sandboxID, kind)
 			}
-			if err := insertForceAudit(ctx, tx, actor, ownerID, sandboxID, kind, "manifest.rollback_override", highest, seq, curHash, manifestHash, now); err != nil {
-				return err
+			action := "manifest.rollback_override"
+			if chainErr != nil {
+				action = "manifest.fork_override"
 			}
-			_, updErr := tx.ExecContext(
-				ctx,
-				`UPDATE manifest_watermarks SET highest_seq = ?, manifest_hash = ?, updated_at = ? WHERE sandbox_id = ? AND kind = ?`,
-				int64(seq), manifestHash, now, sandboxID, string(kind), //nolint:gosec // seq >= 1
-			)
-			return updErr
+			// Never lower highest_seq so newer checkpoints stay protected against store rollback.
+			return insertForceAudit(ctx, tx, actor, ownerID, sandboxID, kind, action, highest, seq, curHash, manifestHash, now)
 
 		case seq == highest:
 			if manifestHash == curHash {
+				if force {
+					action := "manifest.restore_forced"
+					if chainErr != nil {
+						action = "manifest.fork_override"
+					}
+					return insertForceAudit(ctx, tx, actor, ownerID, sandboxID, kind, action, highest, seq, curHash, manifestHash, now)
+				}
 				return nil
 			}
 			if !force {
@@ -212,8 +331,12 @@ func (w *WatermarkStore) VerifyAndAdvance(
 			if seq == highest+1 && parentHash != "" && parentHash != curHash && !force {
 				return fmt.Errorf("%w: seq %d parent %s != accepted seq %d hash %s", ErrForkDetected, seq, parentHash, highest, curHash)
 			}
-			if seq == highest+1 && parentHash != "" && parentHash != curHash && force {
-				if err := insertForceAudit(ctx, tx, actor, ownerID, sandboxID, kind, "manifest.fork_override", highest, seq, curHash, manifestHash, now); err != nil {
+			if force {
+				action := "manifest.restore_forced"
+				if (seq == highest+1 && parentHash != "" && parentHash != curHash) || chainErr != nil {
+					action = "manifest.fork_override"
+				}
+				if err := insertForceAudit(ctx, tx, actor, ownerID, sandboxID, kind, action, highest, seq, curHash, manifestHash, now); err != nil {
 					return err
 				}
 			}

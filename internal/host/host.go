@@ -106,6 +106,10 @@ type Snapshot struct {
 	Tools                  map[string]ToolInfo
 	Encrypted              bool
 	EncryptionMethod       string
+	KeysProviderChecked    bool
+	KeysProviderOK         bool
+	KeysProviderMethod     string
+	KeysProviderErr        string
 	Labels                 map[string]string
 }
 
@@ -128,6 +132,7 @@ func Evaluate(cfg *config.Config, snap Snapshot) Report {
 		evalUserNSAppArmor(snap, labels),
 		evalRuntimeTools(cfg, snap),
 		evalStorageEncryption(cfg, snap, labels),
+		evalKeysProvider(snap, labels),
 	}
 
 	passed := true
@@ -546,6 +551,40 @@ func evalStorageEncryption(cfg *config.Config, snap Snapshot, labels map[string]
 		Status:      StatusWarn,
 		Message:     fmt.Sprintf("data_dir %s is NOT on encrypted storage (no dm-crypt/LUKS or fscrypt detected); plaintext of running sandboxes sits on this disk", cfg.DataDir),
 		Remediation: "place data_dir on dm-crypt/LUKS or fscrypt encrypted storage in production (§6.1)",
+	}
+}
+
+func evalKeysProvider(snap Snapshot, labels map[string]string) Check {
+	if !snap.KeysProviderChecked {
+		return Check{
+			Name:        "keys_provider",
+			Status:      StatusWarn,
+			Message:     "keys provider check was not executed",
+			Remediation: "run `strata doctor` on the Linux host to verify keys.local.master_key_file or keys.http reachability",
+		}
+	}
+	method := snap.KeysProviderMethod
+	if method == "" {
+		method = "local"
+	}
+	if !snap.KeysProviderOK || snap.KeysProviderErr != "" {
+		labels["keys_provider"] = "error"
+		msg := snap.KeysProviderErr
+		if msg == "" {
+			msg = fmt.Sprintf("keys provider (%s) is not usable", method)
+		}
+		return Check{
+			Name:        "keys_provider",
+			Status:      StatusFail,
+			Message:     msg,
+			Remediation: "for keys.type=local create a 32-byte mode 0600 key owned by the daemon user; for keys.type=http verify url, token_file, ca, and /v1/keys:derive reachability",
+		}
+	}
+	labels["keys_provider"] = method
+	return Check{
+		Name:    "keys_provider",
+		Status:  StatusPass,
+		Message: fmt.Sprintf("keys provider (%s) is usable", method),
 	}
 }
 

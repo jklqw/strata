@@ -484,17 +484,18 @@ func TestRestoreSixtyPercentXFSQuotaRollbackTamperAndSIGKILLVM(t *testing.T) {
 	_ = json.Unmarshal(j2.Result, &cr2)
 	cp2 := cr2.Checkpoints[0]
 
-	// 1. Rollback to cp1 without Force must be rejected cleanly leaving seq=2 data intact.
-	rNoForce, err := d.cli.RestoreCheckpoint(ctx, sb.ID, cp1.ID, client.RestoreCheckpointRequest{Force: false}, "")
+	// 1. Deliberate time-travel restore to DB-listed cp1 (seq=1 < highest_seq=2) succeeds WITHOUT Force
+	// on 60%+60% XFS prjquota via projid=0 staging + delete-old-first, keeping watermark at seq=2!
+	rTimeTravel, err := d.cli.RestoreCheckpoint(ctx, sb.ID, cp1.ID, client.RestoreCheckpointRequest{Force: false}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rNoForceDone, _ := d.cli.WaitJob(ctx, rNoForce.JobID, 25*time.Millisecond, nil)
-	if rNoForceDone.Status != "failed" || !strings.Contains(strings.ToLower(rNoForceDone.ErrorMsg), "rollback") {
-		t.Fatalf("expected rollback rejection, got %+v", rNoForceDone)
+	rTimeTravelDone, err := d.cli.WaitJob(ctx, rTimeTravel.JobID, 50*time.Millisecond, nil)
+	if err != nil || rTimeTravelDone.Status != "completed" {
+		t.Fatalf("60pct XFS time-travel restore failed: err=%v status=%s msg=%s", err, rTimeTravelDone.Status, rTimeTravelDone.ErrorMsg)
 	}
 
-	// 2. Rollback WITH Force succeeds on 60%+60% XFS prjquota via projid=0 staging + delete-old-first!
+	// 2. Explicit Force=true restore remains audited and succeeds.
 	rForce, err := d.cli.RestoreCheckpoint(ctx, sb.ID, cp1.ID, client.RestoreCheckpointRequest{Force: true, Actor: "vm-test"}, "")
 	if err != nil {
 		t.Fatal(err)
