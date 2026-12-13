@@ -12,7 +12,7 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 
 CMDS := stratad strata strata-init
 
-.PHONY: help fmt lint test itest build clean vuln secrets hooks vm-up vm-test vm-shell vm-down
+.PHONY: help fmt lint lint-integration test itest build clean vuln secrets hooks vm-up vm-test vm-shell vm-down
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} /^[a-zA-Z0-9_-]+:.*?##/ { printf "  %-14s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -20,9 +20,13 @@ help: ## Show available targets
 fmt: ## Format Go sources
 	$(GO) fmt ./...
 
-lint: ## Run golangci-lint and go vet
+lint: lint-integration ## Run golangci-lint (unit + integration) and go vet
 	$(GOLANGCI_LINT) run ./...
 	$(GO) vet ./...
+
+lint-integration: ## Run golangci-lint and go vet with integration build tags
+	$(GOLANGCI_LINT) run --build-tags=integration ./...
+	$(GO) vet -tags=integration ./...
 
 test: ## Run unit tests
 	$(GO) test -race ./...

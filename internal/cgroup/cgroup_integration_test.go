@@ -388,7 +388,6 @@ func TestCgroupPrecreatedScopeWithCrunAndRuncVM(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(workRoot) })
 
 	for _, drvName := range drivers {
-		drvName := drvName
 		t.Run(drvName, func(t *testing.T) {
 			cfg := config.Default()
 			cfg.DataDir = filepath.Join(workRoot, drvName)

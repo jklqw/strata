@@ -35,8 +35,17 @@ jobs:
         with:
           version: v2.15.0
 
+      - name: Run golangci-lint (integration)
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.15.0
+          args: --build-tags=integration ./...
+
       - name: Run go vet
         run: go vet ./...
+
+      - name: Run go vet (integration)
+        run: go vet -tags=integration ./...
 
   unit:
     name: Unit Tests

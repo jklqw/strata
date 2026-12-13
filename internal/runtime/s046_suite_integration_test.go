@@ -166,7 +166,7 @@ func TestS046LifecycleAptPersistenceLimitsIsolationHomeAndKill9VM(t *testing.T) 
 			t.Fatal(oErr)
 		}
 		// #nosec G204 -- controlled stratad binary built in this test
-		cmd := exec.Command(stratadBin, "-config", cfgPath)
+		cmd := exec.CommandContext(ctx, stratadBin, "-config", cfgPath)
 		cmd.Stdout = logF
 		cmd.Stderr = logF
 		if sErr := cmd.Start(); sErr != nil {
@@ -218,10 +218,15 @@ func TestS046LifecycleAptPersistenceLimitsIsolationHomeAndKill9VM(t *testing.T) 
 		}
 		_ = cmd.Process.Signal(sig)
 		select {
-		case <-waitCh:
+		case wErr := <-waitCh:
+			if wErr != nil && sig != syscall.SIGKILL {
+				t.Logf("stratad exited on %s: %v", sig, wErr)
+			}
 		case <-time.After(10 * time.Second):
 			_ = cmd.Process.Kill()
-			<-waitCh
+			if wErr := <-waitCh; wErr != nil {
+				t.Logf("stratad exited after SIGKILL: %v", wErr)
+			}
 		}
 	}
 
@@ -630,7 +635,9 @@ print("ISOLATION_OK")
 	}
 
 	stopDaemon(syscall.SIGKILL)
-	<-startDone
+	if sErr := <-startDone; sErr != nil {
+		t.Logf("in-flight start aborted across SIGKILL: %v", sErr)
+	}
 
 	// Restart daemon -> Reconcile recovers running/paused sandboxes and unwinds mid-start cleanly.
 	startDaemon()

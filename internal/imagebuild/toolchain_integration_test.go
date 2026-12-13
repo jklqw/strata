@@ -3,6 +3,7 @@
 package imagebuild
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -131,7 +132,7 @@ func TestToolchainComposabilityMatrixLiveVM(t *testing.T) {
 	} else {
 		_ = os.Chmod(workRoot, 0o755)
 		t.Cleanup(func() {
-			_ = exec.Command("chmod", "-R", "u+rwX", workRoot).Run()
+			_ = exec.CommandContext(context.Background(), "chmod", "-R", "u+rwX", workRoot).Run()
 			_ = os.RemoveAll(workRoot)
 		})
 	}
@@ -157,11 +158,11 @@ func TestToolchainComposabilityMatrixLiveVM(t *testing.T) {
 			mountOverlay(t, strings.Join(lowerParts, ":"), upper, work, merged)
 
 			procDir := filepath.Join(merged, "proc")
-			if out, err := exec.Command("mount", "-t", "proc", "proc", procDir).CombinedOutput(); err != nil {
+			if out, err := exec.CommandContext(t.Context(), "mount", "-t", "proc", "proc", procDir).CombinedOutput(); err != nil {
 				t.Fatalf("mount proc on %s: %v: %s", procDir, err, string(out))
 			}
 			t.Cleanup(func() {
-				_ = exec.Command("umount", "-l", procDir).Run()
+				_ = exec.CommandContext(context.Background(), "umount", "-l", procDir).Run()
 			})
 
 			cmds := make([]string, 0, len(subset))
@@ -171,7 +172,7 @@ func TestToolchainComposabilityMatrixLiveVM(t *testing.T) {
 				wantSubs = append(wantSubs, tc.ExpectSubs...)
 			}
 			joined := strings.Join(cmds, " && ")
-			out, err := exec.Command("chroot", merged, "/bin/bash", "-lc", joined).CombinedOutput()
+			out, err := exec.CommandContext(t.Context(), "chroot", merged, "/bin/bash", "-lc", joined).CombinedOutput()
 			if err != nil {
 				t.Fatalf("combo %s command %q failed: %v\noutput:\n%s", label, joined, err, string(out))
 			}
@@ -249,9 +250,9 @@ func TestToolchainComposabilityMatrixLiveVM(t *testing.T) {
 
 		ctrID := "strata-s026-full"
 		t.Cleanup(func() {
-			_ = exec.Command("crun", "--root", crunRoot, "delete", "-f", ctrID).Run()
+			_ = exec.CommandContext(context.Background(), "crun", "--root", crunRoot, "delete", "-f", ctrID).Run()
 		})
-		out, err := exec.Command("crun", "--root", crunRoot, "run", "--bundle", bundleDir, ctrID).CombinedOutput()
+		out, err := exec.CommandContext(t.Context(), "crun", "--root", crunRoot, "run", "--bundle", bundleDir, ctrID).CombinedOutput()
 		if err != nil {
 			t.Fatalf("crun full-stack run failed: %v\noutput:\n%s", err, string(out))
 		}
@@ -262,7 +263,7 @@ func TestToolchainComposabilityMatrixLiveVM(t *testing.T) {
 				}
 			}
 		}
-		_ = exec.Command("crun", "--root", crunRoot, "delete", "-f", ctrID).Run()
+		_ = exec.CommandContext(ctx, "crun", "--root", crunRoot, "delete", "-f", ctrID).Run()
 
 		unmountTargetNow(t, sbxMerged)
 		for _, d := range idmapDirs {

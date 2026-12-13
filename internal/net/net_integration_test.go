@@ -237,10 +237,10 @@ func TestTwoSandboxesNetworkDNSIPv6AndCleanupVM(t *testing.T) {
 	t.Cleanup(func() { _ = ctrl.Close() })
 
 	// 1. Verify dummy L3 interface strata0 & DNS listener bound strictly on 10.88.0.1:53.
-	if out, err := exec.Command("ip", "-o", "-d", "link", "show", "dev", "strata0").CombinedOutput(); err != nil || !strings.Contains(string(out), "dummy") {
+	if out, err := exec.CommandContext(ctx, "ip", "-o", "-d", "link", "show", "dev", "strata0").CombinedOutput(); err != nil || !strings.Contains(string(out), "dummy") {
 		t.Fatalf("expected dummy interface strata0, got out=%q err=%v", string(out), err)
 	}
-	if out, err := exec.Command("ss", "-H", "-tuln", "sport", "=", ":53").CombinedOutput(); err == nil {
+	if out, err := exec.CommandContext(ctx, "ss", "-H", "-tuln", "sport", "=", ":53").CombinedOutput(); err == nil {
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 		foundGatewayOnly := false
 		for _, line := range lines {
@@ -374,10 +374,10 @@ func TestTwoSandboxesNetworkDNSIPv6AndCleanupVM(t *testing.T) {
 	}
 
 	// Inject orphan netns + veth mimicking a mid-crash leak, verify Controller.Reconcile sweeps them.
-	if out, err := exec.Command("ip", "netns", "add", "strata-orphan-leak").CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, "ip", "netns", "add", "strata-orphan-leak").CombinedOutput(); err != nil {
 		t.Fatalf("inject orphan netns: %v (%s)", err, string(out))
 	}
-	if out, err := exec.Command("ip", "link", "add", "st-deadbeef0001", "type", "dummy").CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, "ip", "link", "add", "st-deadbeef0001", "type", "dummy").CombinedOutput(); err != nil {
 		t.Fatalf("inject orphan link: %v (%s)", err, string(out))
 	}
 	if err := ctrl.Reconcile(ctx); err != nil {
@@ -386,7 +386,7 @@ func TestTwoSandboxesNetworkDNSIPv6AndCleanupVM(t *testing.T) {
 	if _, statErr := os.Stat("/run/netns/strata-orphan-leak"); !os.IsNotExist(statErr) {
 		t.Fatalf("Controller.Reconcile left orphan netns /run/netns/strata-orphan-leak")
 	}
-	if out, _ := exec.Command("ip", "-o", "link", "show").CombinedOutput(); strings.Contains(string(out), "st-deadbeef0001") {
+	if out, _ := exec.CommandContext(ctx, "ip", "-o", "link", "show").CombinedOutput(); strings.Contains(string(out), "st-deadbeef0001") {
 		t.Fatalf("Controller.Reconcile left orphan link st-deadbeef0001")
 	}
 

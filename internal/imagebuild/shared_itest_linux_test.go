@@ -24,7 +24,7 @@ var (
 	sharedBaseReg    *images.Registry
 	sharedBaseResult BuildResult
 	sharedBaseInit   string
-	sharedBaseErr    error
+	errSharedBase    error
 )
 
 func TestMain(m *testing.M) {
@@ -33,7 +33,7 @@ func TestMain(m *testing.M) {
 		_ = sharedBaseDB.Close()
 	}
 	if os.Getenv("STRATA_ITEST_CLEAN") == "1" && sharedBaseRoot != "" {
-		_ = exec.Command("chmod", "-R", "u+rwX", sharedBaseRoot).Run()
+		_ = exec.CommandContext(context.Background(), "chmod", "-R", "u+rwX", sharedBaseRoot).Run()
 		_ = os.RemoveAll(sharedBaseRoot)
 	}
 	os.Exit(code)
@@ -64,7 +64,7 @@ func ensureSharedUbuntu2404Base(t *testing.T) (BuildResult, *layers.Store, *imag
 		}
 		root := filepath.Join(dataRoot, "cache", "itest-ubuntu2404")
 		if err := os.MkdirAll(root, 0o700); err != nil {
-			sharedBaseErr = fmt.Errorf("create shared base cache dir %q: %w", root, err)
+			errSharedBase = fmt.Errorf("create shared base cache dir %q: %w", root, err)
 			return
 		}
 		sharedBaseRoot = root
@@ -72,7 +72,7 @@ func ensureSharedUbuntu2404Base(t *testing.T) (BuildResult, *layers.Store, *imag
 		ctx := context.Background()
 		st, err := store.Open(ctx, filepath.Join(root, "strata.db"))
 		if err != nil {
-			sharedBaseErr = fmt.Errorf("open shared store: %w", err)
+			errSharedBase = fmt.Errorf("open shared store: %w", err)
 			return
 		}
 		sharedBaseDB = st
@@ -83,7 +83,7 @@ func ensureSharedUbuntu2404Base(t *testing.T) (BuildResult, *layers.Store, *imag
 			DB:        st,
 		})
 		if err != nil {
-			sharedBaseErr = fmt.Errorf("init shared layer store: %w", err)
+			errSharedBase = fmt.Errorf("init shared layer store: %w", err)
 			return
 		}
 		reg, err := images.NewRegistry(images.Options{
@@ -92,21 +92,21 @@ func ensureSharedUbuntu2404Base(t *testing.T) (BuildResult, *layers.Store, *imag
 			DB:         st,
 		})
 		if err != nil {
-			sharedBaseErr = fmt.Errorf("init shared image registry: %w", err)
+			errSharedBase = fmt.Errorf("init shared image registry: %w", err)
 			return
 		}
 
 		initBin := filepath.Join(root, "strata-init")
-		buildCmd := exec.Command("go", "build", "-buildvcs=false", "-trimpath", "-ldflags=-s -w", "-o", initBin, "../../cmd/strata-init")
+		buildCmd := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-trimpath", "-ldflags=-s -w", "-o", initBin, "../../cmd/strata-init")
 		buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 		if out, err := buildCmd.CombinedOutput(); err != nil {
-			sharedBaseErr = fmt.Errorf("build static strata-init: %w: %s", err, string(out))
+			errSharedBase = fmt.Errorf("build static strata-init: %w: %s", err, string(out))
 			return
 		}
 
 		recipe, err := LoadRecipe(filepath.Join("..", "..", "images", "base", "ubuntu-24.04.yaml"))
 		if err != nil {
-			sharedBaseErr = fmt.Errorf("load ubuntu-24.04 recipe: %w", err)
+			errSharedBase = fmt.Errorf("load ubuntu-24.04 recipe: %w", err)
 			return
 		}
 
@@ -117,7 +117,7 @@ func ensureSharedUbuntu2404Base(t *testing.T) (BuildResult, *layers.Store, *imag
 			StrataInitBinary: initBin,
 		})
 		if err != nil {
-			sharedBaseErr = fmt.Errorf("init shared builder: %w", err)
+			errSharedBase = fmt.Errorf("init shared builder: %w", err)
 			return
 		}
 
@@ -127,7 +127,7 @@ func ensureSharedUbuntu2404Base(t *testing.T) (BuildResult, *layers.Store, *imag
 			Register:     false,
 		})
 		if err != nil {
-			sharedBaseErr = fmt.Errorf("build ubuntu-24.04 base: %w", err)
+			errSharedBase = fmt.Errorf("build ubuntu-24.04 base: %w", err)
 			return
 		}
 
@@ -143,7 +143,7 @@ func ensureSharedUbuntu2404Base(t *testing.T) (BuildResult, *layers.Store, *imag
 			Overwrite:    true,
 		})
 		if err != nil {
-			sharedBaseErr = fmt.Errorf("register ubuntu-24.04 base: %w", err)
+			errSharedBase = fmt.Errorf("register ubuntu-24.04 base: %w", err)
 			return
 		}
 		res.Image = &m
@@ -154,8 +154,8 @@ func ensureSharedUbuntu2404Base(t *testing.T) (BuildResult, *layers.Store, *imag
 		sharedBaseInit = initBin
 	})
 
-	if sharedBaseErr != nil {
-		t.Fatalf("shared ubuntu-24.04 base setup failed: %v", sharedBaseErr)
+	if errSharedBase != nil {
+		t.Fatalf("shared ubuntu-24.04 base setup failed: %v", errSharedBase)
 	}
 	return sharedBaseResult, sharedBaseStore, sharedBaseReg, sharedBaseInit
 }

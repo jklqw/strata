@@ -32,7 +32,7 @@ func TestPreMountLayerVerificationAndTamperRefusalLiveVM(t *testing.T) {
 		t.Fatalf("mkdtemp under %s: %v", dataRoot, err)
 	}
 	defer func() {
-		_ = exec.Command("chmod", "-R", "u+rwX", workRoot).Run()
+		_ = exec.CommandContext(context.Background(), "chmod", "-R", "u+rwX", workRoot).Run()
 		_ = os.RemoveAll(workRoot)
 	}()
 

@@ -3,6 +3,7 @@
 package imagebuild
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,7 +96,7 @@ func TestUbuntu2404BaseRecipeLiveVM(t *testing.T) {
 	} else {
 		_ = os.Chmod(workRoot, 0o755)
 		t.Cleanup(func() {
-			_ = exec.Command("chmod", "-R", "u+rwX", workRoot).Run()
+			_ = exec.CommandContext(context.Background(), "chmod", "-R", "u+rwX", workRoot).Run()
 			_ = os.RemoveAll(workRoot)
 		})
 	}
@@ -110,7 +111,7 @@ func TestUbuntu2404BaseRecipeLiveVM(t *testing.T) {
 	}
 	mountOverlay(t, diffDir, chrootUpper, chrootWork, chrootMerged)
 
-	chrootCmd := exec.Command("chroot", chrootMerged, "/bin/sh", "-ec", `
+	chrootCmd := exec.CommandContext(t.Context(), "chroot", chrootMerged, "/bin/sh", "-ec", `
 		/sbin/strata-init --version
 		cat /etc/default/locale
 		apt-get --version
@@ -177,16 +178,16 @@ func TestUbuntu2404BaseRecipeLiveVM(t *testing.T) {
 
 	ctrID := "strata-s025-smoke"
 	t.Cleanup(func() {
-		_ = exec.Command("crun", "--root", crunRoot, "delete", "-f", ctrID).Run()
+		_ = exec.CommandContext(context.Background(), "crun", "--root", crunRoot, "delete", "-f", ctrID).Run()
 	})
-	crunOut, err := exec.Command("crun", "--root", crunRoot, "run", "--bundle", bundleDir, ctrID).CombinedOutput()
+	crunOut, err := exec.CommandContext(t.Context(), "crun", "--root", crunRoot, "run", "--bundle", bundleDir, ctrID).CombinedOutput()
 	if err != nil {
 		t.Fatalf("crun smoke over idmapped ubuntu-24.04 failed: %v\noutput:\n%s", err, string(crunOut))
 	}
 	if strings.Contains(string(crunOut), "unable to resolve host") {
 		t.Fatalf("unexpected sudo warning under crun with bind-mounted /etc/hosts:\n%s", string(crunOut))
 	}
-	_ = exec.Command("crun", "--root", crunRoot, "delete", "-f", ctrID).Run()
+	_ = exec.CommandContext(context.Background(), "crun", "--root", crunRoot, "delete", "-f", ctrID).Run()
 
 	// Ensure overlay & idmap mounts detach cleanly before leak check runs.
 	unmountTargetNow(t, sbxMerged)
@@ -198,23 +199,23 @@ func TestUbuntu2404BaseRecipeLiveVM(t *testing.T) {
 func mountOverlay(t *testing.T, lowerDirs, upperDir, workDir, targetDir string) {
 	t.Helper()
 	opts := fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s,redirect_dir=off,metacopy=off,index=off,xino=off", lowerDirs, upperDir, workDir)
-	out, err := exec.Command("mount", "-t", "overlay", "overlay", "-o", opts, targetDir).CombinedOutput()
+	out, err := exec.CommandContext(t.Context(), "mount", "-t", "overlay", "overlay", "-o", opts, targetDir).CombinedOutput()
 	if err != nil {
 		t.Fatalf("mount overlay onto %s: %v: %s", targetDir, err, string(out))
 	}
 	t.Cleanup(func() {
-		_ = exec.Command("umount", "-l", targetDir).Run()
+		_ = exec.CommandContext(context.Background(), "umount", "-l", targetDir).Run()
 	})
 }
 
 func mountIDMapBind(t *testing.T, srcDir, dstDir, idmap string) {
 	t.Helper()
-	out, err := exec.Command("mount", "--bind", "-o", "X-mount.idmap="+idmap, srcDir, dstDir).CombinedOutput()
+	out, err := exec.CommandContext(t.Context(), "mount", "--bind", "-o", "X-mount.idmap="+idmap, srcDir, dstDir).CombinedOutput()
 	if err != nil {
 		t.Fatalf("mount --bind X-mount.idmap=%s %s -> %s: %v: %s", idmap, srcDir, dstDir, err, string(out))
 	}
 	t.Cleanup(func() {
-		_ = exec.Command("umount", "-l", dstDir).Run()
+		_ = exec.CommandContext(context.Background(), "umount", "-l", dstDir).Run()
 	})
 }
 
@@ -227,7 +228,7 @@ func unmountTargetNow(t *testing.T, targetDir string) {
 		if err != nil || !mounted {
 			return
 		}
-		lastOut, lastErr = exec.Command("umount", targetDir).CombinedOutput()
+		lastOut, lastErr = exec.CommandContext(t.Context(), "umount", targetDir).CombinedOutput()
 		if lastErr == nil {
 			return
 		}

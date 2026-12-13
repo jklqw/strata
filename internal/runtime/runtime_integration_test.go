@@ -57,7 +57,6 @@ func TestCrunAndRuncDriverLifecycleVM(t *testing.T) {
 	}
 
 	for _, drvName := range drivers {
-		drvName := drvName
 		t.Run(drvName, func(t *testing.T) {
 			workRoot, err := os.MkdirTemp(filepath.Join(dataDir, "tmp"), "itest-rt-"+drvName+"-*")
 			if err != nil {
@@ -569,10 +568,15 @@ func TestLifecyclePauseResumeRestartAndReconcileKill9VM(t *testing.T) {
 		}
 		_ = cmd.Process.Signal(sig)
 		select {
-		case <-waitCh:
+		case wErr := <-waitCh:
+			if wErr != nil && sig != syscall.SIGKILL {
+				t.Logf("stratad exited on %s: %v", sig, wErr)
+			}
 		case <-time.After(10 * time.Second):
 			_ = cmd.Process.Kill()
-			<-waitCh
+			if wErr := <-waitCh; wErr != nil {
+				t.Logf("stratad exited after SIGKILL: %v", wErr)
+			}
 		}
 	}
 
@@ -582,7 +586,7 @@ func TestLifecyclePauseResumeRestartAndReconcileKill9VM(t *testing.T) {
 			t.Fatal(oErr)
 		}
 		// #nosec G204 -- running freshly built stratad binary with controlled test config
-		cmd := exec.Command(stratadBin, "-config", cfgPath)
+		cmd := exec.CommandContext(context.Background(), stratadBin, "-config", cfgPath)
 		cmd.Stdout = logF
 		cmd.Stderr = logF
 		if sErr := cmd.Start(); sErr != nil {
@@ -730,7 +734,9 @@ func TestLifecyclePauseResumeRestartAndReconcileKill9VM(t *testing.T) {
 	}
 
 	stopDaemon(syscall.SIGKILL)
-	<-startErrCh
+	if sErr := <-startErrCh; sErr != nil {
+		t.Logf("in-flight start aborted across SIGKILL: %v", sErr)
+	}
 
 	// Surviving sb1 container must still be running across stratad SIGKILL!
 	stWhileDead, err := drv.State(ctx, sb1.ID)
@@ -876,19 +882,19 @@ func TestExecStressImmediatelyAfterLifecycleTransitionsVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	mountROBind := func(src, dst string) {
-		if out, err := exec.Command("mount", "--bind", src, dst).CombinedOutput(); err != nil {
+		if out, err := exec.CommandContext(ctx, "mount", "--bind", src, dst).CombinedOutput(); err != nil {
 			t.Fatalf("mount --bind %s -> %s: %v: %s", src, dst, err, out)
 		}
-		if out, err := exec.Command("mount", "-o", "remount,ro,bind", dst).CombinedOutput(); err != nil {
-			_ = exec.Command("umount", "-l", dst).Run()
+		if out, err := exec.CommandContext(ctx, "mount", "-o", "remount,ro,bind", dst).CombinedOutput(); err != nil {
+			_ = exec.CommandContext(context.Background(), "umount", "-l", dst).Run()
 			t.Fatalf("remount ro %s: %v: %s", dst, err, out)
 		}
 	}
 	mountROBind(filepath.Join(cachedUbuntuDataDir, "layers"), filepath.Join(workRoot, "layers"))
 	mountROBind(filepath.Join(cachedUbuntuDataDir, "images"), filepath.Join(workRoot, "images"))
 	unmountImageBinds := func() {
-		_ = exec.Command("umount", filepath.Join(workRoot, "images")).Run()
-		_ = exec.Command("umount", filepath.Join(workRoot, "layers")).Run()
+		_ = exec.CommandContext(context.Background(), "umount", filepath.Join(workRoot, "images")).Run()
+		_ = exec.CommandContext(context.Background(), "umount", filepath.Join(workRoot, "layers")).Run()
 	}
 	t.Cleanup(unmountImageBinds)
 
@@ -922,7 +928,7 @@ quota:
 		t.Fatalf("build stratad: %v:\n%s", bErr, out)
 	}
 
-	cmd := exec.Command(stratadBin, "-config", cfgPath)
+	cmd := exec.CommandContext(ctx, stratadBin, "-config", cfgPath)
 	logFile, err := os.OpenFile(daemonLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -941,8 +947,11 @@ quota:
 		daemonStopped = true
 		if cmd.Process != nil {
 			_ = cmd.Process.Signal(syscall.SIGTERM)
-			done := make(chan error, 1)
-			go func() { done <- cmd.Wait() }()
+			done := make(chan struct{})
+			go func() {
+				_ = cmd.Wait()
+				close(done)
+			}()
 			select {
 			case <-done:
 			case <-time.After(10 * time.Second):
@@ -995,7 +1004,7 @@ quota:
 	}
 
 	captureDiagnostics := func(phase string, iter int, execErr error) {
-		stateOut, sErr := exec.Command("crun", "--root", rtRoot, "state", sb.ID).CombinedOutput()
+		stateOut, sErr := exec.CommandContext(ctx, "crun", "--root", rtRoot, "state", sb.ID).CombinedOutput()
 		rtEntries, _ := os.ReadDir(filepath.Join(rtRoot, sb.ID))
 		var rtNames []string
 		for _, e := range rtEntries {
@@ -1022,7 +1031,11 @@ quota:
 				Stderr:      &errBuf,
 			})
 			if eErr != nil || res.ExitCode != 0 || strings.TrimSpace(outBuf.String()) != "0" {
-				captureDiagnostics(phase, i, fmt.Errorf("err=%v code=%d out=%q errOut=%q", eErr, res.ExitCode, outBuf.String(), errBuf.String()))
+				if eErr != nil {
+					captureDiagnostics(phase, i, fmt.Errorf("err=%w code=%d out=%q errOut=%q", eErr, res.ExitCode, outBuf.String(), errBuf.String()))
+				} else {
+					captureDiagnostics(phase, i, fmt.Errorf("code=%d out=%q errOut=%q", res.ExitCode, outBuf.String(), errBuf.String()))
+				}
 			}
 		}
 	}
