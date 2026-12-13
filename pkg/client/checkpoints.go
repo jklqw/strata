@@ -104,3 +104,46 @@ func (c *Client) GetCheckpoint(ctx context.Context, sandboxID, checkpointID stri
 	err := c.DoJSON(ctx, http.MethodGet, "/v1/sandboxes/"+url.PathEscape(sandboxID)+"/checkpoints/"+url.PathEscape(checkpointID), nil, &out)
 	return out, err
 }
+
+// RestoreCheckpointRequest configures POST /v1/sandboxes/{id}/checkpoints/{cid}:restore.
+type RestoreCheckpointRequest struct {
+	Force bool   `json:"force,omitempty"`
+	Actor string `json:"actor,omitempty"`
+}
+
+// RestoreCheckpointResult is decoded from Job.Result after a restore job completes.
+type RestoreCheckpointResult struct {
+	CheckpointID    string `json:"checkpoint_id"`
+	SandboxID       string `json:"sandbox_id"`
+	Scope           string `json:"scope"`
+	Seq             uint64 `json:"seq"`
+	TreeSummaryHash string `json:"tree_summary_hash"`
+	EntriesRestored uint64 `json:"entries_restored"`
+	BytesRestored   int64  `json:"bytes_restored"`
+}
+
+// RestoreCheckpoint submits an asynchronous verified restore/hydrate job for a checkpoint.
+func (c *Client) RestoreCheckpoint(
+	ctx context.Context,
+	sandboxID, checkpointID string,
+	req RestoreCheckpointRequest,
+	idempotencyKey string,
+) (CheckpointJobResponse, error) {
+	if strings.TrimSpace(sandboxID) == "" || strings.TrimSpace(checkpointID) == "" {
+		return CheckpointJobResponse{}, fmt.Errorf("sandbox id and checkpoint id must not be empty")
+	}
+	var hdrs map[string]string
+	if strings.TrimSpace(idempotencyKey) != "" {
+		hdrs = map[string]string{"Idempotency-Key": strings.TrimSpace(idempotencyKey)}
+	}
+	var out CheckpointJobResponse
+	err := c.DoJSONWithHeaders(
+		ctx,
+		http.MethodPost,
+		"/v1/sandboxes/"+url.PathEscape(sandboxID)+"/checkpoints/"+url.PathEscape(checkpointID)+":restore",
+		req,
+		&out,
+		hdrs,
+	)
+	return out, err
+}

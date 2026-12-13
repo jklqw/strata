@@ -63,6 +63,59 @@ func (w *WatermarkStore) Get(ctx context.Context, sandboxID string, kind ScopeKi
 	}, nil
 }
 
+// Check validates (seq, manifestHash, parentHash) against any persisted watermark
+// without mutating SQLite, allowing callers to fail fast before downloading blobs.
+func (w *WatermarkStore) Check(
+	ctx context.Context,
+	sandboxID string,
+	kind ScopeKind,
+	seq uint64,
+	manifestHash, parentHash string,
+	force bool,
+) error {
+	if err := validateIDToken(sandboxID); err != nil {
+		return err
+	}
+	if err := ValidateScopeKind(kind); err != nil {
+		return err
+	}
+	if seq == 0 {
+		return fmt.Errorf("%w: seq must be >= 1", ErrInvalidManifest)
+	}
+	if err := blobstore.ValidateBlobID(manifestHash); err != nil {
+		return fmt.Errorf("%w: invalid manifest hash: %w", ErrInvalidManifest, err)
+	}
+	if parentHash != "" {
+		if err := blobstore.ValidateBlobID(parentHash); err != nil {
+			return fmt.Errorf("%w: invalid parent hash: %w", ErrInvalidManifest, err)
+		}
+	}
+
+	cur, err := w.Get(ctx, sandboxID, kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	switch {
+	case seq < cur.HighestSeq:
+		if !force {
+			return fmt.Errorf("%w: seq %d < highest %d for %s/%s", ErrRollbackDetected, seq, cur.HighestSeq, sandboxID, kind)
+		}
+	case seq == cur.HighestSeq:
+		if manifestHash != cur.ManifestHash && !force {
+			return fmt.Errorf("%w: seq %d hash %s != accepted %s", ErrForkDetected, seq, manifestHash, cur.ManifestHash)
+		}
+	default:
+		if seq == cur.HighestSeq+1 && parentHash != "" && parentHash != cur.ManifestHash && !force {
+			return fmt.Errorf("%w: seq %d parent %s != accepted seq %d hash %s", ErrForkDetected, seq, parentHash, cur.HighestSeq, cur.ManifestHash)
+		}
+	}
+	return nil
+}
+
 // VerifyAndAdvance atomically validates (seq, manifestHash) against the persisted
 // watermark for (sandboxID, kind):
 //   - seq < highest_seq is rejected with ErrRollbackDetected unless force == true.

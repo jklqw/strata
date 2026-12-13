@@ -18,6 +18,7 @@ import (
 	strataports "github.com/jklqw/strata/internal/ports"
 	stratapty "github.com/jklqw/strata/internal/pty"
 	"github.com/jklqw/strata/internal/quota"
+	"github.com/jklqw/strata/internal/restore"
 	"github.com/jklqw/strata/internal/sandbox"
 )
 
@@ -38,6 +39,7 @@ type routeDeps struct {
 	Home       *stratahome.Service
 	Quota      *quota.Manager
 	Checkpoint *checkpoint.Service
+	Restore    *restore.Service
 }
 
 func registerDaemonRoutes(srv *api.Server, deps routeDeps) {
@@ -62,6 +64,13 @@ func registerDaemonRoutes(srv *api.Server, deps routeDeps) {
 		strataports.RegisterRoutes(mux, deps.Ports)
 		stratahome.RegisterRoutes(mux, deps.Home)
 		quota.RegisterRoutes(mux, deps.Quota)
-		checkpoint.RegisterRoutes(mux, checkpoint.HandlerOptions{Service: deps.Checkpoint})
+		var restoreHandler checkpoint.RestoreActionHandler
+		if deps.Restore != nil {
+			restoreHandler = deps.Restore.HandleAction
+		}
+		checkpoint.RegisterRoutes(mux, checkpoint.HandlerOptions{
+			Service:        deps.Checkpoint,
+			RestoreHandler: restoreHandler,
+		})
 	})
 }

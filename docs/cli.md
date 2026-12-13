@@ -50,6 +50,7 @@ See [`docs/runtime.md`](runtime.md), [`docs/networking.md`](networking.md), [`do
 | `strata checkpoint create [--scope system\|home\|both] [--mode live\|consistent] [--label L] [--force-rehash] [--full-verify] [--exclude P]... [--wait] <sandbox-id>` | Creates encrypted, deduplicated checkpoint(s) (`POST /v1/sandboxes/{id}/checkpoints`). |
 | `strata checkpoint ls [--scope system\|home] <sandbox-id>` | Lists committed checkpoints for a sandbox (`GET /v1/sandboxes/{id}/checkpoints`). |
 | `strata checkpoint inspect <sandbox-id> <checkpoint-id>` | Displays checkpoint manifest digest, sequence number, tree summary hash, and storage metrics (`GET /v1/sandboxes/{id}/checkpoints/{cid}`). |
+| `strata checkpoint restore [--force] [--actor A] [--wait] <sandbox-id> <checkpoint-id>` | Restores or hydrates a stopped/cold sandbox from a verified checkpoint using atomic swap (`POST /v1/sandboxes/{id}/checkpoints/{cid}:restore`). |
 
 ## Exit Codes
 

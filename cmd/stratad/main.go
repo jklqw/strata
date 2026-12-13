@@ -38,6 +38,7 @@ import (
 	strataports "github.com/jklqw/strata/internal/ports"
 	stratapty "github.com/jklqw/strata/internal/pty"
 	"github.com/jklqw/strata/internal/quota"
+	"github.com/jklqw/strata/internal/restore"
 	"github.com/jklqw/strata/internal/runtime"
 	"github.com/jklqw/strata/internal/sandbox"
 	"github.com/jklqw/strata/internal/store"
@@ -309,6 +310,26 @@ func run(args []string) error {
 	defer func() { _ = ckptSvc.Close() }()
 	ckptSvc.RegisterJobHandlers(runner)
 
+	restoreSvc, err := restore.NewService(restore.Options{
+		DB:              st,
+		BlobStore:       blobStore,
+		KeyProviderFunc: keyHolder.Get,
+		Sandboxes:       sbxMgr,
+		Quota:           quotaMgr,
+		Bus:             bus,
+		Runner:          runner,
+		Cipher:          cipherID,
+		Parallelism:     cfg.Checkpoint.Parallelism,
+		Logger:          logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init restore service: %w", err)
+	}
+	if recErr := restoreSvc.Reconcile(ctx); recErr != nil {
+		logger.Warn("startup restore reconcile reported errors", slog.String("error", recErr.Error()))
+	}
+	restoreSvc.RegisterJobHandlers(runner)
+
 	if err := runner.Start(ctx); err != nil {
 		return fmt.Errorf("start job runner: %w", err)
 	}
@@ -416,6 +437,7 @@ func run(args []string) error {
 		Home:       homeSvc,
 		Quota:      quotaMgr,
 		Checkpoint: ckptSvc,
+		Restore:    restoreSvc,
 	})
 	if err := srv.Start(); err != nil {
 		return fmt.Errorf("start api server: %w", err)

@@ -455,7 +455,7 @@ _strata_completions() {
     return 0
   fi
   if [ "${COMP_WORDS[1]:-}" = "checkpoint" ] && [ "${COMP_CWORD}" -eq 2 ]; then
-    COMPREPLY=( $(compgen -W "create ls inspect" -- "${cur}") )
+    COMPREPLY=( $(compgen -W "create ls inspect restore" -- "${cur}") )
     return 0
   fi
   COMPREPLY=( $(compgen -W "${cmds}" -- "${cur}") )
@@ -484,7 +484,7 @@ _strata() {
     'rm:Delete or purge a sandbox'
     'ports:List listening TCP ports inside a sandbox'
     'logs:Query or follow redacted sandbox console logs'
-    'checkpoint:Create, list, and inspect sandbox checkpoints'
+    'checkpoint:Create, list, inspect, and restore sandbox checkpoints'
     'events:Stream events'
     'completion:Generate shell completions'
     'help:Show help'
@@ -497,7 +497,7 @@ compdef _strata strata`)
 		_, _ = fmt.Fprintln(stdout, `# fish completion for strata
 complete -c strata -f -n "__fish_use_subcommand" -a "version doctor host image create ls inspect start stop restart pause resume shell exec rm ports logs checkpoint events completion help"
 complete -c strata -f -n "__fish_seen_subcommand_from image" -a "build ls inspect verify rm gc layers"
-complete -c strata -f -n "__fish_seen_subcommand_from checkpoint" -a "create ls inspect"`)
+complete -c strata -f -n "__fish_seen_subcommand_from checkpoint" -a "create ls inspect restore"`)
 		return ExitOK
 	default:
 		_, _ = fmt.Fprintf(stderr, "strata completion: unsupported shell %q (expected bash, zsh, or fish)\n", args[0])
@@ -526,7 +526,7 @@ Commands:
   rm           Delete (--purge to permanently remove data & release IDs) a sandbox
   ports        Discover listening TCP ports inside a running sandbox
   logs         Show or follow redacted sandbox console logs (--tail, --since, -f)
-  checkpoint   Create, list, and inspect encrypted sandbox checkpoints
+  checkpoint   Create, list, inspect, and restore encrypted sandbox checkpoints
   events       Stream daemon and sandbox events (SSE)
   completion   Output shell completion script (bash|zsh|fish)
   help         Show this help message

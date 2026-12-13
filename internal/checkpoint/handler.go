@@ -20,23 +20,30 @@ type JobResponse struct {
 	Job   jobs.Job `json:"job"`
 }
 
+// RestoreActionHandler handles POST /v1/sandboxes/{id}/checkpoints/{cid}:restore.
+type RestoreActionHandler func(w http.ResponseWriter, r *http.Request, sandboxID, checkpointID string)
+
 // HandlerOptions configures checkpoint HTTP endpoints.
 type HandlerOptions struct {
-	Service *Service
+	Service        *Service
+	RestoreHandler RestoreActionHandler
 }
 
 // RegisterRoutes mounts checkpoint HTTP endpoints onto mux.
 func RegisterRoutes(mux *http.ServeMux, opts HandlerOptions) {
 	h := &handler{
-		svc: opts.Service,
+		svc:     opts.Service,
+		restore: opts.RestoreHandler,
 	}
 	mux.HandleFunc("POST /v1/sandboxes/{id}/checkpoints", h.create)
 	mux.HandleFunc("GET /v1/sandboxes/{id}/checkpoints", h.list)
 	mux.HandleFunc("GET /v1/sandboxes/{id}/checkpoints/{cid}", h.get)
+	mux.HandleFunc("POST /v1/sandboxes/{id}/checkpoints/{action}", h.postAction)
 }
 
 type handler struct {
-	svc *Service
+	svc     *Service
+	restore RestoreActionHandler
 }
 
 func (h *handler) create(w http.ResponseWriter, r *http.Request) {
@@ -89,6 +96,25 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	api.WriteJSON(w, http.StatusOK, cp)
+}
+
+func (h *handler) postAction(w http.ResponseWriter, r *http.Request) {
+	sandboxID := strings.TrimSpace(r.PathValue("id"))
+	raw := strings.TrimSpace(r.PathValue("action"))
+	cid, action, ok := strings.Cut(raw, ":")
+	if !ok || cid == "" || strings.Contains(cid, "/") {
+		api.WriteError(w, r, http.StatusNotFound, "not_found", "checkpoint action not found", nil)
+		return
+	}
+	if action == "restore" && h.restore != nil {
+		h.restore(w, r, sandboxID, cid)
+		return
+	}
+	if action == "restore" {
+		api.WriteError(w, r, http.StatusServiceUnavailable, "restore_unavailable", "restore service is not configured", nil)
+		return
+	}
+	api.WriteError(w, r, http.StatusNotFound, "not_found", "unsupported checkpoint action", nil)
 }
 
 func writeServiceError(w http.ResponseWriter, r *http.Request, err error) {

@@ -33,6 +33,8 @@ func runCheckpoint(ctx context.Context, opts *globalOpts, args []string, stdout,
 		return runCheckpointList(ctx, opts, subArgs, stdout, stderr)
 	case "inspect":
 		return runCheckpointInspect(ctx, opts, subArgs, stdout, stderr)
+	case "restore":
+		return runCheckpointRestore(ctx, opts, subArgs, stdout, stderr)
 	default:
 		_, _ = fmt.Fprintf(stderr, "strata checkpoint: unknown subcommand %q\n\n", subcmd)
 		printCheckpointUsage(stderr)
@@ -234,11 +236,85 @@ func runCheckpointInspect(ctx context.Context, opts *globalOpts, args []string, 
 	return ExitOK
 }
 
+func runCheckpointRestore(ctx context.Context, opts *globalOpts, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("strata checkpoint restore", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	bindGlobalFlags(fs, opts)
+	force := fs.Bool("force", false, "override manifest rollback/fork protection with an audit event")
+	actor := fs.String("actor", "cli", "audit actor recorded if --force overrides rollback protection")
+	idemKey := fs.String("idempotency-key", "", "optional Idempotency-Key header")
+	wait := fs.Bool("wait", true, "wait for asynchronous restore job completion")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if !validateOutput(opts, stderr) {
+		return ExitUsage
+	}
+	if fs.NArg() != 2 {
+		_, _ = fmt.Fprintln(stderr, "usage: strata checkpoint restore [--force] [--wait] <sandbox-id> <checkpoint-id>")
+		return ExitUsage
+	}
+	sandboxID := strings.TrimSpace(fs.Arg(0))
+	checkpointID := strings.TrimSpace(fs.Arg(1))
+
+	cl, err := newClient(opts)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata checkpoint restore: %v\n", err)
+		return ExitErr
+	}
+
+	submitted, err := cl.RestoreCheckpoint(ctx, sandboxID, checkpointID, client.RestoreCheckpointRequest{
+		Force: *force,
+		Actor: strings.TrimSpace(*actor),
+	}, strings.TrimSpace(*idemKey))
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata checkpoint restore: %v\n", err)
+		return exitCodeForError(err)
+	}
+
+	if !*wait {
+		if opts.output == "json" {
+			_ = json.NewEncoder(stdout).Encode(submitted)
+			return ExitOK
+		}
+		_, _ = fmt.Fprintf(stdout, "Submitted restore job %s (%s)\n", submitted.JobID, submitted.Job.Status)
+		return ExitOK
+	}
+
+	done, err := cl.WaitJob(ctx, submitted.JobID, 250*time.Millisecond, nil)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata checkpoint restore: %v\n", err)
+		return exitCodeForError(err)
+	}
+	if opts.output == "json" {
+		if len(done.Result) > 0 {
+			_, _ = stdout.Write(done.Result)
+			_, _ = stdout.Write([]byte("\n"))
+		} else {
+			_ = json.NewEncoder(stdout).Encode(done)
+		}
+		return ExitOK
+	}
+
+	var res client.RestoreCheckpointResult
+	if len(done.Result) > 0 {
+		_ = json.Unmarshal(done.Result, &res)
+	}
+	_, _ = fmt.Fprintf(stdout, "Restored %s (%s seq=%d, entries=%d, bytes=%d, tree_hash=%s)\n",
+		res.CheckpointID, res.Scope, res.Seq, res.EntriesRestored, res.BytesRestored, res.TreeSummaryHash)
+	return ExitOK
+}
+
 func printCheckpointUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, `Usage: strata checkpoint <subcommand> [flags]
 
 Subcommands:
   create     Create a checkpoint for a sandbox (--scope system|home|both, --mode live|consistent, --label, --wait)
   ls         List checkpoints for a sandbox
-  inspect    Show metadata for a checkpoint`)
+  inspect    Show metadata for a checkpoint
+  restore    Restore/hydrate a stopped sandbox from a verified checkpoint (--force, --wait)`)
 }

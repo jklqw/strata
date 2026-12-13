@@ -40,6 +40,16 @@ func TestCLICheckpointCommandsAgainstFakeServer(t *testing.T) {
 		BytesUploaded:  524288,
 	})
 
+	restoreRes, _ := json.Marshal(client.RestoreCheckpointResult{
+		CheckpointID:    cp.ID,
+		SandboxID:       "sbx_cli001",
+		Scope:           "home",
+		Seq:             1,
+		TreeSummaryHash: cp.TreeSummaryHash,
+		EntriesRestored: 42,
+		BytesRestored:   1048576,
+	})
+
 	var gotIdemKey string
 	var gotReq client.CreateCheckpointRequest
 	mux := http.NewServeMux()
@@ -61,6 +71,16 @@ func TestCLICheckpointCommandsAgainstFakeServer(t *testing.T) {
 		})
 	})
 	mux.HandleFunc("GET /v1/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("id") == "job_rst_1" {
+			_ = json.NewEncoder(w).Encode(client.Job{
+				ID:          r.PathValue("id"),
+				Kind:        "checkpoint.restore",
+				Status:      "completed",
+				ProgressPct: 100,
+				Result:      restoreRes,
+			})
+			return
+		}
 		_ = json.NewEncoder(w).Encode(client.Job{
 			ID:          r.PathValue("id"),
 			Kind:        "checkpoint.create",
@@ -79,6 +99,18 @@ func TestCLICheckpointCommandsAgainstFakeServer(t *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(cp)
+	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/checkpoints/{action}", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(client.CheckpointJobResponse{
+			JobID: "job_rst_1",
+			Job: client.Job{
+				ID:     "job_rst_1",
+				Kind:   "checkpoint.restore",
+				Status: "completed",
+				Result: restoreRes,
+			},
+		})
 	})
 
 	srv := httptest.NewServer(mux)
@@ -115,5 +147,10 @@ func TestCLICheckpointCommandsAgainstFakeServer(t *testing.T) {
 	code, _, _ = runCLI("inspect", "sbx_cli001", "ckpt_missing")
 	if code != ExitNotFound {
 		t.Fatalf("expected ExitNotFound for missing checkpoint, got %d", code)
+	}
+
+	code, out, errOut = runCLI("restore", "--force", "sbx_cli001", cp.ID)
+	if code != ExitOK || !strings.Contains(out, "Restored "+cp.ID) {
+		t.Fatalf("checkpoint restore failed: code=%d out=%s err=%s", code, out, errOut)
 	}
 }

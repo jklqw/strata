@@ -45,3 +45,9 @@ Append-only log of architectural and operational decisions. Major architecture d
 - **Choice (`docs/adr/0014-manifest-xattr-allowlist.md`):** Keep `user.*`; preserve `trusted.overlay.opaque="y"` on directories via `Entry.Opaque` (drop other `trusted.overlay.*` because `redirect_dir=off,metacopy=off,index=off,xino=off` prevents them); drop and log `security.capability` (userns VFS rev3 caps); drop all other xattrs; preserve `07777` permission bits within `userns`.
 - **Consequences:** Hostile manifests carrying disallowed xattrs fail hard on decode; guest `sudo` (`04755`) stays functional inside `userns` without host privilege escalation.
 
+## 2026-12-13 — ADR-0015: Same-FS Restore Staging, XFS Project Quota Avoidance & Atomic Swap
+- **Context:** Restoring a sandbox already consuming >50% (e.g., 60%) of its `limits.disk_mb` quota requires temporary double storage without triggering `EDQUOT`, atomic replacement without `EXDEV` or missing-dir windows, and userns-safe permissions.
+- **Choice (`docs/adr/0015-restore-staging-quota-and-atomic-swap.md`):** Stage in `<sbDir>/.restore-stage-<scope>-<tok>` with explicit `projid=0` (clearing `FS_XFLAG_PROJINHERIT`), validate physical allocated extent bytes against `limits.disk_mb`, swap atomically via `unix.Renameat2(..., RENAME_EXCHANGE)` (or `RENAME_NOREPLACE` for cold hydrate), remove the swapped-out old tree *first* (dropping project usage to 0) before calling `quota.Manager.EnsureSandbox`, require `stopped` or `cold` state for both `system` and `home`, and preserve `0o7777` POSIX modes on userns-mapped entries while keeping `0/0` whiteouts host-owned `0:0` at `0o644`.
+- **Consequences:** Restores at 60%+ disk budget succeed without double-space `EDQUOT`, failures leave live `upper/`/`home/` untouched, and startup `restore.Service.Reconcile` cleans interrupted staging or post-swap relabels cleanly.
+
+

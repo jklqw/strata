@@ -1248,6 +1248,57 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /v1/sandboxes/{id}/checkpoints/{cid}:restore:
+    post:
+      summary: Restore or hydrate a stopped/evicted sandbox from a verified checkpoint
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: cid
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RestoreCheckpointRequest"
+      responses:
+        "202":
+          description: Restore job accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckpointJobResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          description: Checkpoint integrity verification failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "507":
+          description: Restored checkpoint exceeds sandbox disk limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
 components:
   securitySchemes:
     mTLS:
@@ -2168,6 +2219,43 @@ components:
           type: array
           items:
             type: string
+
+    RestoreCheckpointRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        force:
+          type: boolean
+        actor:
+          type: string
+
+    RestoreCheckpointResult:
+      type: object
+      additionalProperties: false
+      required:
+        - checkpoint_id
+        - sandbox_id
+        - scope
+        - seq
+        - tree_summary_hash
+        - entries_restored
+        - bytes_restored
+      properties:
+        checkpoint_id:
+          type: string
+        sandbox_id:
+          type: string
+        scope:
+          type: string
+          enum: [system, home]
+        seq:
+          type: integer
+        tree_summary_hash:
+          type: string
+        entries_restored:
+          type: integer
+        bytes_restored:
+          type: integer
 
     HomeFileMeta:
       type: object
