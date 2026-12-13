@@ -6,6 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Added versioned authenticated blob encryption (`internal/crypto`, `ADR-0013` `STRB v2` format) supporting `XChaCha20-Poly1305` (default, 24-byte random nonce) and `AES-256-GCM` (12-byte random nonce with `2^32` per-key invocation safety cap), length-prefixed header-authenticated AAD, strict unvalidated-length-free parsing, keyed `ComputeChunkID` (`HMAC-SHA256`), independent test vectors (`libsodium 1.0.22`, `python-cryptography 49.0.0`), tamper/downgrade/nonce-uniqueness/fuzz tests (`S050`).
 - Added per-owner key derivation package (`internal/keys`) with `KeyProvider` interface, `SecretKey`/`DerivedKey` leak-safe wrappers (best-effort zeroization, constant-time compare, blocked formatting/JSON/slog output), HKDF-SHA256 domain separation (`enc`, `id`, `manifest`, `index`) with unambiguous length-prefixed encoding, strict `LocalProvider` (`0600` regular non-symlink file owned by daemon UID), and `HTTPProvider` (Appendix A.2 `POST /v1/keys:derive` client with bearer/mTLS, bounded retries, and in-memory-only TTL cache) (`S049`).
 - Bootstrapped repository layout, Go module (`go1.27.4`), Makefile targets, linter configuration, git commit hooks, and README skeleton (`S001`–`S002`).
 - Added GitHub Actions CI workflows (`lint`, `unit`, cross-platform `build` matrix, `govulncheck`, `gitleaks`, `openapi-lint` stub, and manual/nightly privileged stub) (`S003`).

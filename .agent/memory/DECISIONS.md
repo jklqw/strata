@@ -35,3 +35,8 @@ Append-only log of architectural and operational decisions. Major architecture d
 - **Choice (`docs/adr/0012-combined-disk-quota-dual-projid.md`):** Option (c) — allocate persistent `(proj_id_sys, proj_id_home)` in SQLite until purge; set $h_i = \max(u_i, B - u_{\text{other}})$ (clamped to current usage when $u_{\text{sys}} + u_{\text{home}} \ge B$), plus proportional inode limits $\max(8192, \text{disk\_mb}\times 256)$, rebalanced synchronously on lifecycle/Home/limit operations and every `1s` for active sandboxes.
 - **Consequences:** 0 B overshoot for single-tree or sequential writers, 100% budget usable by either tree, transient dual-writer overshoot strictly bounded to one `1s` window before kernel `ENOSPC` clamp, and `quota.disk_threshold` events emitted at 80/95/100%.
 
+## 2026-12-13 — ADR-0013: Blob Format v2 (`STRB v2`) and Header-Authenticated Length-Prefixed AAD
+- **Context:** `AGENTS.md` §10.3 drafted `owner_id | chunk_id | version` AAD and fixed header fields, whereas production `KeyProvider` returns variable-length `key_id` strings and unprefixed AAD allows boundary ambiguity (`"a"+"bc"` vs `"ab"+"c"`) and unauthenticated `cipher_id`/`key_id` header bytes.
+- **Choice (`docs/adr/0013-blob-format-v2-aad-hardening.md`):** Use format version `2` (`STRB || 0x02 || cipher_id || key_id_len || key_id || nonce || ciphertext || tag`) with canonical 4-byte length-prefixed AAD binding `(domain, owner_id, chunk_id, magic, version, cipher_id, key_id)`, strict parser bounds before allocation, and a `2^32` per-key invocation limit for `aes256gcm`.
+- **Consequences:** Legacy spike format v1 is rejected; any header/AAD/cipher tampering fails AEAD authentication; independent test vectors (`libsodium 1.0.22`, `python-cryptography 49.0.0`) committed.
+
