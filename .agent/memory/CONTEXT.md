@@ -2,25 +2,22 @@
 
 Only record facts directly observed via commands, `--help`, or official documentation in a session.
 
-## Host Environment (observed 2026-11-27)
-- **OS:** Fedora Linux 43 (Workstation Edition), `uname -a`: `Linux fedora 7.2.11-100.fc43.x86_64 #1 SMP PREEMPT_DYNAMIC Thu Oct 15 15:54:46 UTC 2026 x86_64 GNU/Linux`.
-- **User:** `uid=1000(vbnm) gid=1000(vbnm) groups=1000(vbnm),10(wheel),967(toranon),1001(fuse)`.
-- **Privileges:** `sudo -n true` fails (`sudo: a password is required`).
-- **Virtualization:** `/dev/kvm` exists with mode `crw-rw-rw-` (accessible without root). `/usr/bin/qemu-system-x86_64` and `/usr/bin/qemu-img` are installed.
-- **Runtimes & net tools on host:** `/usr/bin/crun`, `/usr/bin/runc`, `/usr/bin/podman`, `/usr/local/bin/docker`, `/usr/bin/nft`, `/usr/bin/tc`. `runsc` is not installed.
-- **Python / Node / Package managers:** `/usr/bin/python3` (with `pyyaml`), `/usr/bin/pip3`, `/usr/bin/npm`, `~/.local/bin/uv`, `~/.local/bin/uvx`.
-- **Upstream Go version (checked `https://go.dev/VERSION?m=text` on 2026-11-27):** `go1.27.4`.
-- **Installed user-local dev tools (`~/.local/bin`):**
-  - `go version go1.27.4 linux/amd64` (installed in `~/.local/go`).
-  - `golangci-lint` `v2.15.0` (uses v2 config schema `version: "2"` in `.golangci.yml`).
+## Host Environment (updated 2026-12-13 after OS reinstall)
+- **OS:** PikaOS 4 (Debian `sid` base), `uname -a`: `Linux sandbox 7.3.8-pikaos #101pika1 SMP PREEMPT_DYNAMIC Tue Dec  8 16:46:04 UTC 2026 x86_64 GNU/Linux`.
+- **User:** `uid=1000(vbnm) gid=1000(vbnm) groups=1000(vbnm),4(adm),24(cdrom),27(sudo),30(dip),44(video),46(plugdev),977(falcond),993(render),997(input),1002(lpadmin)`.
+- **Privileges:** `sudo -n true` requires interactive auth.
+- **Virtualization:** `/dev/kvm` grants `vbnm:rw-` via ACL; `/usr/bin/qemu-system-x86_64` (`1:11.0.2+ds-2`) and `/usr/bin/qemu-img` installed.
+- **Upstream Go version (checked `https://go.dev/dl/?mode=json` on 2026-12-12):** `go1.27.5` (bumped from `1.27.4` due to `GO-2026-7052`, `GO-2026-7051`, `GO-2026-7049`, `GO-2026-7038`).
+- **Installed user-local dev tools (`~/.local/bin`, `~/.local/go`):**
+  - `go version go1.27.5 linux/amd64` (`sha256:174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91`).
+  - `golangci-lint` `v2.15.0`.
   - `govulncheck` `v1.10.0`.
-  - `gitleaks` `8.30.1` (uses `gitleaks git --pre-commit --staged` instead of removed `protect` subcommand).
-- **Dev VM (`strata-dev`, verified 2026-11-27):**
-  - Lima `v2.3.0` installed user-locally (`~/.local/bin/limactl`), running Ubuntu 24.04.5 LTS (`noble`, 4 vCPU, 8 GiB RAM / 7936 MiB, 30 GiB thin root disk).
+  - `gitleaks` `8.30.1`.
+- **Dev VM (`strata-dev`, rebuilt 2026-12-12/13):**
+  - Lima `v2.3.0`, Ubuntu 24.04.5 LTS (`noble`, kernel `6.8.0-147-generic`, 4 vCPU, 8 GiB RAM, 30 GiB thin root disk).
   - `/var/lib/strata` backed by 20 GiB sparse loopback XFS image (`/var/lib/strata-xfs.img`) with `prjquota` accounting + enforcement `ON`.
-  - Cgroups: `cgroup2fs` at `/sys/fs/cgroup`.
-  - Runtimes inside VM: `crun 1.14.1`, `runc 1.3.4`, `runsc release-20261123.1` (gVisor apt repo uses `gvisor-bin/` multi-binary layout since 2026-07; apt package `runsc` handles it cleanly).
-  - Go inside VM: `go1.27.4 linux/amd64`.
+  - Runtimes inside VM: `crun 1.14.1`, `runc 1.3.4-0ubuntu1~24.04.1`, `runsc release-20261207.4` (updated from `20261123.1`), `mmdebstrap 1.4.3`, `nftables v1.0.9`.
+  - Go inside VM: `go1.27.5 linux/amd64`.
 - **Host Capability Probe (`S005`, `docs/spike/host-probe.md`, 2026-11-27):**
   - VM kernel `6.8.0-147-generic` (Ubuntu 24.04.5 LTS): `overlay` mount with `redirect_dir=off,metacopy=off,index=off,xino=off` works and creates `0/0` char whiteouts.
   - Idmapped bind mount (`mount --bind -o X-mount.idmap=0:200000:65536`) works as an `overlayfs` `lowerdir` (`stat` reports `uid=200000 gid=200000`).
@@ -105,4 +102,13 @@ Only record facts directly observed via commands, `--help`, or official document
 - **Phase S3 Session E Security Findings (`S047`, verified `2026-12-05`):**
   - Setting `Ambient = DefaultCapabilities()` in `config.json` caused `crun exec --user 10000:10000` to retain `CapEff = 00000000000405fb` (`CAP_SETUID`, `CAP_DAC_OVERRIDE`, etc.) for unprivileged sandbox users. Clearing `Ambient` and `Inheritable` in `internal/oci/generator.go` drops `alice` `CapEff` cleanly to `0000000000000000` while preserving `sudo -n` via `CapBnd = 000405fb`.
   - Blocking `clone3` (`ENOSYS` fallback) and `clone` `SCMP_CMP_MASKED_EQ(0, 0x7e020000, 0)` in `deploy/seccomp.json` prevents nested `CLONE_NEWUSER`/`CLONE_NEWNS`/`CLONE_NEWNET` namespace creation inside sandboxes for both `root` and `alice` (`TestS047ContainerEscapeAndIsolationVM` passed all 30 role subtests + Home API + resource exhaustion + host doctor cleanliness in `41.25s`).
+- **Post-Reinstall & Phase S3 Acceptance Findings (2026-12-12..2026-12-13):**
+  - `gVisor` `release/main` apt index rotated out `20261123.1`; `deploy/vm/provision.sh` now pins `20261207.4` with `curl --retry 5 --retry-delay 2 --retry-all-errors` (apt restarts `systemd-resolved.service` mid-script).
+  - `newSocketpairPTY` (`internal/pty/pty_test.go`) must set `syscall.SetNonblock` + `CloseOnExec` to match `crunPTYSession` (`internal/runtime/pty_linux.go`); blocking socketpair FDs deadlock `os.File.Close()` behind concurrent `SYS_read`.
+  - `toolchainHTTPClient()` (`internal/imagebuild/toolchain.go`) raised total `http.Client.Timeout` from `10m` to `30m` (with `ResponseHeaderTimeout: 30s`) so 200 MiB toolchain archives (`jdk-21`) succeed on ~190 kB/s links.
+  - `Controller.Reconcile` vs concurrent `Start` race root-caused: `RunReconcileLoop` ran `ListAll` without holding `lockSandbox`, and swept `overlays.Reconcile` with stale `activeIDs` while a concurrent `Start` mounted `rootfs`, causing `crun create: cannot mkdir proc: Permission denied`. Fixed via `opMu sync.RWMutex` (`RLock` on lifecycle ops, `Lock` on `Reconcile`) + fresh `sandboxes.Get` inside `reconcileOne`.
+  - XFS deferred inode inactivation (`xfs_inodegc` in Linux 6.8): `unlink` of `home` files does not drop `Q_XGETQUOTA` blocks until `xfs_inodegc` runs (~10–200ms); `TestXFSQuotaAndElasticBudgetVM` polls `GetSandboxQuota` up to 3s for headroom recovery, and `s046` runs `apt-get clean && sync` + writes `tightDiskMB + 16` MiB.
+  - `http://archive.ubuntu.com/ubuntu/` directory index can return `403 Forbidden` on Ubuntu mirror nodes; `demo-s3c.sh` and `s046` probe `http://archive.ubuntu.com/ubuntu/dists/noble/Release` (`200 OK`).
+  - `alice` 20x warm start on `ubuntu-24.04@1.0.1` + `xfs-prjquota`: `min=77.8ms`, `p50=86.5ms`, `p95=99.3ms`, `max=313.4ms` (target `<= 3000ms` PASS).
+
 

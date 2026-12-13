@@ -54,9 +54,9 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S043** `feat(ports): add listening-port discovery and TCP-over-WebSocket tunnel` (2026-12-05, `90b63a2`)
 - [x] **S044** `feat(cli): add sandbox management commands` (2026-12-05, `c970eb4`)
 - [x] **S045** `feat(logs): add console log capture and exec audit trail` (2026-12-05, `5818416`)
-- [x] **S046** `test(runtime): add lifecycle, persistence, isolation and limits integration suite` (2026-12-05, `1f1d1e8`; unverified on PikaOS 4 host)
-- [x] **S047** `test(security): add container escape and isolation test suite` (2026-12-05, `b061798`; unverified on PikaOS 4 host)
-- [x] **S048** `docs(runtime): document runtime, isolation model and initial security notes` (2026-12-05, `e018086`; unverified on PikaOS 4 host)
+- [x] **S046** `test(runtime): add lifecycle, persistence, isolation and limits integration suite` (2026-12-05, `1f1d1e8`; re-verified 2026-12-13)
+- [x] **S047** `test(security): add container escape and isolation test suite` (2026-12-05, `b061798`; re-verified 2026-12-13)
+- [x] **S048** `docs(runtime): document runtime, isolation model and initial security notes` (2026-12-05, `e018086`; re-verified 2026-12-13)
 
 ## Phase S4 — Checkpoints & encryption (`phase/04-checkpoints`)
 - [ ] **S049** `feat(keys): add KeyProvider interface, local provider and HKDF derivation`
