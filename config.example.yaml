@@ -97,6 +97,9 @@ checkpoint:
 
 gc:
   grace: 24h
+  min_referenced_fraction: 0.10
+  batch_size: 64
+  max_deletes_per_sec: 200
 
 idle:
   defaults:

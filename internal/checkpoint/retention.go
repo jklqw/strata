@@ -181,13 +181,16 @@ func (s *Service) SetPinned(ctx context.Context, sandboxID, checkpointID string,
 	if strings.TrimSpace(checkpointID) == "" {
 		return Checkpoint{}, fmt.Errorf("%w: checkpoint id required", ErrInvalidRequest)
 	}
-	if _, err := s.sandboxes.Get(ctx, sandboxID); err != nil {
+	sb, err := s.sandboxes.Get(ctx, sandboxID)
+	if err != nil {
 		if errors.Is(err, sandbox.ErrNotFound) {
 			return Checkpoint{}, fmt.Errorf("%w: sandbox %s", ErrNotFound, sandboxID)
 		}
 		return Checkpoint{}, err
 	}
 
+	unlockOwner := s.rlockOwner(sb.OwnerID)
+	defer unlockOwner()
 	unlock := s.lockSandbox(sandboxID)
 	defer unlock()
 
@@ -195,7 +198,7 @@ func (s *Service) SetPinned(ctx context.Context, sandboxID, checkpointID string,
 	if pinned {
 		pinVal = 1
 	}
-	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
+	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
 		var status string
 		qErr := tx.QueryRowContext(ctx, `SELECT status FROM checkpoints WHERE sandbox_id = ? AND id = ?`, sandboxID, checkpointID).Scan(&status)
 		if errors.Is(qErr, sql.ErrNoRows) {
@@ -228,13 +231,16 @@ func (s *Service) SetLabel(ctx context.Context, sandboxID, checkpointID, rawLabe
 	if err != nil {
 		return Checkpoint{}, err
 	}
-	if _, err := s.sandboxes.Get(ctx, sandboxID); err != nil {
+	sb, err := s.sandboxes.Get(ctx, sandboxID)
+	if err != nil {
 		if errors.Is(err, sandbox.ErrNotFound) {
 			return Checkpoint{}, fmt.Errorf("%w: sandbox %s", ErrNotFound, sandboxID)
 		}
 		return Checkpoint{}, err
 	}
 
+	unlockOwner := s.rlockOwner(sb.OwnerID)
+	defer unlockOwner()
 	unlock := s.lockSandbox(sandboxID)
 	defer unlock()
 
@@ -268,7 +274,8 @@ func (s *Service) DeleteCheckpoint(ctx context.Context, sandboxID, checkpointID 
 	if strings.TrimSpace(checkpointID) == "" {
 		return fmt.Errorf("%w: checkpoint id required", ErrInvalidRequest)
 	}
-	if _, err := s.sandboxes.Get(ctx, sandboxID); err != nil {
+	sb, err := s.sandboxes.Get(ctx, sandboxID)
+	if err != nil {
 		if errors.Is(err, sandbox.ErrNotFound) {
 			return fmt.Errorf("%w: sandbox %s", ErrNotFound, sandboxID)
 		}
@@ -284,6 +291,8 @@ func (s *Service) DeleteCheckpoint(ctx context.Context, sandboxID, checkpointID 
 		opts.Actor = "api"
 	}
 
+	unlockOwner := s.rlockOwner(sb.OwnerID)
+	defer unlockOwner()
 	unlock := s.lockSandbox(sandboxID)
 	defer unlock()
 
@@ -304,6 +313,8 @@ func (s *Service) Prune(ctx context.Context, sandboxID string) (PruneResult, err
 		return PruneResult{}, err
 	}
 
+	unlockOwner := s.rlockOwner(sb.OwnerID)
+	defer unlockOwner()
 	unlock := s.lockSandbox(sandboxID)
 	defer unlock()
 

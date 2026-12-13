@@ -298,6 +298,9 @@ func (c *Config) ApplyEnv(lookup func(string) (string, bool)) error {
 	setInt("STRATA_CHECKPOINT_KEEP_WEEKLY", &c.Checkpoint.KeepWeekly)
 
 	setDuration("STRATA_GC_GRACE", &c.GC.Grace)
+	setFloat64("STRATA_GC_MIN_REFERENCED_FRACTION", &c.GC.MinReferencedFraction)
+	setInt("STRATA_GC_BATCH_SIZE", &c.GC.BatchSize)
+	setInt("STRATA_GC_MAX_DELETES_PER_SEC", &c.GC.MaxDeletesPerSec)
 
 	setInt("STRATA_IDLE_DEFAULTS_FREEZE_AFTER_S", &c.Idle.Defaults.FreezeAfterS)
 	setInt("STRATA_IDLE_DEFAULTS_STOP_AFTER_S", &c.Idle.Defaults.StopAfterS)

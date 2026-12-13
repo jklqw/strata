@@ -223,9 +223,12 @@ type CheckpointConfig struct {
 	KeepWeekly   int `yaml:"keep_weekly" json:"keep_weekly"`
 }
 
-// GCConfig configures unreferenced chunk garbage collection retention.
+// GCConfig configures unreferenced chunk garbage collection retention and safety brakes.
 type GCConfig struct {
-	Grace Duration `yaml:"grace" json:"grace"`
+	Grace                 Duration `yaml:"grace" json:"grace"`
+	MinReferencedFraction float64  `yaml:"min_referenced_fraction" json:"min_referenced_fraction"`
+	BatchSize             int      `yaml:"batch_size" json:"batch_size"`
+	MaxDeletesPerSec      int      `yaml:"max_deletes_per_sec" json:"max_deletes_per_sec"`
 }
 
 // IdleConfig configures default sandbox idle timeouts.
@@ -348,7 +351,10 @@ func Default() *Config {
 			KeepWeekly:   0,
 		},
 		GC: GCConfig{
-			Grace: Duration(24 * time.Hour),
+			Grace:                 Duration(24 * time.Hour),
+			MinReferencedFraction: 0.10,
+			BatchSize:             64,
+			MaxDeletesPerSec:      200,
 		},
 		Idle: IdleConfig{
 			Defaults: IdleDefaultsConfig{

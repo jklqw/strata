@@ -178,6 +178,67 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /v1/gc:
+    post:
+      summary: Run mark-and-sweep chunk garbage collection
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GCRequest"
+      responses:
+        "200":
+          description: GC report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GCReport"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/owners/{owner}/usage:
+    get:
+      summary: Get per-owner storage usage and BlobStore drift telemetry
+      parameters:
+        - name: owner
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Per-owner storage usage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OwnerUsage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /v1/sandboxes/{id}/usage:
+    get:
+      summary: Get per-sandbox storage usage (shared base excluded)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Per-sandbox storage usage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxUsage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /v1/images:
     get:
       operationId: listImages
@@ -2433,6 +2494,192 @@ components:
           type: array
           items:
             type: string
+
+    GCRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        owner_id:
+          type: string
+        dry_run:
+          type: boolean
+        force:
+          type: boolean
+        actor:
+          type: string
+
+    GCOwnerReport:
+      type: object
+      additionalProperties: false
+      required:
+        - owner_id
+        - referenced_chunks
+        - store_blobs
+        - tombstoned_new
+        - pending_grace_count
+        - eligible_count
+        - deleted_count
+        - freed_bytes
+        - would_delete_count
+        - would_free_bytes
+      properties:
+        owner_id:
+          type: string
+        referenced_chunks:
+          type: integer
+        store_blobs:
+          type: integer
+        tombstoned_new:
+          type: integer
+        pending_grace_count:
+          type: integer
+        eligible_count:
+          type: integer
+        deleted_count:
+          type: integer
+        freed_bytes:
+          type: integer
+          format: int64
+        would_delete_count:
+          type: integer
+        would_free_bytes:
+          type: integer
+          format: int64
+        would_delete_ids:
+          type: array
+          items:
+            type: string
+        aborted:
+          type: boolean
+        abort_reason:
+          type: string
+        sanity_brake_triggered:
+          type: boolean
+
+    GCReport:
+      type: object
+      additionalProperties: false
+      required:
+        - run_id
+        - dry_run
+        - force
+        - grace_seconds
+        - total_deleted
+        - total_freed_bytes
+        - total_would_delete
+        - total_would_free_bytes
+        - total_pending_grace
+        - owners
+      properties:
+        run_id:
+          type: string
+        dry_run:
+          type: boolean
+        force:
+          type: boolean
+        grace_seconds:
+          type: integer
+          format: int64
+        total_deleted:
+          type: integer
+        total_freed_bytes:
+          type: integer
+          format: int64
+        total_would_delete:
+          type: integer
+        total_would_free_bytes:
+          type: integer
+          format: int64
+        total_pending_grace:
+          type: integer
+        owners:
+          type: array
+          items:
+            $ref: "#/components/schemas/GCOwnerReport"
+
+    OwnerUsage:
+      type: object
+      additionalProperties: false
+      required:
+        - owner_id
+        - sandbox_count
+        - home_bytes
+        - system_diff_bytes
+        - checkpoints_unique_bytes
+        - checkpoints_unreferenced_bytes
+        - db_tracked_chunk_bytes
+        - blobstore_usage_bytes
+        - drift_bytes
+        - drift_detected
+        - shared_base_excluded
+      properties:
+        owner_id:
+          type: string
+        sandbox_count:
+          type: integer
+        home_bytes:
+          type: integer
+          format: int64
+        system_diff_bytes:
+          type: integer
+          format: int64
+        checkpoints_unique_bytes:
+          type: integer
+          format: int64
+        checkpoints_unreferenced_bytes:
+          type: integer
+          format: int64
+        db_tracked_chunk_bytes:
+          type: integer
+          format: int64
+        blobstore_usage_bytes:
+          type: integer
+          format: int64
+        drift_bytes:
+          type: integer
+          format: int64
+        drift_detected:
+          type: boolean
+        shared_base_excluded:
+          type: boolean
+
+    SandboxUsage:
+      type: object
+      additionalProperties: false
+      required:
+        - sandbox_id
+        - owner_id
+        - home_bytes
+        - system_diff_bytes
+        - disk_total_bytes
+        - disk_limit_bytes
+        - checkpoints_unique_bytes
+        - checkpoints_count
+        - shared_base_excluded
+      properties:
+        sandbox_id:
+          type: string
+        owner_id:
+          type: string
+        home_bytes:
+          type: integer
+          format: int64
+        system_diff_bytes:
+          type: integer
+          format: int64
+        disk_total_bytes:
+          type: integer
+          format: int64
+        disk_limit_bytes:
+          type: integer
+          format: int64
+        checkpoints_unique_bytes:
+          type: integer
+          format: int64
+        checkpoints_count:
+          type: integer
+        shared_base_excluded:
+          type: boolean
 
     RestoreCheckpointResult:
       type: object

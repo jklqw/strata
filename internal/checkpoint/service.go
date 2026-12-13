@@ -51,6 +51,12 @@ type ImageLookup interface {
 	Resolve(ctx context.Context, rawRef string) (images.Manifest, error)
 }
 
+// OwnerLocker acquires a shared per-owner lock so GC never runs concurrently
+// with checkpoint jobs of the same owner.
+type OwnerLocker interface {
+	RLockOwner(ownerID string) func()
+}
+
 // Options configures a checkpoint Service.
 type Options struct {
 	DB                *store.Store
@@ -60,6 +66,7 @@ type Options struct {
 	Sandboxes         SandboxLookup
 	Images            ImageLookup
 	Freezer           snapshot.Freezer
+	OwnerLocker       OwnerLocker
 	Bus               *events.Bus
 	Runner            *jobs.Runner
 	Cipher            crypto.CipherID
@@ -84,6 +91,7 @@ type Service struct {
 	sandboxes       SandboxLookup
 	images          ImageLookup
 	freezer         snapshot.Freezer
+	ownerLocker     OwnerLocker
 	bus             *events.Bus
 	runner          *jobs.Runner
 	cipher          crypto.CipherID
@@ -183,6 +191,7 @@ func NewService(opts Options) (*Service, error) {
 		sandboxes:       opts.Sandboxes,
 		images:          opts.Images,
 		freezer:         opts.Freezer,
+		ownerLocker:     opts.OwnerLocker,
 		bus:             opts.Bus,
 		runner:          opts.Runner,
 		cipher:          cipherID,
@@ -402,8 +411,14 @@ func (s *Service) runJob(ctx context.Context, rep jobs.Reporter) (json.RawMessag
 		return nil, ctx.Err()
 	}
 
+	unlockOwner := s.rlockOwner(payload.OwnerID)
+	defer unlockOwner()
+
 	unlock := s.lockSandbox(payload.SandboxID)
 	defer unlock()
+	defer func() {
+		_, _ = s.db.DB().ExecContext(context.WithoutCancel(ctx), `DELETE FROM inflight_run_chunks WHERE job_id = ?`, rep.Job().ID)
+	}()
 
 	sb, err := s.sandboxes.Get(ctx, payload.SandboxID)
 	if err != nil {
@@ -557,7 +572,7 @@ func (s *Service) runScopeCheckpoint(
 		if len(pending) == 0 {
 			return nil
 		}
-		up, dedup, upBytes, fErr := s.flushChunkBatch(ctx, sb.OwnerID, pending, referenced, uploadLimiter)
+		up, dedup, upBytes, fErr := s.flushChunkBatch(ctx, jobID, sb.OwnerID, pending, referenced, uploadLimiter)
 		uploadedChunks += up
 		dedupedChunks += dedup
 		uploadedBytes += upBytes
@@ -597,7 +612,7 @@ func (s *Service) runScopeCheckpoint(
 		IDKey:              idKey,
 		EmitChunk: func(ctx context.Context, chunkID string, sealed []byte, _ chunker.CompressionCodec, _ int) error {
 			referenced[chunkID] = int64(len(sealed))
-			up, dedup, upB, putErr := s.putSingleChecked(ctx, sb.OwnerID, chunkID, sealed, uploadLimiter)
+			up, dedup, upB, putErr := s.putSingleChecked(ctx, jobID, sb.OwnerID, chunkID, sealed, uploadLimiter)
 			uploadedChunks += up
 			dedupedChunks += dedup
 			uploadedBytes += upB
@@ -686,13 +701,24 @@ func (s *Service) runScopeCheckpoint(
 		return failScope(err)
 	}
 	referenced[rootBlobID] = int64(len(sealedRoot))
-	up, dedup, upB, err := s.putSingleChecked(ctx, sb.OwnerID, rootBlobID, sealedRoot, uploadLimiter)
+	up, dedup, upB, err := s.putSingleChecked(ctx, jobID, sb.OwnerID, rootBlobID, sealedRoot, uploadLimiter)
 	if err != nil {
 		return failScope(err)
 	}
 	uploadedChunks += up
 	dedupedChunks += dedup
 	uploadedBytes += upB
+
+	// Record any index-cached chunks into inflight_run_chunks so GC never sweeps them before commit.
+	if len(cachedFromIndex) > 0 {
+		cachedBatch := make([]chunkSizeRecord, 0, len(cachedFromIndex))
+		for id := range cachedFromIndex {
+			cachedBatch = append(cachedBatch, chunkSizeRecord{id: id, sizeBytes: referenced[id]})
+		}
+		if rErr := s.recordInflightAndSeenChunks(ctx, jobID, sb.OwnerID, cachedBatch); rErr != nil {
+			return failScope(rErr)
+		}
+	}
 
 	// Two-phase verification: confirm every referenced chunk + manifest + root exists in BlobStore.
 	if err := s.verifyAllReferencedExist(ctx, sb.OwnerID, referenced); err != nil {
@@ -766,17 +792,25 @@ func (s *Service) runScopeCheckpoint(
 
 func (s *Service) flushChunkBatch(
 	ctx context.Context,
-	ownerID string,
+	jobID, ownerID string,
 	batch []pendingChunk,
 	referenced map[string]int64,
 	limiter *bandwidthLimiter,
 ) (uploaded, deduped, bytesUploaded int64, err error) {
 	ids := make([]string, len(batch))
 	byID := make(map[string][]byte, len(batch))
+	recs := make([]chunkSizeRecord, len(batch))
 	for i, item := range batch {
 		ids[i] = item.id
 		byID[item.id] = item.sealed
-		referenced[item.id] = int64(len(item.sealed))
+		sz := int64(len(item.sealed))
+		referenced[item.id] = sz
+		recs[i] = chunkSizeRecord{id: item.id, sizeBytes: sz}
+	}
+
+	// Record chunks in SQLite BEFORE BlobStore upload/check so GC always sees them protected.
+	if recErr := s.recordInflightAndSeenChunks(ctx, jobID, ownerID, recs); recErr != nil {
+		return 0, 0, 0, recErr
 	}
 
 	missing, err := s.checkWithRetry(ctx, ownerID, ids)
@@ -833,10 +867,16 @@ func (s *Service) flushChunkBatch(
 
 func (s *Service) putSingleChecked(
 	ctx context.Context,
-	ownerID, chunkID string,
+	jobID, ownerID, chunkID string,
 	sealed []byte,
 	limiter *bandwidthLimiter,
 ) (uploaded, deduped, bytesUploaded int64, err error) {
+	if recErr := s.recordInflightAndSeenChunks(ctx, jobID, ownerID, []chunkSizeRecord{{
+		id:        chunkID,
+		sizeBytes: int64(len(sealed)),
+	}}); recErr != nil {
+		return 0, 0, 0, recErr
+	}
 	missing, err := s.checkWithRetry(ctx, ownerID, []string{chunkID})
 	if err != nil {
 		return 0, 0, 0, err
@@ -957,10 +997,34 @@ func (s *Service) commitCheckpointTx(
 			return err
 		}
 		defer func() { _ = stmt.Close() }()
+		chunkStmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO chunks (owner_id, chunk_id, size_bytes, first_seen_at, last_seen_at, first_unreferenced_at)
+			VALUES (?, ?, ?, ?, ?, NULL)
+			ON CONFLICT(owner_id, chunk_id) DO UPDATE SET
+				size_bytes = CASE WHEN excluded.size_bytes > 0 THEN excluded.size_bytes ELSE chunks.size_bytes END,
+				last_seen_at = excluded.last_seen_at,
+				first_unreferenced_at = NULL`)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = chunkStmt.Close() }()
 		for chunkID, sz := range referenced {
 			if _, err := stmt.ExecContext(ctx, cp.OwnerID, chunkID, cp.ID, sz, nowNs); err != nil {
 				return fmt.Errorf("checkpoint: insert chunk_ref %s: %w", chunkID, err)
 			}
+			if _, err := chunkStmt.ExecContext(ctx, cp.OwnerID, chunkID, sz, nowNs, nowNs); err != nil {
+				return fmt.Errorf("checkpoint: upsert chunk %s: %w", chunkID, err)
+			}
+		}
+
+		if _, err := tx.ExecContext(
+			ctx,
+			`INSERT INTO owner_gc_state (owner_id, generation, updated_at)
+			 VALUES (?, 1, ?)
+			 ON CONFLICT(owner_id) DO UPDATE SET generation = generation + 1, updated_at = excluded.updated_at`,
+			cp.OwnerID, nowNs,
+		); err != nil {
+			return fmt.Errorf("checkpoint: increment owner gc generation: %w", err)
 		}
 
 		if _, err := tx.ExecContext(
@@ -1083,6 +1147,58 @@ func (s *Service) lockSandbox(sandboxID string) func() {
 	s.sbMu.Unlock()
 	l.Lock()
 	return l.Unlock
+}
+
+func (s *Service) rlockOwner(ownerID string) func() {
+	if s.ownerLocker == nil || ownerID == "" {
+		return func() {}
+	}
+	return s.ownerLocker.RLockOwner(ownerID)
+}
+
+type chunkSizeRecord struct {
+	id        string
+	sizeBytes int64
+}
+
+func (s *Service) recordInflightAndSeenChunks(ctx context.Context, jobID, ownerID string, recs []chunkSizeRecord) error {
+	if len(recs) == 0 {
+		return nil
+	}
+	nowNs := time.Now().UTC().UnixNano()
+	return s.db.Tx(ctx, func(tx *sql.Tx) error {
+		inStmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO inflight_run_chunks (job_id, owner_id, chunk_id, size_bytes, created_at)
+			VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(job_id, owner_id, chunk_id) DO UPDATE SET
+				size_bytes = CASE WHEN excluded.size_bytes > 0 THEN excluded.size_bytes ELSE inflight_run_chunks.size_bytes END`)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = inStmt.Close() }()
+
+		chStmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO chunks (owner_id, chunk_id, size_bytes, first_seen_at, last_seen_at, first_unreferenced_at)
+			VALUES (?, ?, ?, ?, ?, NULL)
+			ON CONFLICT(owner_id, chunk_id) DO UPDATE SET
+				size_bytes = CASE WHEN excluded.size_bytes > 0 THEN excluded.size_bytes ELSE chunks.size_bytes END,
+				last_seen_at = excluded.last_seen_at,
+				first_unreferenced_at = NULL`)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = chStmt.Close() }()
+
+		for _, r := range recs {
+			if _, err := inStmt.ExecContext(ctx, jobID, ownerID, r.id, r.sizeBytes, nowNs); err != nil {
+				return fmt.Errorf("checkpoint: record inflight chunk %s: %w", r.id, err)
+			}
+			if _, err := chStmt.ExecContext(ctx, ownerID, r.id, r.sizeBytes, nowNs, nowNs); err != nil {
+				return fmt.Errorf("checkpoint: record chunk %s: %w", r.id, err)
+			}
+		}
+		return nil
+	})
 }
 
 func (s *Service) fault(phase, sandboxID string) error {

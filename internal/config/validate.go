@@ -236,6 +236,15 @@ func (c *Config) validateOps(add func(string, ...any)) {
 	if c.GC.Grace.Std() < 0 {
 		add("gc.grace must be >= 0 (got %s)", c.GC.Grace.Std())
 	}
+	if c.GC.MinReferencedFraction < 0 || c.GC.MinReferencedFraction > 1 {
+		add("gc.min_referenced_fraction must be in [0, 1] (got %v)", c.GC.MinReferencedFraction)
+	}
+	if c.GC.BatchSize < 0 {
+		add("gc.batch_size must be >= 0 (got %d)", c.GC.BatchSize)
+	}
+	if c.GC.MaxDeletesPerSec < 0 {
+		add("gc.max_deletes_per_sec must be >= 0 (got %d)", c.GC.MaxDeletesPerSec)
+	}
 	if c.Idle.Defaults.FreezeAfterS < 0 {
 		add("idle.defaults.freeze_after_s must be >= 0 (got %d)", c.Idle.Defaults.FreezeAfterS)
 	}

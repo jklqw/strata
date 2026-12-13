@@ -42,6 +42,12 @@ type QuotaEnsurer interface {
 	EnsureSandbox(ctx context.Context, sb *sandbox.Sandbox) error
 }
 
+// OwnerLocker acquires a shared per-owner lock so GC never runs concurrently
+// with restore/hydrate jobs of the same owner.
+type OwnerLocker interface {
+	RLockOwner(ownerID string) func()
+}
+
 // Options configures a restore Service.
 type Options struct {
 	DB              *store.Store
@@ -50,6 +56,7 @@ type Options struct {
 	KeyProviderFunc func() (keys.KeyProvider, error)
 	Sandboxes       SandboxLookup
 	Quota           QuotaEnsurer
+	OwnerLocker     OwnerLocker
 	Bus             *events.Bus
 	Runner          *jobs.Runner
 	Cipher          crypto.CipherID
@@ -68,6 +75,7 @@ type Service struct {
 	keyProviderFunc func() (keys.KeyProvider, error)
 	sandboxes       SandboxLookup
 	quota           QuotaEnsurer
+	ownerLocker     OwnerLocker
 	bus             *events.Bus
 	runner          *jobs.Runner
 	sealer          *crypto.Sealer
@@ -130,6 +138,7 @@ func NewService(opts Options) (*Service, error) {
 		keyProviderFunc: opts.KeyProviderFunc,
 		sandboxes:       opts.Sandboxes,
 		quota:           opts.Quota,
+		ownerLocker:     opts.OwnerLocker,
 		bus:             opts.Bus,
 		runner:          opts.Runner,
 		sealer:          sealer,
@@ -338,6 +347,15 @@ func (s *Service) runJob(ctx context.Context, rep jobs.Reporter) (json.RawMessag
 		return nil, fmt.Errorf("%w: decode job payload: %w", ErrInvalidRequest, err)
 	}
 	payload.Request.Normalize()
+
+	sbInit, err := s.sandboxes.Get(ctx, payload.SandboxID)
+	if err != nil {
+		return nil, err
+	}
+	if s.ownerLocker != nil && sbInit.OwnerID != "" {
+		unlockOwner := s.ownerLocker.RLockOwner(sbInit.OwnerID)
+		defer unlockOwner()
+	}
 
 	unlock := s.lockSandbox(payload.SandboxID)
 	defer unlock()

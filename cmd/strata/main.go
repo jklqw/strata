@@ -127,6 +127,10 @@ func RunIO(ctx context.Context, args []string, stdin io.Reader, stdout, stderr i
 		return runSandboxLogs(ctx, &opts, subArgs, stdout, stderr)
 	case "checkpoint":
 		return runCheckpoint(ctx, &opts, subArgs, stdout, stderr)
+	case "gc":
+		return runGC(ctx, &opts, subArgs, stdout, stderr)
+	case "usage":
+		return runUsage(ctx, &opts, subArgs, stdout, stderr)
 	case "exec":
 		return runSandboxExec(ctx, &opts, subArgs, stdout, stderr)
 	case "shell":
@@ -449,13 +453,13 @@ func runCompletion(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stdout, `# bash completion for strata
 _strata_completions() {
   local cur="${COMP_WORDS[COMP_CWORD]}"
-  local cmds="version doctor host image create ls inspect start stop restart pause resume shell exec rm ports logs checkpoint events completion help"
+  local cmds="version doctor host image create ls inspect start stop restart pause resume shell exec rm ports logs checkpoint gc usage events completion help"
   if [ "${COMP_WORDS[1]:-}" = "image" ] && [ "${COMP_CWORD}" -eq 2 ]; then
     COMPREPLY=( $(compgen -W "build ls inspect verify rm gc layers" -- "${cur}") )
     return 0
   fi
   if [ "${COMP_WORDS[1]:-}" = "checkpoint" ] && [ "${COMP_CWORD}" -eq 2 ]; then
-    COMPREPLY=( $(compgen -W "create ls inspect restore" -- "${cur}") )
+    COMPREPLY=( $(compgen -W "create ls inspect restore rm pin unpin label prune" -- "${cur}") )
     return 0
   fi
   COMPREPLY=( $(compgen -W "${cmds}" -- "${cur}") )
@@ -484,7 +488,9 @@ _strata() {
     'rm:Delete or purge a sandbox'
     'ports:List listening TCP ports inside a sandbox'
     'logs:Query or follow redacted sandbox console logs'
-    'checkpoint:Create, list, inspect, and restore sandbox checkpoints'
+    'checkpoint:Create, list, inspect, restore, and manage sandbox checkpoints'
+    'gc:Garbage collect unreferenced encrypted chunks'
+    'usage:Show per-sandbox or per-owner storage usage'
     'events:Stream events'
     'completion:Generate shell completions'
     'help:Show help'
@@ -495,9 +501,9 @@ compdef _strata strata`)
 		return ExitOK
 	case "fish":
 		_, _ = fmt.Fprintln(stdout, `# fish completion for strata
-complete -c strata -f -n "__fish_use_subcommand" -a "version doctor host image create ls inspect start stop restart pause resume shell exec rm ports logs checkpoint events completion help"
+complete -c strata -f -n "__fish_use_subcommand" -a "version doctor host image create ls inspect start stop restart pause resume shell exec rm ports logs checkpoint gc usage events completion help"
 complete -c strata -f -n "__fish_seen_subcommand_from image" -a "build ls inspect verify rm gc layers"
-complete -c strata -f -n "__fish_seen_subcommand_from checkpoint" -a "create ls inspect restore"`)
+complete -c strata -f -n "__fish_seen_subcommand_from checkpoint" -a "create ls inspect restore rm pin unpin label prune"`)
 		return ExitOK
 	default:
 		_, _ = fmt.Fprintf(stderr, "strata completion: unsupported shell %q (expected bash, zsh, or fish)\n", args[0])
@@ -526,7 +532,9 @@ Commands:
   rm           Delete (--purge to permanently remove data & release IDs) a sandbox
   ports        Discover listening TCP ports inside a running sandbox
   logs         Show or follow redacted sandbox console logs (--tail, --since, -f)
-  checkpoint   Create, list, inspect, and restore encrypted sandbox checkpoints
+  checkpoint   Create, list, inspect, restore, and manage encrypted sandbox checkpoints
+  gc           Garbage collect unreferenced encrypted chunks (--dry-run, --owner, --force)
+  usage        Show per-sandbox or per-owner storage usage (--owner ID | <sandbox-id>)
   events       Stream daemon and sandbox events (SSE)
   completion   Output shell completion script (bash|zsh|fish)
   help         Show this help message

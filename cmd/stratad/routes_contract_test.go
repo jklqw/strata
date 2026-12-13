@@ -250,6 +250,7 @@ func expandRegisteredPattern(out map[string]bool, pattern string, sandboxActions
 func materializeSamplePath(openAPIPath string) string {
 	r := strings.NewReplacer(
 		"{id}", "sbx_contract1",
+		"{owner}", "u_contract1",
 		"{cid}", "ckpt_contract1",
 		"{ref}", "ubuntu-24.04",
 		"{digest}", "sha256:0000000000000000000000000000000000000000000000000000000000000000",

@@ -23,6 +23,7 @@ import (
 	"github.com/jklqw/strata/internal/crypto"
 	"github.com/jklqw/strata/internal/events"
 	strataexec "github.com/jklqw/strata/internal/exec"
+	"github.com/jklqw/strata/internal/gc"
 	stratahome "github.com/jklqw/strata/internal/home"
 	"github.com/jklqw/strata/internal/host"
 	"github.com/jklqw/strata/internal/imagebuild"
@@ -42,6 +43,7 @@ import (
 	"github.com/jklqw/strata/internal/runtime"
 	"github.com/jklqw/strata/internal/sandbox"
 	"github.com/jklqw/strata/internal/store"
+	"github.com/jklqw/strata/internal/usage"
 	"github.com/jklqw/strata/internal/userns"
 )
 
@@ -285,6 +287,8 @@ func run(args []string) error {
 	}
 	imagebuild.RegisterJobHandlers(runner, builder)
 
+	ownerLocks := gc.NewOwnerLocks()
+
 	ckptSvc, err := checkpoint.NewService(checkpoint.Options{
 		DB:              st,
 		BlobStore:       blobStore,
@@ -292,6 +296,7 @@ func run(args []string) error {
 		Sandboxes:       sbxMgr,
 		Images:          imageReg,
 		Freezer:         cgMgr,
+		OwnerLocker:     ownerLocks,
 		Bus:             bus,
 		Runner:          runner,
 		Cipher:          cipherID,
@@ -319,6 +324,7 @@ func run(args []string) error {
 		KeyProviderFunc: keyHolder.Get,
 		Sandboxes:       sbxMgr,
 		Quota:           quotaMgr,
+		OwnerLocker:     ownerLocks,
 		Bus:             bus,
 		Runner:          runner,
 		Cipher:          cipherID,
@@ -337,6 +343,32 @@ func run(args []string) error {
 		return fmt.Errorf("start job runner: %w", err)
 	}
 	defer runner.Close()
+
+	gcSvc, err := gc.NewService(gc.Options{
+		DB:                    st,
+		BlobStore:             blobStore,
+		OwnerLocks:            ownerLocks,
+		Bus:                   bus,
+		Grace:                 cfg.GC.Grace.Std(),
+		MinReferencedFraction: cfg.GC.MinReferencedFraction,
+		BatchSize:             cfg.GC.BatchSize,
+		MaxDeletesPerSec:      cfg.GC.MaxDeletesPerSec,
+		Logger:                logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init gc service: %w", err)
+	}
+
+	usageSvc, err := usage.NewService(usage.Options{
+		DB:        st,
+		BlobStore: blobStore,
+		Sandboxes: sbxMgr,
+		Quota:     quotaMgr,
+		Bus:       bus,
+	})
+	if err != nil {
+		return fmt.Errorf("init usage service: %w", err)
+	}
 
 	if hostRep, hostErr := host.CheckHost(ctx, cfg); hostErr == nil {
 		for _, chk := range hostRep.Checks {
@@ -441,6 +473,8 @@ func run(args []string) error {
 		Quota:      quotaMgr,
 		Checkpoint: ckptSvc,
 		Restore:    restoreSvc,
+		GC:         gcSvc,
+		Usage:      usageSvc,
 	})
 	if err := srv.Start(); err != nil {
 		return fmt.Errorf("start api server: %w", err)
