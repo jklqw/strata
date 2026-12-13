@@ -53,7 +53,7 @@ func TestMain(m *testing.M) {
 		if dataDir == "" {
 			dataDir = "/var/lib/strata"
 		}
-		for _, pref := range []string{"itest-evict-", "itest-hooks-", "itest-s046-", "itest-s047-", "itest-s3a-", "itest-s036-", "itest-rt-", "itest-exec-stress-"} {
+		for _, pref := range []string{"itest-evict-", "itest-hooks-", "itest-clone-", "itest-s046-", "itest-s047-", "itest-s3a-", "itest-s036-", "itest-rt-", "itest-exec-stress-"} {
 			_ = testharness.SweepStaleTestDirs(dataDir, pref, 0, 0)
 		}
 		testharness.ClearXFSProjectIDRange(dataDir, 215000, 200)
@@ -61,6 +61,7 @@ func TestMain(m *testing.M) {
 		testharness.ClearXFSProjectIDRange(dataDir, 230000, 200)
 		testharness.ClearXFSProjectIDRange(dataDir, 240000, 2000)
 		testharness.ClearXFSProjectIDRange(dataDir, 260000, 100)
+		testharness.ClearXFSProjectIDRange(dataDir, 270000, 200)
 	}
 	os.Exit(m.Run())
 }

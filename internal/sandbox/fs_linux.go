@@ -12,11 +12,19 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ensureLayout creates the per-sandbox directory tree safely using openat2(RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS)
+func ensureLayout(sandboxesDir, sandboxID string, uidBase, containerUID uint32) error {
+	return ensureLayoutWithMode(sandboxesDir, sandboxID, uidBase, containerUID, true)
+}
+
+func ensureColdLayout(sandboxesDir, sandboxID string) error {
+	return ensureLayoutWithMode(sandboxesDir, sandboxID, 0, 0, false)
+}
+
+// ensureLayoutWithMode creates the per-sandbox directory tree safely using openat2(RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS)
 // and sets ownership on upper/, work/ (uid_base:uid_base) and home/ (uid_base+uid:uid_base+uid).
 // Ancestor directories (sandboxesDir and sandboxes/<id>) use mode 0711 so child userns uid_base
 // can traverse to rootfs when crun marks it MS_PRIVATE without listing peer sandboxes.
-func ensureLayout(sandboxesDir, sandboxID string, uidBase, containerUID uint32) error {
+func ensureLayoutWithMode(sandboxesDir, sandboxID string, uidBase, containerUID uint32, includeWarmDirs bool) error {
 	cleanRoot := filepath.Clean(sandboxesDir)
 	if !filepath.IsAbs(cleanRoot) {
 		return fmt.Errorf("%w: sandboxes dir must be absolute (%q)", ErrInvalidSpec, sandboxesDir)

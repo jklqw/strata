@@ -121,6 +121,8 @@ func RunIO(ctx context.Context, args []string, stdin io.Reader, stdout, stderr i
 		return runSandboxLifecycle(ctx, &opts, subcmd, subArgs, stdout, stderr)
 	case "evict":
 		return runSandboxEvict(ctx, &opts, subArgs, stdout, stderr)
+	case "clone":
+		return runSandboxClone(ctx, &opts, subArgs, stdout, stderr)
 	case "rm", "delete":
 		return runSandboxRemove(ctx, &opts, subArgs, stdout, stderr)
 	case "ports":
@@ -487,6 +489,7 @@ _strata() {
     'resume:Resume (thaw) a paused sandbox'
     'evict:Evict a stopped warm sandbox to cold storage'
     'hydrate:Hydrate a cold sandbox back to warm storage'
+    'clone:Clone a sandbox from a verified checkpoint'
     'shell:Attach an interactive PTY shell to a running sandbox'
     'exec:Execute a command inside a running sandbox'
     'rm:Delete or purge a sandbox'
@@ -505,7 +508,7 @@ compdef _strata strata`)
 		return ExitOK
 	case "fish":
 		_, _ = fmt.Fprintln(stdout, `# fish completion for strata
-complete -c strata -f -n "__fish_use_subcommand" -a "version doctor host image create ls inspect start stop restart pause resume evict hydrate shell exec rm ports logs checkpoint gc usage events completion help"
+complete -c strata -f -n "__fish_use_subcommand" -a "version doctor host image create ls inspect start stop restart pause resume evict hydrate clone shell exec rm ports logs checkpoint gc usage events completion help"
 complete -c strata -f -n "__fish_seen_subcommand_from image" -a "build ls inspect verify rm gc layers"
 complete -c strata -f -n "__fish_seen_subcommand_from checkpoint" -a "create ls inspect restore rm pin unpin label prune"`)
 		return ExitOK
@@ -533,6 +536,7 @@ Commands:
   resume       Thaw a paused sandbox
   evict        Evict a stopped warm sandbox to cold storage after verifying checkpoints
   hydrate      Hydrate a cold sandbox back to warm storage without starting it
+  clone        Clone a sandbox from a verified checkpoint (--name X [--checkpoint ID] [--no-home])
   shell        Open an interactive WebSocket PTY terminal inside a sandbox
   exec         Run a non-interactive command inside a sandbox (<id> -- <cmd...>)
   rm           Delete (--purge to permanently remove data & release IDs) a sandbox

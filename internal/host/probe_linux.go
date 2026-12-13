@@ -23,6 +23,17 @@ import (
 
 const cgroup2SuperMagic = 0x63677270
 
+// ProbeResources reads total host RAM and DataDir filesystem space without creating
+// temporary mounts, directories, or subprocesses (safe for fast admission checks).
+func ProbeResources(cfg *config.Config) (memTotalMB, diskTotalMB, diskFreeMB int64) {
+	if cfg == nil {
+		cfg = config.Default()
+	}
+	memTotalMB = readMemTotalMB()
+	diskTotalMB, diskFreeMB = readDiskMB(nearestExistingDir(cfg.DataDir))
+	return memTotalMB, diskTotalMB, diskFreeMB
+}
+
 // CheckHost probes the local Linux host and returns an evaluated capability Report.
 func CheckHost(ctx context.Context, cfg *config.Config) (Report, error) {
 	if cfg == nil {

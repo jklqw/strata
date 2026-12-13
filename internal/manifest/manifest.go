@@ -188,6 +188,14 @@ type StreamChunkRef struct {
 	Codec        chunker.CompressionCodec `json:"codec"`
 }
 
+// CloneProvenance records the source checkpoint identity inside a cloned manifest Root (ADR-0016).
+type CloneProvenance struct {
+	SourceSandboxID      string `json:"source_sandbox_id"`
+	SourceCheckpointID   string `json:"source_checkpoint_id"`
+	SourceSeq            uint64 `json:"source_seq"`
+	SourceManifestSHA256 string `json:"source_manifest_sha256"`
+}
+
 // Root is the small authenticated header record listing all manifest stream chunks
 // and checkpoint integrity metadata.
 type Root struct {
@@ -197,6 +205,7 @@ type Root struct {
 	Kind               ScopeKind        `json:"kind"`
 	Seq                uint64           `json:"seq"`
 	ParentManifestHash string           `json:"parent_manifest_hash,omitempty"`
+	ClonedFrom         *CloneProvenance `json:"cloned_from,omitempty"`
 	CreatedAt          time.Time        `json:"created_at"`
 	TreeSummaryHash    string           `json:"tree_summary_hash"`
 	BaseImageDigest    string           `json:"base_image_digest,omitempty"`
@@ -434,6 +443,7 @@ type WriterConfig struct {
 	Kind               ScopeKind
 	Seq                uint64
 	ParentManifestHash string
+	ClonedFrom         *CloneProvenance
 	CreatedAt          time.Time
 	BaseImageDigest    string
 	Layers             []string
@@ -597,6 +607,12 @@ func (w *Writer) Finalize(ctx context.Context) (Root, []byte, string, string, er
 	layersCopy := make([]string, len(w.cfg.Layers))
 	copy(layersCopy, w.cfg.Layers)
 
+	var clonedFrom *CloneProvenance
+	if w.cfg.ClonedFrom != nil {
+		cp := *w.cfg.ClonedFrom
+		clonedFrom = &cp
+	}
+
 	root := Root{
 		Version:            FormatVersion,
 		SandboxID:          w.cfg.SandboxID,
@@ -604,6 +620,7 @@ func (w *Writer) Finalize(ctx context.Context) (Root, []byte, string, string, er
 		Kind:               w.cfg.Kind,
 		Seq:                w.cfg.Seq,
 		ParentManifestHash: w.cfg.ParentManifestHash,
+		ClonedFrom:         clonedFrom,
 		CreatedAt:          w.cfg.CreatedAt,
 		TreeSummaryHash:    hex.EncodeToString(w.treeHasher.Sum(nil)),
 		BaseImageDigest:    w.cfg.BaseImageDigest,
@@ -736,6 +753,20 @@ func validateRoot(root *Root, ownerID, sandboxID string, kind ScopeKind) error {
 	if root.ParentManifestHash != "" {
 		if err := blobstore.ValidateBlobID(root.ParentManifestHash); err != nil {
 			return fmt.Errorf("%w: invalid parent_manifest_hash: %w", ErrInvalidManifest, err)
+		}
+	}
+	if root.ClonedFrom != nil {
+		if err := validateIDToken(root.ClonedFrom.SourceSandboxID); err != nil {
+			return fmt.Errorf("%w: invalid cloned_from.source_sandbox_id: %w", ErrInvalidManifest, err)
+		}
+		if err := validateIDToken(root.ClonedFrom.SourceCheckpointID); err != nil {
+			return fmt.Errorf("%w: invalid cloned_from.source_checkpoint_id: %w", ErrInvalidManifest, err)
+		}
+		if root.ClonedFrom.SourceSeq == 0 {
+			return fmt.Errorf("%w: cloned_from.source_seq must be >= 1", ErrInvalidManifest)
+		}
+		if err := blobstore.ValidateBlobID(root.ClonedFrom.SourceManifestSHA256); err != nil {
+			return fmt.Errorf("%w: invalid cloned_from.source_manifest_sha256: %w", ErrInvalidManifest, err)
 		}
 	}
 	if err := blobstore.ValidateBlobID(root.TreeSummaryHash); err != nil {

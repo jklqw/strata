@@ -87,6 +87,7 @@ type ControllerOptions struct {
 	Checkpoints       CheckpointManager
 	Restorer          RestoreManager
 	PostStopHook      PostStopHook
+	CloneHandler      func(w http.ResponseWriter, r *http.Request, sandboxID string)
 	EvictTrashMinutes int
 	Now               func() time.Time
 
@@ -113,6 +114,7 @@ type Controller struct {
 	checkpoints       CheckpointManager
 	restorer          RestoreManager
 	postStopHook      PostStopHook
+	cloneHandler      func(w http.ResponseWriter, r *http.Request, sandboxID string)
 	fileIndex         *snapshot.FileIndexStore
 	evictTrashMinutes int
 	now               func() time.Time
@@ -169,6 +171,7 @@ func NewController(opts ControllerOptions) (*Controller, error) {
 		checkpoints:       opts.Checkpoints,
 		restorer:          opts.Restorer,
 		postStopHook:      postStopHook,
+		cloneHandler:      opts.CloneHandler,
 		fileIndex:         fi,
 		evictTrashMinutes: trashMin,
 		now:               opts.Now,
@@ -1211,6 +1214,13 @@ func (c *Controller) HandleLifecycle(w http.ResponseWriter, r *http.Request, san
 		sb, err = c.Evict(r.Context(), sandboxID, opts)
 	case "hydrate":
 		sb, err = c.Hydrate(r.Context(), sandboxID)
+	case "clone":
+		if c.cloneHandler == nil {
+			api.WriteError(w, r, http.StatusServiceUnavailable, "clone_unavailable", "clone service is not configured", nil)
+			return
+		}
+		c.cloneHandler(w, r, sandboxID)
+		return
 	default:
 		api.WriteError(w, r, http.StatusNotImplemented, "not_implemented", "lifecycle action not yet wired", map[string]string{
 			"action": action,

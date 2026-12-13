@@ -1067,3 +1067,220 @@ func cloneStringMap(m map[string]string) map[string]string {
 	}
 	return out
 }
+
+// CloneAllocations captures host resources reserved for a cold cloned sandbox prior to SQLite commit.
+type CloneAllocations struct {
+	SandboxID  string
+	SlotPtr    *int64
+	UIDBase    uint32
+	IPAddr     string
+	ProjIDSys  uint32
+	ProjIDHome uint32
+	NeedUserns bool
+	NeedQuota  bool
+}
+
+// ValidateHooksWithPolicy validates hook URLs/secret_ref and invokes the daemon's configured HookValidator if set.
+func (m *Manager) ValidateHooksWithPolicy(h Hooks) error {
+	if err := ValidateHooks(h); err != nil {
+		return err
+	}
+	if m.hookValidator != nil {
+		return m.hookValidator(h)
+	}
+	return nil
+}
+
+// ValidateLimitsForCreate merges optional limit overrides against host defaults and enforces host maxima.
+func (m *Manager) ValidateLimitsForCreate(override *Limits) (Limits, error) {
+	limits := DefaultLimits(m.cfg.Limits.Max)
+	if override != nil {
+		return ValidateLimits(*override, m.cfg.Limits.Max)
+	}
+	return limits, nil
+}
+
+// CountActiveSandboxes returns the number of non-deleted sandboxes on this host.
+func (m *Manager) CountActiveSandboxes(ctx context.Context) (int, error) {
+	var cnt int
+	if err := m.db.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM sandboxes WHERE deleted_at IS NULL`).Scan(&cnt); err != nil {
+		return 0, err
+	}
+	return cnt, nil
+}
+
+// AllocateCloneTargetID generates a new unique sandbox ID for an upcoming clone.
+func (m *Manager) AllocateCloneTargetID() (string, error) {
+	return newSandboxID()
+}
+
+// AllocateCloneHostResources allocates userns, IPAM, and dual quota IDs for sbID without creating a DB row.
+func (m *Manager) AllocateCloneHostResources(ctx context.Context, sbID string) (*CloneAllocations, error) {
+	if err := ValidateID(sbID); err != nil {
+		return nil, err
+	}
+	alloc := &CloneAllocations{SandboxID: sbID}
+	if m.userns != nil {
+		slot, base, err := m.userns.Allocate(ctx, sbID)
+		if err != nil {
+			return nil, fmt.Errorf("allocate clone userns range: %w", err)
+		}
+		alloc.SlotPtr = &slot
+		alloc.UIDBase = base
+		alloc.NeedUserns = true
+	}
+	if m.ipam != nil {
+		ip, err := m.ipam.AllocateIP(ctx, sbID)
+		if err != nil {
+			m.ReleaseCloneHostResources(context.WithoutCancel(ctx), alloc)
+			return nil, fmt.Errorf("allocate clone IP: %w", err)
+		}
+		alloc.IPAddr = ip
+	}
+	if m.quota != nil {
+		sysID, homeID, err := m.quota.Allocate(ctx, sbID)
+		if err != nil {
+			m.ReleaseCloneHostResources(context.WithoutCancel(ctx), alloc)
+			return nil, fmt.Errorf("allocate clone quota project ids: %w", err)
+		}
+		alloc.ProjIDSys = sysID
+		alloc.ProjIDHome = homeID
+		alloc.NeedQuota = true
+	}
+	return alloc, nil
+}
+
+// ReleaseCloneHostResources cleanly releases userns, IPAM, and quota allocations for sbID.
+func (m *Manager) ReleaseCloneHostResources(ctx context.Context, alloc *CloneAllocations) {
+	if alloc == nil {
+		return
+	}
+	if alloc.SandboxID == "" {
+		return
+	}
+	if alloc.NeedQuota && m.quota != nil {
+		_ = m.quota.Release(ctx, alloc.SandboxID)
+	}
+	if alloc.IPAddr != "" && m.ipam != nil {
+		_ = m.ipam.ReleaseIP(ctx, alloc.SandboxID)
+	}
+	if alloc.NeedUserns && m.userns != nil {
+		_ = m.userns.Release(ctx, alloc.SandboxID)
+	}
+}
+
+// ReleaseCloneTargetByID releases any userns, IPAM, quota, and directories owned by a rolled-back clone sandbox ID.
+func (m *Manager) ReleaseCloneTargetByID(ctx context.Context, sbID string) {
+	if sbID == "" {
+		return
+	}
+	if m.quota != nil {
+		_ = m.quota.Release(ctx, sbID)
+	}
+	if m.ipam != nil {
+		_ = m.ipam.ReleaseIP(ctx, sbID)
+	}
+	if m.userns != nil {
+		_ = m.userns.Release(ctx, sbID)
+	}
+	_ = removeSandboxDir(m.cfg.SandboxesDir(), sbID)
+}
+
+// InsertColdCloneTx persists a cloned cold sandbox row inside an existing SQLite transaction.
+func (m *Manager) InsertColdCloneTx(ctx context.Context, tx *sql.Tx, sb *Sandbox, alloc *CloneAllocations) error {
+	if sb == nil || alloc == nil {
+		return errors.New("sandbox and allocations are required")
+	}
+	now := time.Now().UTC()
+	nowNS := now.UnixNano()
+	sb.CreatedAt = now
+	sb.UpdatedAt = now
+	sb.State = StateCold
+
+	var dup int
+	if err := tx.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM sandboxes WHERE owner_id = ? AND name = ? AND deleted_at IS NULL`,
+		sb.OwnerID, sb.Name,
+	).Scan(&dup); err != nil {
+		return err
+	}
+	if dup > 0 {
+		return fmt.Errorf("%w: owner %q already has active sandbox %q", ErrAlreadyExists, sb.OwnerID, sb.Name)
+	}
+
+	projSys := alloc.ProjIDSys
+	projHome := alloc.ProjIDHome
+	if !alloc.NeedQuota {
+		var maxProj int64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(MAX(proj_id_sys, proj_id_home)), 0) FROM sandboxes`).Scan(&maxProj); err != nil {
+			return err
+		}
+		baseProj := max(int64(m.cfg.Quota.ProjIDBase), 10000)
+		nextProj := max(maxProj+1, baseProj)
+		projSys = uint32(nextProj)      // #nosec G115 -- monotonic quota proj id
+		projHome = uint32(nextProj + 1) // #nosec G115 -- monotonic quota proj id
+	}
+	slotPtr := alloc.SlotPtr
+	uidBase := alloc.UIDBase
+	if !alloc.NeedUserns {
+		var maxSlot sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT MAX(userns_slot) FROM sandboxes WHERE userns_slot IS NOT NULL`).Scan(&maxSlot); err != nil {
+			return err
+		}
+		var slotVal int64
+		if maxSlot.Valid {
+			slotVal = maxSlot.Int64 + 1
+		}
+		slotPtr = &slotVal
+		poolBase := m.cfg.Userns.Pool.Base
+		poolSize := m.cfg.Userns.Pool.Size
+		if poolBase == 0 {
+			poolBase = 200000
+		}
+		if poolSize == 0 {
+			poolSize = 65536
+		}
+		uidBase = poolBase + uint32(slotVal)*poolSize // #nosec G115 -- bounded slot
+	}
+	sb.UsernsSlot = slotPtr
+	sb.UsernsUIDBase = uidBase
+	sb.ProjIDSys = projSys
+	sb.ProjIDHome = projHome
+	sb.IPAddr = alloc.IPAddr
+
+	tcJSON, _ := json.Marshal(nonNilSlice(sb.Toolchains))
+	limitsJSON, _ := json.Marshal(sb.Limits)
+	idleJSON, _ := json.Marshal(sb.IdlePolicy)
+	cpPolicyJSON, _ := json.Marshal(sb.CheckpointPolicy)
+	envJSON, _ := json.Marshal(nonNilMap(sb.Env))
+	hooksJSON, _ := json.Marshal(sb.Hooks)
+	ka := 0
+	if sb.KeepAlive {
+		ka = 1
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO sandboxes (
+			id, owner_id, name, username, uid, image, toolchains_json,
+			limits_json, idle_policy_json, checkpoint_policy_json, env_json, hooks_json,
+			state, userns_slot, userns_uid_base, proj_id_sys, proj_id_home,
+			ip_addr, keep_alive, last_checkpoint_id, created_at, updated_at, deleted_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+		sb.ID, sb.OwnerID, sb.Name, sb.Username, sb.UID, sb.Image, string(tcJSON),
+		string(limitsJSON), string(idleJSON), string(cpPolicyJSON), string(envJSON), string(hooksJSON),
+		string(StateCold), *slotPtr, uidBase, projSys, projHome,
+		sb.IPAddr, ka, sb.LastCheckpointID, nowNS, nowNS,
+	); err != nil {
+		return fmt.Errorf("insert cloned sandbox: %w", err)
+	}
+	return nil
+}
+
+// FinalizeColdCloneLayout creates minimal cold directories (etc/logs/rootfs/bundle) and spec/state files for a committed clone.
+func (m *Manager) FinalizeColdCloneLayout(sb *Sandbox) error {
+	if err := ensureColdLayout(m.cfg.SandboxesDir(), sb.ID); err != nil {
+		return fmt.Errorf("create cold clone layout: %w", err)
+	}
+	return m.syncDiskFiles(sb)
+}

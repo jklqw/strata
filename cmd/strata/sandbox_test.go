@@ -95,8 +95,34 @@ func TestCLISandboxCommandsAgainstFakeServer(t *testing.T) {
 				}
 			}
 			cp.State = "cold"
+		case "clone":
+			var creq client.CloneSandboxRequest
+			if err := json.NewDecoder(r.Body).Decode(&creq); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if creq.Name == "" || creq.IncludeHome == nil || *creq.IncludeHome {
+				http.Error(w, "unexpected clone payload", http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(client.CheckpointJobResponse{
+				JobID: "job_clone1",
+				Job:   client.Job{ID: "job_clone1", Status: "queued"},
+			})
+			return
 		}
 		_ = json.NewEncoder(w).Encode(cp)
+	})
+	mux.HandleFunc("GET /v1/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		resBytes, _ := json.Marshal(client.CloneSandboxResult{
+			Sandbox: &client.Sandbox{ID: "sbx_cloned1", Name: "cloned-box", State: "cold"},
+		})
+		_ = json.NewEncoder(w).Encode(client.Job{
+			ID:     r.PathValue("id"),
+			Status: "completed",
+			Result: resBytes,
+		})
 	})
 	mux.HandleFunc("DELETE /v1/sandboxes/{id}", func(w http.ResponseWriter, r *http.Request) {
 		lastPurge = r.URL.Query().Get("purge") == "true"
@@ -232,6 +258,12 @@ func TestCLISandboxCommandsAgainstFakeServer(t *testing.T) {
 		}
 
 		var out, errBuf bytes.Buffer
+		if c := Run(t.Context(), []string{"--host", ts.URL, "clone", "--name", "cloned-box", "--no-home", sb.ID}, &out, &errBuf); c != ExitOK || !strings.Contains(out.String(), "sbx_cloned1") {
+			t.Fatalf("clone code=%d out=%s err=%s", c, out.String(), errBuf.String())
+		}
+
+		out.Reset()
+		errBuf.Reset()
 		if c := Run(t.Context(), []string{"--host", ts.URL, "ports", sb.ID}, &out, &errBuf); c != ExitOK || !strings.Contains(out.String(), "8080") {
 			t.Fatalf("ports code=%d out=%s err=%s", c, out.String(), errBuf.String())
 		}

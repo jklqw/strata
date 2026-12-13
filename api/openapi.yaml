@@ -715,6 +715,42 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /v1/sandboxes/{id}:clone:
+    post:
+      summary: Clone a sandbox from a committed same-owner checkpoint (cold target)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CloneSandboxRequest"
+      responses:
+        "202":
+          description: Clone job queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckpointJobResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          description: Cross-owner clone rejected
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
   /v1/sandboxes/{id}/exec:
     post:
       summary: Execute a non-interactive command inside a running sandbox and stream stdout/stderr/exit
@@ -2179,6 +2215,31 @@ components:
         deleted_at:
           type: string
           format: date-time
+
+    CloneSandboxRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+      properties:
+        owner_id:
+          type: string
+          description: Optional owner check; cross-owner clones are refused in v0.1.
+        name:
+          type: string
+        checkpoint_id:
+          type: string
+        include_home:
+          type: boolean
+        include_system:
+          type: boolean
+        username:
+          type: string
+          description: Optional username parity check; must match source sandbox username.
+        limits:
+          $ref: "#/components/schemas/SandboxLimits"
+        hooks:
+          $ref: "#/components/schemas/SandboxHooks"
 
     ExecRequest:
       type: object

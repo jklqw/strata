@@ -19,3 +19,4 @@ All architectural decisions established or confirmed during **Phase S0** ([`docs
 | [ADR-0013](0013-blob-format-v2-aad-hardening.md) | Blob format v2 (`STRB v2`) with length-prefixed `key_id` and header-authenticated AAD | Accepted | `S050` (`internal/crypto`) |
 | [ADR-0014](0014-manifest-xattr-allowlist.md) | Checkpoint manifest xattr allow-list (`user.*`, `trusted.overlay.opaque`), drop `security.capability`, preserve `07777` modes | Accepted | `S053` (`internal/manifest`) |
 | [ADR-0015](0015-restore-staging-quota-and-atomic-swap.md) | Same-FS `projid=0` restore staging, `RENAME_EXCHANGE` swap, pre-label old removal, and stopped precondition | Accepted | `S056` (`internal/restore`) |
+| [ADR-0016](0016-clone-checkpoint-reseal.md) | Same-owner sandbox clone via manifest re-seal (`seq=1`), zero data-chunk copy, in-flight GC lock, and cold hydrate start | Accepted | `S061` (`internal/clone`) |

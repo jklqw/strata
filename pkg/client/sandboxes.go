@@ -228,6 +228,42 @@ func (c *Client) HydrateSandbox(ctx context.Context, id string) (*Sandbox, error
 	return &out, nil
 }
 
+// CloneSandboxRequest configures POST /v1/sandboxes/{id}:clone.
+type CloneSandboxRequest struct {
+	OwnerID       string         `json:"owner_id,omitempty"`
+	Name          string         `json:"name"`
+	CheckpointID  string         `json:"checkpoint_id,omitempty"`
+	IncludeHome   *bool          `json:"include_home,omitempty"`
+	IncludeSystem *bool          `json:"include_system,omitempty"`
+	Username      string         `json:"username,omitempty"`
+	Limits        *SandboxLimits `json:"limits,omitempty"`
+	Hooks         *SandboxHooks  `json:"hooks,omitempty"`
+}
+
+// CloneSandboxResult matches jobs.result_json when a clone job finishes.
+type CloneSandboxResult struct {
+	Sandbox            *Sandbox `json:"sandbox"`
+	SourceSandboxID    string   `json:"source_sandbox_id"`
+	SystemCheckpointID string   `json:"system_checkpoint_id,omitempty"`
+	HomeCheckpointID   string   `json:"home_checkpoint_id,omitempty"`
+	DataChunksReused   int      `json:"data_chunks_reused"`
+	ManifestBytesNew   int64    `json:"manifest_bytes_new"`
+}
+
+// CloneSandbox queues POST /v1/sandboxes/{id}:clone and returns the accepted job handle.
+func (c *Client) CloneSandbox(ctx context.Context, id string, req CloneSandboxRequest, idempotencyKey string) (CheckpointJobResponse, error) {
+	if strings.TrimSpace(id) == "" {
+		return CheckpointJobResponse{}, fmt.Errorf("sandbox id must not be empty")
+	}
+	var hdrs map[string]string
+	if strings.TrimSpace(idempotencyKey) != "" {
+		hdrs = map[string]string{"Idempotency-Key": strings.TrimSpace(idempotencyKey)}
+	}
+	var out CheckpointJobResponse
+	err := c.DoJSONWithHeaders(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+":clone", req, &out, hdrs)
+	return out, err
+}
+
 // ExecRequest parameterizes POST /v1/sandboxes/{id}/exec.
 type ExecRequest struct {
 	Cmd      []string          `json:"cmd"`

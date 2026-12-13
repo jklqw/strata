@@ -325,7 +325,12 @@ func (c *Controller) hydrateLocked(ctx context.Context, sandboxID string) (*sand
 		return nil, fmt.Errorf("%w: checkpoint/restore service unavailable for hydration", sandbox.ErrConflict)
 	}
 
-	sysCkpt, homeCkpt, err := c.findLatestScopeCheckpoints(ctx, sb.ID)
+	var (
+		hasSys  bool
+		hasHome bool
+	)
+	var sysCkpt, homeCkpt checkpoint.Checkpoint
+	sysCkpt, homeCkpt, hasSys, hasHome, err = c.findHydratableScopeCheckpoints(ctx, sb.ID)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", sandbox.ErrConflict, err)
 	}
@@ -356,20 +361,24 @@ func (c *Controller) hydrateLocked(ctx context.Context, sandboxID string) (*sand
 		return cleanupAndRevertCold(fmt.Errorf("hydrate prepare local dirs: %w", err))
 	}
 
-	c.emitHydrateProgress(ctx, sb, 5, "hydrating system diff")
-	if err := c.fault("hydrate.before_system", sb.ID); err != nil {
-		return cleanupAndRevertCold(err)
-	}
-	if _, err := c.restorer.HydrateCheckpoint(ctx, sb.ID, sysCkpt.ID); err != nil {
-		return cleanupAndRevertCold(fmt.Errorf("hydrate system checkpoint %s: %w", sysCkpt.ID, err))
+	if hasSys {
+		c.emitHydrateProgress(ctx, sb, 5, "hydrating system diff")
+		if err := c.fault("hydrate.before_system", sb.ID); err != nil {
+			return cleanupAndRevertCold(err)
+		}
+		if _, err := c.restorer.HydrateCheckpoint(ctx, sb.ID, sysCkpt.ID); err != nil {
+			return cleanupAndRevertCold(fmt.Errorf("hydrate system checkpoint %s: %w", sysCkpt.ID, err))
+		}
 	}
 
-	c.emitHydrateProgress(ctx, sb, 55, "hydrating home directory")
-	if err := c.fault("hydrate.after_system", sb.ID); err != nil {
-		return cleanupAndRevertCold(err)
-	}
-	if _, err := c.restorer.HydrateCheckpoint(ctx, sb.ID, homeCkpt.ID); err != nil {
-		return cleanupAndRevertCold(fmt.Errorf("hydrate home checkpoint %s: %w", homeCkpt.ID, err))
+	if hasHome {
+		c.emitHydrateProgress(ctx, sb, 55, "hydrating home directory")
+		if err := c.fault("hydrate.after_system", sb.ID); err != nil {
+			return cleanupAndRevertCold(err)
+		}
+		if _, err := c.restorer.HydrateCheckpoint(ctx, sb.ID, homeCkpt.ID); err != nil {
+			return cleanupAndRevertCold(fmt.Errorf("hydrate home checkpoint %s: %w", homeCkpt.ID, err))
+		}
 	}
 
 	if err := c.fault("hydrate.after_home", sb.ID); err != nil {
@@ -566,7 +575,7 @@ func (c *Controller) ensureNoActiveSandboxJobs(ctx context.Context, sandboxID st
 		ctx,
 		`SELECT COUNT(*) FROM jobs
 		 WHERE sandbox_id = ? AND status IN ('queued', 'running')
-		   AND kind IN ('checkpoint.create', 'checkpoint.restore', 'sandbox.evict', 'sandbox.hydrate')`,
+		   AND kind IN ('checkpoint.create', 'checkpoint.restore', 'sandbox.evict', 'sandbox.hydrate', 'sandbox.clone')`,
 		sandboxID,
 	).Scan(&cnt); err != nil {
 		return err
@@ -598,11 +607,21 @@ func (c *Controller) ensureNoActiveSandboxJobs(ctx context.Context, sandboxID st
 }
 
 func (c *Controller) findLatestScopeCheckpoints(ctx context.Context, sandboxID string) (sysCkpt, homeCkpt checkpoint.Checkpoint, err error) {
-	all, err := c.checkpoints.List(ctx, sandboxID, "")
+	sysCkpt, homeCkpt, hasSys, hasHome, err := c.findHydratableScopeCheckpoints(ctx, sandboxID)
 	if err != nil {
 		return checkpoint.Checkpoint{}, checkpoint.Checkpoint{}, err
 	}
-	var hasSys, hasHome bool
+	if !hasSys || !hasHome {
+		return checkpoint.Checkpoint{}, checkpoint.Checkpoint{}, fmt.Errorf("no checkpoint covering both system and home scopes")
+	}
+	return sysCkpt, homeCkpt, nil
+}
+
+func (c *Controller) findHydratableScopeCheckpoints(ctx context.Context, sandboxID string) (sysCkpt, homeCkpt checkpoint.Checkpoint, hasSys, hasHome bool, err error) {
+	all, err := c.checkpoints.List(ctx, sandboxID, "")
+	if err != nil {
+		return checkpoint.Checkpoint{}, checkpoint.Checkpoint{}, false, false, err
+	}
 	for _, cp := range all {
 		if cp.Status != "completed" {
 			continue
@@ -620,10 +639,10 @@ func (c *Controller) findLatestScopeCheckpoints(ctx context.Context, sandboxID s
 			}
 		}
 	}
-	if !hasSys || !hasHome {
-		return checkpoint.Checkpoint{}, checkpoint.Checkpoint{}, fmt.Errorf("no checkpoint covering both system and home scopes")
+	if !hasSys && !hasHome {
+		return checkpoint.Checkpoint{}, checkpoint.Checkpoint{}, false, false, fmt.Errorf("no completed checkpoint found for hydration")
 	}
-	return sysCkpt, homeCkpt, nil
+	return sysCkpt, homeCkpt, hasSys, hasHome, nil
 }
 
 func (c *Controller) resolveCurrentEvictCheckpoints(ctx context.Context, sb *sandbox.Sandbox, sbDir string) (sysCkpt, homeCkpt checkpoint.Checkpoint, err error) {

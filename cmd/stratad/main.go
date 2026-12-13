@@ -19,6 +19,7 @@ import (
 	"github.com/jklqw/strata/internal/cgroup"
 	"github.com/jklqw/strata/internal/checkpoint"
 	"github.com/jklqw/strata/internal/chunker"
+	"github.com/jklqw/strata/internal/clone"
 	"github.com/jklqw/strata/internal/config"
 	"github.com/jklqw/strata/internal/crypto"
 	"github.com/jklqw/strata/internal/events"
@@ -305,6 +306,27 @@ func run(args []string) error {
 	}
 	restoreSvc.RegisterJobHandlers(runner)
 
+	cloneSvc, err := clone.NewService(clone.Options{
+		DB:              st,
+		Config:          cfg,
+		BlobStore:       blobStore,
+		KeyProviderFunc: keyHolder.Get,
+		Sandboxes:       sbxMgr,
+		OwnerLocker:     ownerLocks,
+		Bus:             bus,
+		Runner:          runner,
+		Cipher:          cipherID,
+		ZstdLevel:       cfg.Checkpoint.ZstdLevel,
+		Logger:          logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init clone service: %w", err)
+	}
+	if recErr := cloneSvc.Reconcile(ctx); recErr != nil {
+		logger.Warn("startup clone reconcile reported errors", slog.String("error", recErr.Error()))
+	}
+	cloneSvc.RegisterJobHandlers(runner)
+
 	rtRoot := cfg.Runtime.Root
 	if rtRoot == "" {
 		rtRoot = filepath.Join(cfg.DataDir, "runtime", cfg.Runtime.Driver)
@@ -346,6 +368,7 @@ func run(args []string) error {
 		Hooks:             hooksSvc,
 		Checkpoints:       ckptSvc,
 		Restorer:          restoreSvc,
+		CloneHandler:      cloneSvc.HandleAction,
 		EvictTrashMinutes: cfg.Checkpoint.EvictTrashMinutes,
 	})
 	if err != nil {

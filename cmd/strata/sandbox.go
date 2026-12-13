@@ -363,6 +363,115 @@ func runSandboxEvict(ctx context.Context, opts *globalOpts, args []string, stdou
 	return ExitOK
 }
 
+func runSandboxClone(ctx context.Context, opts *globalOpts, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("strata clone", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	bindGlobalFlags(fs, opts)
+
+	name := fs.String("name", "", "cloned sandbox name (required)")
+	owner := fs.String("owner", "", "optional owner ID guard (cross-owner refused)")
+	checkpointID := fs.String("checkpoint", "", "specific source checkpoint ID (defaults to latest)")
+	username := fs.String("username", "", "optional username parity check")
+	noHome := fs.Bool("no-home", false, "omit home directory checkpoint from clone")
+	noSystem := fs.Bool("no-system", false, "omit system diff checkpoint from clone")
+	memMB := fs.Int64("memory-mb", 0, "override memory limit in MiB")
+	cpuMillis := fs.Int64("cpu-millis", 0, "override CPU quota in millicores")
+	pids := fs.Int64("pids", 0, "override max PIDs")
+	diskMB := fs.Int64("disk-mb", 0, "override disk quota in MiB")
+	idemKey := fs.String("idempotency-key", "", "optional idempotency key")
+	wait := fs.Bool("wait", true, "wait for asynchronous clone job completion")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if !validateOutput(opts, stderr) {
+		return ExitUsage
+	}
+	if len(fs.Args()) != 1 || strings.TrimSpace(*name) == "" {
+		_, _ = fmt.Fprintln(stderr, "usage: strata clone --name <new-name> [--checkpoint ID] [--no-home] [--no-system] [--wait] <source-sandbox-id>")
+		return ExitUsage
+	}
+	if *noHome && *noSystem {
+		_, _ = fmt.Fprintln(stderr, "strata clone: --no-home and --no-system cannot both be set")
+		return ExitUsage
+	}
+	srcID := strings.TrimSpace(fs.Args()[0])
+
+	req := client.CloneSandboxRequest{
+		OwnerID:      strings.TrimSpace(*owner),
+		Name:         strings.TrimSpace(*name),
+		CheckpointID: strings.TrimSpace(*checkpointID),
+		Username:     strings.TrimSpace(*username),
+	}
+	if *noHome {
+		f := false
+		req.IncludeHome = &f
+	}
+	if *noSystem {
+		f := false
+		req.IncludeSystem = &f
+	}
+	if *memMB > 0 || *cpuMillis > 0 || *pids > 0 || *diskMB > 0 {
+		req.Limits = &client.SandboxLimits{
+			MemoryMB:  *memMB,
+			CPUMillis: *cpuMillis,
+			PIDs:      *pids,
+			DiskMB:    *diskMB,
+		}
+	}
+
+	cl, err := newClient(opts)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata clone: %v\n", err)
+		return ExitErr
+	}
+	submitted, err := cl.CloneSandbox(ctx, srcID, req, strings.TrimSpace(*idemKey))
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata clone: %v\n", err)
+		return exitCodeForError(err)
+	}
+	if !*wait {
+		if opts.output == "json" {
+			_ = json.NewEncoder(stdout).Encode(submitted)
+			return ExitOK
+		}
+		_, _ = fmt.Fprintf(stdout, "Queued clone job %s (status=%s)\n", submitted.JobID, submitted.Job.Status)
+		return ExitOK
+	}
+
+	job, err := cl.WaitJob(ctx, submitted.JobID, 0, func(j client.Job) {
+		if opts.output != "json" && j.ProgressMsg != "" {
+			_, _ = fmt.Fprintf(stderr, "[%3d%%] %s\n", j.ProgressPct, j.ProgressMsg)
+		}
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata clone: wait job %s: %v\n", submitted.JobID, err)
+		return exitCodeForError(err)
+	}
+	if job.Status != "completed" {
+		_, _ = fmt.Fprintf(stderr, "strata clone: job %s %s: %s\n", job.ID, job.Status, job.ErrorMsg)
+		return ExitErr
+	}
+	if opts.output == "json" {
+		if len(job.Result) > 0 {
+			_, _ = fmt.Fprintln(stdout, string(job.Result))
+		} else {
+			_ = json.NewEncoder(stdout).Encode(job)
+		}
+		return ExitOK
+	}
+	var res client.CloneSandboxResult
+	if err := json.Unmarshal(job.Result, &res); err != nil || res.Sandbox == nil {
+		_, _ = fmt.Fprintf(stdout, "Clone job %s completed\n", job.ID)
+		return ExitOK
+	}
+	printSandboxSummary(stdout, res.Sandbox)
+	return ExitOK
+}
+
 func runSandboxRemove(ctx context.Context, opts *globalOpts, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("strata rm", flag.ContinueOnError)
 	fs.SetOutput(stderr)

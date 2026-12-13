@@ -8,8 +8,20 @@ import (
 )
 
 func ensureLayout(sandboxesDir, sandboxID string, _, _ uint32) error {
+	return ensureLayoutWithMode(sandboxesDir, sandboxID, 0, 0, true)
+}
+
+func ensureColdLayout(sandboxesDir, sandboxID string) error {
+	return ensureLayoutWithMode(sandboxesDir, sandboxID, 0, 0, false)
+}
+
+func ensureLayoutWithMode(sandboxesDir, sandboxID string, _, _ uint32, includeWarmDirs bool) error {
 	base := filepath.Join(filepath.Clean(sandboxesDir), sandboxID)
-	for _, d := range []string{"upper", "work", "home", "rootfs", "idmap", "bundle", "etc", "logs"} {
+	dirs := []string{"rootfs", "idmap", "bundle", "etc", "logs"}
+	if includeWarmDirs {
+		dirs = append([]string{"upper", "work", "home"}, dirs...)
+	}
+	for _, d := range dirs {
 		if err := os.MkdirAll(filepath.Join(base, d), 0o755); err != nil {
 			return err
 		}
