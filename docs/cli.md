@@ -47,6 +47,9 @@ See [`docs/runtime.md`](runtime.md), [`docs/networking.md`](networking.md), [`do
 | `strata ports <id>` | Discovers listening TCP/TCP6 ports inside the sandbox network namespace (`GET /v1/sandboxes/{id}/ports`). |
 | `strata logs [--tail N] [--since SPEC] [-f\|--follow] <id>` | Queries or streams redacted sandbox console logs (`GET /v1/sandboxes/{id}/logs`). |
 | `strata rm [--purge] <id>` | Soft-deletes a sandbox (`delete` alias), or hard-purges directories and releases IP/userns/quota IDs (`--purge`). |
+| `strata checkpoint create [--scope system\|home\|both] [--mode live\|consistent] [--label L] [--force-rehash] [--full-verify] [--exclude P]... [--wait] <sandbox-id>` | Creates encrypted, deduplicated checkpoint(s) (`POST /v1/sandboxes/{id}/checkpoints`). |
+| `strata checkpoint ls [--scope system\|home] <sandbox-id>` | Lists committed checkpoints for a sandbox (`GET /v1/sandboxes/{id}/checkpoints`). |
+| `strata checkpoint inspect <sandbox-id> <checkpoint-id>` | Displays checkpoint manifest digest, sequence number, tree summary hash, and storage metrics (`GET /v1/sandboxes/{id}/checkpoints/{cid}`). |
 
 ## Exit Codes
 

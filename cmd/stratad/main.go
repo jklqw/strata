@@ -10,12 +10,17 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/jklqw/strata/internal/api"
+	"github.com/jklqw/strata/internal/blobstore"
 	"github.com/jklqw/strata/internal/cgroup"
+	"github.com/jklqw/strata/internal/checkpoint"
+	"github.com/jklqw/strata/internal/chunker"
 	"github.com/jklqw/strata/internal/config"
+	"github.com/jklqw/strata/internal/crypto"
 	"github.com/jklqw/strata/internal/events"
 	strataexec "github.com/jklqw/strata/internal/exec"
 	stratahome "github.com/jklqw/strata/internal/home"
@@ -23,6 +28,7 @@ import (
 	"github.com/jklqw/strata/internal/imagebuild"
 	"github.com/jklqw/strata/internal/images"
 	"github.com/jklqw/strata/internal/jobs"
+	"github.com/jklqw/strata/internal/keys"
 	"github.com/jklqw/strata/internal/layers"
 	"github.com/jklqw/strata/internal/log"
 	stratalogs "github.com/jklqw/strata/internal/logs"
@@ -253,6 +259,20 @@ func run(args []string) error {
 	rtCtrl.RunReconcileLoop(ctx, 30*time.Second)
 	quotaMgr.StartLoop(ctx)
 
+	blobStore, closeBlobs, err := initBlobStore(cfg)
+	if err != nil {
+		return fmt.Errorf("init blob store: %w", err)
+	}
+	defer func() { _ = closeBlobs() }()
+
+	keyHolder := newLazyKeyProvider(cfg)
+	defer func() { _ = keyHolder.Close() }()
+
+	cipherID, err := crypto.ParseCipherName(cfg.Crypto.Cipher)
+	if err != nil {
+		return fmt.Errorf("parse crypto cipher: %w", err)
+	}
+
 	runner, err := jobs.NewRunner(jobs.RunnerOptions{
 		Store:   st,
 		Bus:     bus,
@@ -263,6 +283,32 @@ func run(args []string) error {
 		return fmt.Errorf("init job runner: %w", err)
 	}
 	imagebuild.RegisterJobHandlers(runner, builder)
+
+	ckptSvc, err := checkpoint.NewService(checkpoint.Options{
+		DB:              st,
+		BlobStore:       blobStore,
+		KeyProviderFunc: keyHolder.Get,
+		Sandboxes:       sbxMgr,
+		Images:          imageReg,
+		Freezer:         cgMgr,
+		Bus:             bus,
+		Runner:          runner,
+		Cipher:          cipherID,
+		ChunkConfig: chunker.Config{
+			MinSize: cfg.Chunk.Min,
+			AvgSize: cfg.Chunk.Avg,
+			MaxSize: cfg.Chunk.Max,
+		},
+		ZstdLevel:   cfg.Checkpoint.ZstdLevel,
+		Parallelism: cfg.Checkpoint.Parallelism,
+		Logger:      logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init checkpoint service: %w", err)
+	}
+	defer func() { _ = ckptSvc.Close() }()
+	ckptSvc.RegisterJobHandlers(runner)
+
 	if err := runner.Start(ctx); err != nil {
 		return fmt.Errorf("start job runner: %w", err)
 	}
@@ -369,6 +415,7 @@ func run(args []string) error {
 		Ports:      portsSvc,
 		Home:       homeSvc,
 		Quota:      quotaMgr,
+		Checkpoint: ckptSvc,
 	})
 	if err := srv.Start(); err != nil {
 		return fmt.Errorf("start api server: %w", err)
@@ -454,4 +501,82 @@ func (c compositeLimitsApplier) ApplyLimits(ctx context.Context, sandboxID strin
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func initBlobStore(cfg *config.Config) (blobstore.BlobStore, func() error, error) {
+	switch cfg.BlobStore.Type {
+	case "", "localfs":
+		dir := cfg.BlobStore.LocalFS.Path
+		if dir == "" {
+			dir = filepath.Join(cfg.DataDir, "blobs")
+		}
+		ls, err := blobstore.NewLocalFS(dir)
+		if err != nil {
+			return nil, nil, err
+		}
+		return ls, ls.Close, nil
+	case "http":
+		hc, err := blobstore.NewHTTP(blobstore.HTTPConfig{
+			URL:       cfg.BlobStore.HTTP.URL,
+			TokenFile: cfg.BlobStore.HTTP.TokenFile,
+			CA:        cfg.BlobStore.HTTP.CA,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		return hc, hc.Close, nil
+	default:
+		return nil, nil, fmt.Errorf("unsupported blobstore type %q", cfg.BlobStore.Type)
+	}
+}
+
+type lazyKeyProvider struct {
+	mu       sync.Mutex
+	cfg      *config.Config
+	provider keys.KeyProvider
+}
+
+func newLazyKeyProvider(cfg *config.Config) *lazyKeyProvider {
+	return &lazyKeyProvider{cfg: cfg}
+}
+
+func (l *lazyKeyProvider) Get() (keys.KeyProvider, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.provider != nil {
+		return l.provider, nil
+	}
+	switch l.cfg.Keys.Type {
+	case "", "local":
+		lp, err := keys.NewLocalProvider(l.cfg.Keys.Local.MasterKeyFile)
+		if err != nil {
+			return nil, err
+		}
+		l.provider = lp
+		return lp, nil
+	case "http":
+		hp, err := keys.NewHTTPProvider(keys.HTTPConfig{
+			URL:       l.cfg.Keys.HTTP.URL,
+			TokenFile: l.cfg.Keys.HTTP.TokenFile,
+			CA:        l.cfg.Keys.HTTP.CA,
+		})
+		if err != nil {
+			return nil, err
+		}
+		l.provider = hp
+		return hp, nil
+	default:
+		return nil, fmt.Errorf("unsupported keys provider type %q", l.cfg.Keys.Type)
+	}
+}
+
+func (l *lazyKeyProvider) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.provider == nil {
+		return nil
+	}
+	err := l.provider.Close()
+	l.provider = nil
+	return err
 }

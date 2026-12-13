@@ -137,10 +137,14 @@ func Decompress(codec CompressionCodec, payload []byte, maxOutputSize int) ([]by
 		return out, nil
 
 	case CodecZstd:
+		// Bound frame header window strictly to MaxAllowedChunkSize (with Lowmem
+		// so small frames do not pre-allocate MaxAllowedChunkSize) and enforce the
+		// exact caller maxOutputSize via LimitReader below.
+		maxMem := max(uint64(maxOutputSize), 64*1024) //nolint:gosec // maxOutputSize > 0 validated above
 		dec, err := zstd.NewReader(bytes.NewReader(payload),
 			zstd.WithDecoderLowmem(true),
-			zstd.WithDecoderMaxMemory(uint64(maxOutputSize)),
-			zstd.WithDecoderMaxWindow(uint64(maxOutputSize)),
+			zstd.WithDecoderMaxMemory(maxMem),
+			zstd.WithDecoderMaxWindow(MaxAllowedChunkSize),
 		)
 		if err != nil {
 			return nil, fmt.Errorf("chunker: init zstd decoder: %w", err)

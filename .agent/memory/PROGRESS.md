@@ -64,8 +64,8 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S051** `feat(blobstore): add BlobStore interface, localfs and http implementations with conformance suite` (2026-12-13, `a55af9f`; retry fix `cd3e217`)
 - [x] **S052** `feat(chunker): add content-defined chunking and zstd policy` (2026-12-13, `a5fca9c`)
 - [x] **S053** `feat(manifest): add encrypted file manifest format with whiteouts, xattrs and hardlinks` (2026-12-13, `295976c`)
-- [x] **S054** `feat(snapshot): add scanner with local file index and consistency modes` (2026-12-13)
-- [ ] **S055** `feat(checkpoint): add resumable checkpoint job for system diff and home`
+- [x] **S054** `feat(snapshot): add scanner with local file index and consistency modes` (2026-12-13, `6336076`)
+- [x] **S055** `feat(checkpoint): add resumable checkpoint job for system diff and home` (2026-12-13)
 - [ ] **S056** `feat(restore): add restore and hydrate job with verification and atomic swap`
 - [ ] **S057** `feat(checkpoint): add retention policy and checkpoint deletion`
 - [ ] **S058** `feat(gc): add mark-and-sweep chunk GC with grace period and per-owner usage`

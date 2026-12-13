@@ -1163,6 +1163,91 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /v1/sandboxes/{id}/checkpoints:
+    post:
+      summary: Queue an asynchronous checkpoint job for system diff and/or home
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCheckpointRequest"
+      responses:
+        "202":
+          description: Checkpoint job queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckpointJobResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    get:
+      summary: List committed checkpoints for a sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: scope
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [system, home]
+      responses:
+        "200":
+          description: Sandbox checkpoints list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckpointListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/sandboxes/{id}/checkpoints/{cid}:
+    get:
+      summary: Inspect metadata for a single sandbox checkpoint
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: cid
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Checkpoint metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Checkpoint"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
 components:
   securitySchemes:
     mTLS:
@@ -1966,6 +2051,119 @@ components:
           type: string
         truncated:
           type: boolean
+
+    CreateCheckpointRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        scope:
+          type: string
+          enum: [system, home, both]
+        mode:
+          type: string
+          enum: [live, consistent]
+        kind:
+          type: string
+          enum: [manual, auto]
+        label:
+          type: string
+        force_rehash:
+          type: boolean
+        full_verify:
+          type: boolean
+        excludes:
+          type: array
+          items:
+            type: string
+
+    Checkpoint:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - sandbox_id
+        - owner_id
+        - seq
+        - scope
+        - kind
+        - pinned
+        - manifest_blob_id
+        - manifest_sha256
+        - tree_summary_hash
+        - entry_count
+        - bytes_raw
+        - bytes_stored
+        - status
+        - created_at
+      properties:
+        id:
+          type: string
+        sandbox_id:
+          type: string
+        owner_id:
+          type: string
+        seq:
+          type: integer
+        scope:
+          type: string
+          enum: [system, home]
+        kind:
+          type: string
+          enum: [manual, auto]
+        label:
+          type: string
+        pinned:
+          type: boolean
+        expires_at:
+          type: string
+          format: date-time
+        manifest_blob_id:
+          type: string
+        manifest_sha256:
+          type: string
+        parent_manifest_hash:
+          type: string
+        tree_summary_hash:
+          type: string
+        base_image_digest:
+          type: string
+        entry_count:
+          type: integer
+        bytes_raw:
+          type: integer
+        bytes_stored:
+          type: integer
+        status:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+
+    CheckpointListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - checkpoints
+      properties:
+        checkpoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/Checkpoint"
+
+    CheckpointJobResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - job_id
+        - job
+      properties:
+        job_id:
+          type: string
+        job:
+          $ref: "#/components/schemas/Job"
         warnings:
           type: array
           items:
@@ -2179,6 +2377,4 @@ components:
             $ref: "#/components/schemas/LogEntry"
         truncated:
           type: boolean
-
-
 

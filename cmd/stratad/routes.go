@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/jklqw/strata/internal/api"
+	"github.com/jklqw/strata/internal/checkpoint"
 	"github.com/jklqw/strata/internal/config"
 	"github.com/jklqw/strata/internal/events"
 	strataexec "github.com/jklqw/strata/internal/exec"
@@ -36,6 +37,7 @@ type routeDeps struct {
 	Ports      *strataports.Service
 	Home       *stratahome.Service
 	Quota      *quota.Manager
+	Checkpoint *checkpoint.Service
 }
 
 func registerDaemonRoutes(srv *api.Server, deps routeDeps) {
@@ -60,5 +62,6 @@ func registerDaemonRoutes(srv *api.Server, deps routeDeps) {
 		strataports.RegisterRoutes(mux, deps.Ports)
 		stratahome.RegisterRoutes(mux, deps.Home)
 		quota.RegisterRoutes(mux, deps.Quota)
+		checkpoint.RegisterRoutes(mux, checkpoint.HandlerOptions{Service: deps.Checkpoint})
 	})
 }

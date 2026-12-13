@@ -349,6 +349,11 @@ func (c *Client) StreamEvents(ctx context.Context, opts EventStreamOptions, fn f
 
 // DoJSON performs a JSON HTTP request against path and decodes the response into out if non-nil.
 func (c *Client) DoJSON(ctx context.Context, method, path string, in, out any) error {
+	return c.DoJSONWithHeaders(ctx, method, path, in, out, nil)
+}
+
+// DoJSONWithHeaders performs a JSON HTTP request with additional request headers and decodes out if non-nil.
+func (c *Client) DoJSONWithHeaders(ctx context.Context, method, path string, in, out any, headers map[string]string) error {
 	var body io.Reader
 	if in != nil {
 		raw, err := json.Marshal(in)
@@ -368,6 +373,9 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, in, out any) e
 	}
 	if c.bearerToken != "" {
 		req.Header.Set("Authorization", "Bearer "+c.bearerToken)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 
 	resp, err := c.httpClient.Do(req)
