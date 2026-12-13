@@ -59,7 +59,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S048** `docs(runtime): document runtime, isolation model and initial security notes` (2026-12-05, `e018086`; re-verified 2026-12-13)
 
 ## Phase S4 — Checkpoints & encryption (`phase/04-checkpoints`)
-- [ ] **S049** `feat(keys): add KeyProvider interface, local provider and HKDF derivation`
+- [x] **S049** `feat(keys): add KeyProvider interface, local provider and HKDF derivation` (2026-12-13)
 - [ ] **S050** `feat(crypto): add chunk cipher with AAD binding, versioned format and test vectors`
 - [ ] **S051** `feat(blobstore): add BlobStore interface, localfs and http implementations with conformance suite`
 - [ ] **S052** `feat(chunker): add content-defined chunking and zstd policy`

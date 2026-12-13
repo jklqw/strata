@@ -41,8 +41,8 @@ See [`config.example.yaml`](../config.example.yaml) for a complete, validated te
 | `blobstore.localfs.path` | `STRATA_BLOBSTORE_LOCALFS_PATH` | `<data_dir>/blobs` | Local blob directory (defaults relative to `data_dir`). |
 | `blobstore.http.{url,token_file,ca}` | `STRATA_BLOBSTORE_HTTP_*` | `""` | Remote HTTP BlobStore endpoint and credentials. |
 | `keys.type` | `STRATA_KEYS_TYPE` | `local` | `local` or `http` (Appendix A.2). |
-| `keys.local.master_key_file` | `STRATA_KEYS_LOCAL_MASTER_KEY_FILE` | `/etc/strata/master.key` | Local 32-byte master key file (must exist before checkpoints). |
-| `keys.http.{url,token_file,ca}` | `STRATA_KEYS_HTTP_*` | `""` | Remote Hearth key derivation endpoint. |
+| `keys.local.master_key_file` | `STRATA_KEYS_LOCAL_MASTER_KEY_FILE` | `/etc/strata/master.key` | Local 32-byte master key file (must be a non-symlink regular file with mode `0600` owned by the daemon UID, non-zero; must exist before checkpoints). |
+| `keys.http.{url,token_file,ca}` | `STRATA_KEYS_HTTP_*` | `""` | Remote Hearth `POST /v1/keys:derive` endpoint (HTTPS + bearer token or mTLS; derived owner keys cached in memory only with short TTL and best-effort zeroization on eviction). |
 | `crypto.cipher` | `STRATA_CRYPTO_CIPHER` | `xchacha20poly1305` | `xchacha20poly1305` (default) or `aes256gcm` (ADR-0006). |
 | `chunk.{min,avg,max}` | `STRATA_CHUNK_{MIN,AVG,MAX}` | `262144` / `1048576` / `4194304` | FastCDC sizes in bytes (`4096 <= min < avg < max <= 16 MiB`). |
 | `checkpoint.parallelism` / `zstd_level` | `STRATA_CHECKPOINT_*` | `4` / `3` | Concurrent workers (`1..64`) and Zstd compression level (`1..22`). |
