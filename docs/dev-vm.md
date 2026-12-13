@@ -11,7 +11,7 @@ The dev VM provides this reproducible environment on Linux, macOS, and Windows w
 - **Data volume:** 20 GiB sparse loopback XFS image (`/var/lib/strata-xfs.img`) mounted at `/var/lib/strata` with `loop,rw,prjquota`
 - **Cgroups:** cgroup v2 unified hierarchy (`/sys/fs/cgroup`)
 - **Runtimes:** `crun`, `runc`, and gVisor `runsc`
-- **Toolchain & system packages:** Go `1.27.4`, `nftables`, `iproute2` (`tc`), `xfsprogs`, `quota`, `uidmap`, `mmdebstrap`, `debootstrap`, `sqlite3`, `zstd`
+- **Toolchain & system packages:** Go `1.27.5`, `nftables`, `iproute2` (`tc`), `xfsprogs`, `quota`, `uidmap`, `mmdebstrap`, `debootstrap`, `sqlite3`, `zstd`
 - **Workspace mount:** repository root mounted writable at `/workspace/strata`
 
 ## Usage (Lima — Default)
@@ -54,9 +54,9 @@ VM_DRIVER=vagrant make vm-down
 
 | Component | Pinned Version | Verification / Expected Hash | Official Source |
 |---|---|---|---|
-| Go (`linux/amd64`) | `1.27.4` | `sha256:7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840` | `https://dl.google.com/go/go1.27.4.linux-amd64.tar.gz.sha256` & `https://go.dev/dl/?mode=json` |
-| Go (`linux/arm64`) | `1.27.4` | `sha256:3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92` | `https://dl.google.com/go/go1.27.4.linux-arm64.tar.gz.sha256` & `https://go.dev/dl/?mode=json` |
-| gVisor APT signing key | `20261123.1` (`runsc`) | `sha256:757d2ebdf00cdc5661f88443e2bea848d3e2ded0780cbcd2d811be05e0c1d5dd`; GPG fpr `6F1DF85E3A71C24918E727D56FC6D554E32BD943` | `https://gvisor.dev/archive.key` (`signed-by` apt `Release`/`Packages`) |
+| Go (`linux/amd64`) | `1.27.5` | `sha256:174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91` | `https://dl.google.com/go/go1.27.5.linux-amd64.tar.gz.sha256` & `https://go.dev/dl/?mode=json` |
+| Go (`linux/arm64`) | `1.27.5` | `sha256:6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb` | `https://dl.google.com/go/go1.27.5.linux-arm64.tar.gz.sha256` & `https://go.dev/dl/?mode=json` |
+| gVisor APT signing key | `20261207.4` (`runsc`) | `sha256:757d2ebdf00cdc5661f88443e2bea848d3e2ded0780cbcd2d811be05e0c1d5dd`; GPG fpr `6F1DF85E3A71C24918E727D56FC6D554E32BD943` | `https://gvisor.dev/archive.key` (`signed-by` apt `Release`/`Packages`) |
 | `golangci-lint` (`linux/amd64`, `arm64`) | `v2.15.0` | `amd64: 9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea`; `arm64: b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998` | `https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-checksums.txt` |
 | `gitleaks` (`linux/x64`, `arm64`) | `v8.30.1` | `x64: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb`; `arm64: e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080` | `https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_checksums.txt` |
 | `lima` (`Linux/x86_64`, `aarch64`) | `v2.3.0` | `x86_64: cc8ba97f1c801b899f7c9eda9919dfc4ce4fa2c140c53e5add15aa2d0a1936f9`; `aarch64: 7e295d243d9b9439fa05628500daff4371a6861cc7e995ac4af4a0781f736cc6` | `https://github.com/lima-vm/lima/releases/download/v2.3.0/SHA256SUMS` |

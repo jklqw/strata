@@ -6,17 +6,17 @@ set -euo pipefail
 # - XFS loopback volume at /var/lib/strata with prjquota enabled
 # - OCI runtimes: crun, runc, runsc (gVisor)
 # - Networking/quota/image tools: nftables, iproute2, xfsprogs, mmdebstrap, debootstrap
-# - Go toolchain matching .tool-versions (1.27.4)
+# - Go toolchain matching .tool-versions (1.27.5)
 
 export DEBIAN_FRONTEND=noninteractive
 
 # Pinned versions and expected checksums (recorded in docs/dev-vm.md)
-GO_VERSION="${STRATA_GO_VERSION:-1.27.4}"
-# Source: https://dl.google.com/go/go1.27.4.linux-{amd64,arm64}.tar.gz.sha256 (and https://go.dev/dl/?mode=json)
-GO_SHA256_AMD64="7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840"
-GO_SHA256_ARM64="3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92"
+GO_VERSION="${STRATA_GO_VERSION:-1.27.5}"
+# Source: https://dl.google.com/go/go1.27.5.linux-{amd64,arm64}.tar.gz.sha256 (and https://go.dev/dl/?mode=json)
+GO_SHA256_AMD64="174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91"
+GO_SHA256_ARM64="6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb"
 
-RUNSC_VERSION="${STRATA_RUNSC_VERSION:-20261123.1}"
+RUNSC_VERSION="${STRATA_RUNSC_VERSION:-20261207.4}"
 # Source: https://gvisor.dev/archive.key (PGP fingerprint 6F1DF85E3A71C24918E727D56FC6D554E32BD943)
 GVISOR_ARCHIVE_SHA256="757d2ebdf00cdc5661f88443e2bea848d3e2ded0780cbcd2d811be05e0c1d5dd"
 GVISOR_ARCHIVE_FPR="6F1DF85E3A71C24918E727D56FC6D554E32BD943"
@@ -60,7 +60,7 @@ installed_runsc="$(dpkg-query -W -f='${Version}' runsc 2>/dev/null || true)"
 if [ "$installed_runsc" != "$RUNSC_VERSION" ]; then
   echo "[strata-vm] Installing gVisor runsc=${RUNSC_VERSION} from signed apt repo..."
   tmp_key="$(mktemp)"
-  curl -fsSL https://gvisor.dev/archive.key -o "$tmp_key"
+  curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors https://gvisor.dev/archive.key -o "$tmp_key"
   echo "${GVISOR_ARCHIVE_SHA256}  ${tmp_key}" | sha256sum -c -
   actual_fpr="$(gpg --show-keys --with-colons "$tmp_key" | awk -F: '/^fpr:/ {print $10; exit}')"
   if [ "$actual_fpr" != "$GVISOR_ARCHIVE_FPR" ]; then
@@ -92,8 +92,8 @@ if ! command -v go >/dev/null 2>&1 || [ "$(go version | awk '{print $3}')" != "g
   esac
   go_tar="/tmp/go${GO_VERSION}.linux-${go_arch}.tar.gz"
   go_sha_file="/tmp/go${GO_VERSION}.linux-${go_arch}.tar.gz.sha256"
-  curl -fsSL "https://dl.google.com/go/go${GO_VERSION}.linux-${go_arch}.tar.gz" -o "$go_tar"
-  curl -fsSL "https://dl.google.com/go/go${GO_VERSION}.linux-${go_arch}.tar.gz.sha256" -o "$go_sha_file"
+  curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://dl.google.com/go/go${GO_VERSION}.linux-${go_arch}.tar.gz" -o "$go_tar"
+  curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://dl.google.com/go/go${GO_VERSION}.linux-${go_arch}.tar.gz.sha256" -o "$go_sha_file"
   upstream_sha256="$(tr -d '[:space:]' < "$go_sha_file")"
   if [ "$upstream_sha256" != "$expected_go_sha256" ]; then
     echo "ERROR: Go upstream checksum (${upstream_sha256}) differs from pinned checksum (${expected_go_sha256})" >&2
