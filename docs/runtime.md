@@ -90,3 +90,17 @@ Each sandbox gets two persistent project IDs stored in SQLite (`quota_allocation
 - **`GET /v1/sandboxes/{id}/logs` & `strata logs`:** Supports `?tail=N` (default `200`, max `10000`), `?since=<duration|RFC3339>`, and `?follow=true` streaming NDJSON or SSE (`?format=sse`), and preserves logs across sandbox stops via `Controller.RegisterStopHook(logsSvc.OnSandboxStop)`.
 - **Privacy-preserving `exec_audit` (`0008_exec_audit.sql`):** Both streamed `/exec` invocations and interactive `/terminal` PTY sessions persist metadata rows in SQLite `exec_audit` (`kind`, `sandbox_id`, `owner_id`, caller `who`, redacted `argv0`, `argc`, irreversible length-prefixed SHA-256 `argv_sha256`, `sandbox_user`, `duration_ms`, `exit_code`, `timed_out`, `created_at`). Environment variables and raw command argument values are never stored in `exec_audit`.
 
+## Integration Test Leak Detection (`internal/testharness`)
+
+Every gated VM integration test snapshots host state via `testharness.Require(t)` and fails on `h.AssertClean(t)` if any newly created resource remains across nine categories:
+- `Mounts`: strata/itest overlay, idmapped bind, or sandbox rootfs mounts.
+- `NetNS`: `strata*` network namespaces.
+- `Links`: `strata*` or `st-*` host/veth interfaces.
+- `Cgroups`: `strata*` cgroup v2 subtrees.
+- `NFTRules`: newly added nftables rules under `inet strata`.
+- `TCQdiscs`: remaining HTB qdiscs/classes on strata links.
+- `Processes`: surviving `stratad` or `strata-init` processes.
+- `TestDirs`: leftover `itest-*` directories under `<DataDir>/tmp` or `<DataDir>/sandboxes`.
+- `QuotaProjIDs`: non-zero XFS project quota block/inode usage reported by `xfs_quota -x -c 'report -p -bi -N'` (after draining deferred XFS inode GC via `syncfs`).
+
+
