@@ -96,6 +96,7 @@ type Controller struct {
 
 	mu          sync.Mutex
 	locks       map[string]*sync.Mutex
+	opMu        sync.RWMutex
 	reconcileMu sync.Mutex
 
 	stopHooksMu sync.Mutex
@@ -180,6 +181,8 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
 	}
+	c.opMu.RLock()
+	defer c.opMu.RUnlock()
 	unlock := c.lockSandbox(sandboxID)
 	defer unlock()
 	return c.startLocked(ctx, sandboxID)
@@ -393,6 +396,8 @@ func (c *Controller) Stop(ctx context.Context, sandboxID string) (*sandbox.Sandb
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
 	}
+	c.opMu.RLock()
+	defer c.opMu.RUnlock()
 	unlock := c.lockSandbox(sandboxID)
 	defer unlock()
 	return c.stopLocked(ctx, sandboxID)
@@ -482,6 +487,8 @@ func (c *Controller) Pause(ctx context.Context, sandboxID string) (*sandbox.Sand
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
 	}
+	c.opMu.RLock()
+	defer c.opMu.RUnlock()
 	unlock := c.lockSandbox(sandboxID)
 	defer unlock()
 
@@ -542,6 +549,8 @@ func (c *Controller) Resume(ctx context.Context, sandboxID string) (*sandbox.San
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
 	}
+	c.opMu.RLock()
+	defer c.opMu.RUnlock()
 	unlock := c.lockSandbox(sandboxID)
 	defer unlock()
 
@@ -584,6 +593,8 @@ func (c *Controller) Restart(ctx context.Context, sandboxID string) (*sandbox.Sa
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
 	}
+	c.opMu.RLock()
+	defer c.opMu.RUnlock()
 	unlock := c.lockSandbox(sandboxID)
 	defer unlock()
 
@@ -608,6 +619,8 @@ func (c *Controller) Restart(ctx context.Context, sandboxID string) (*sandbox.Sa
 func (c *Controller) Reconcile(ctx context.Context) error {
 	c.reconcileMu.Lock()
 	defer c.reconcileMu.Unlock()
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
 
 	allSandboxes, err := c.sandboxes.ListAll(ctx)
 	if err != nil {
@@ -696,6 +709,15 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 func (c *Controller) reconcileOne(ctx context.Context, sb *sandbox.Sandbox, activeIDs map[string]bool) error {
 	unlock := c.lockSandbox(sb.ID)
 	defer unlock()
+
+	fresh, gErr := c.sandboxes.Get(ctx, sb.ID)
+	if gErr != nil {
+		if errors.Is(gErr, sandbox.ErrNotFound) {
+			return nil
+		}
+		return gErr
+	}
+	sb = fresh
 
 	sbDir, _ := c.sandboxes.SandboxDir(sb.ID)
 	st, stErr := c.driver.State(ctx, sb.ID)

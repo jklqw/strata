@@ -1562,3 +1562,65 @@ func TestControllerNetworkManagerLifecycleRollbackAndReconcile(t *testing.T) {
 		t.Fatalf("expected Net.Reconcile with empty activeIDs, got %+v", netStub2.reconcile)
 	}
 }
+
+func TestControllerReconcileDoesNotRaceConcurrentStart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	enteredOverlay := make(chan struct{})
+	releaseStart := make(chan struct{})
+	h := newControllerTestHarness(t, func(step, _ string) error {
+		if step == "start.after_overlay" {
+			close(enteredOverlay)
+			<-releaseStart
+		}
+		return nil
+	})
+
+	sb, err := h.sbxMgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID:  "u_rec_race",
+		Name:     "rec-race",
+		Username: "alice",
+		Image:    "ubuntu-24.04@1.0.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	startErrCh := make(chan error, 1)
+	go func() {
+		_, sErr := h.ctrl.Start(ctx, sb.ID)
+		startErrCh <- sErr
+	}()
+
+	<-enteredOverlay
+
+	recErrCh := make(chan error, 1)
+	go func() {
+		recErrCh <- h.ctrl.Reconcile(ctx)
+	}()
+
+	// Give Reconcile a brief window to contend if opMu serialization were missing.
+	time.Sleep(25 * time.Millisecond)
+	close(releaseStart)
+
+	if err := <-startErrCh; err != nil {
+		t.Fatalf("Start failed during concurrent Reconcile: %v", err)
+	}
+	if err := <-recErrCh; err != nil {
+		t.Fatalf("Reconcile failed: %v", err)
+	}
+
+	got, err := h.sbxMgr.Get(ctx, sb.ID)
+	if err != nil || got.State != sandbox.StateRunning {
+		t.Fatalf("sandbox state after concurrent Start + Reconcile = %+v (err=%v), want running", got, err)
+	}
+	sbDir, _ := h.sbxMgr.SandboxDir(sb.ID)
+	rootfsMount := filepath.Join(sbDir, "rootfs")
+	h.mOps.mu.Lock()
+	stillMounted := h.mOps.active[rootfsMount]
+	h.mOps.mu.Unlock()
+	if !stillMounted {
+		t.Fatalf("expected overlay rootfs %s to remain mounted after Reconcile", rootfsMount)
+	}
+}
