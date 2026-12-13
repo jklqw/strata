@@ -62,8 +62,8 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S049** `feat(keys): add KeyProvider interface, local provider and HKDF derivation` (2026-12-13, `fb21261`)
 - [x] **S050** `feat(crypto): add chunk cipher with AAD binding, versioned format and test vectors` (2026-12-13, `c584e1b`)
 - [x] **S051** `feat(blobstore): add BlobStore interface, localfs and http implementations with conformance suite` (2026-12-13, `a55af9f`; retry fix `cd3e217`)
-- [x] **S052** `feat(chunker): add content-defined chunking and zstd policy` (2026-12-13)
-- [ ] **S053** `feat(manifest): add encrypted file manifest format with whiteouts, xattrs and hardlinks`
+- [x] **S052** `feat(chunker): add content-defined chunking and zstd policy` (2026-12-13, `a5fca9c`)
+- [x] **S053** `feat(manifest): add encrypted file manifest format with whiteouts, xattrs and hardlinks` (2026-12-13)
 - [ ] **S054** `feat(snapshot): add scanner with local file index and consistency modes`
 - [ ] **S055** `feat(checkpoint): add resumable checkpoint job for system diff and home`
 - [ ] **S056** `feat(restore): add restore and hydrate job with verification and atomic swap`

@@ -40,3 +40,8 @@ Append-only log of architectural and operational decisions. Major architecture d
 - **Choice (`docs/adr/0013-blob-format-v2-aad-hardening.md`):** Use format version `2` (`STRB || 0x02 || cipher_id || key_id_len || key_id || nonce || ciphertext || tag`) with canonical 4-byte length-prefixed AAD binding `(domain, owner_id, chunk_id, magic, version, cipher_id, key_id)`, strict parser bounds before allocation, and a `2^32` per-key invocation limit for `aes256gcm`.
 - **Consequences:** Legacy spike format v1 is rejected; any header/AAD/cipher tampering fails AEAD authentication; independent test vectors (`libsodium 1.0.22`, `python-cryptography 49.0.0`) committed.
 
+## 2026-12-13 — ADR-0014: Checkpoint Manifest Extended Attribute Allow-List and Mode Policy
+- **Context:** Guest workloads inside `upper/`/`home/` can attach arbitrary xattrs (`security.*`, `system.*`, `trusted.*`) and `setuid`/`setgid` mode bits.
+- **Choice (`docs/adr/0014-manifest-xattr-allowlist.md`):** Keep `user.*`; preserve `trusted.overlay.opaque="y"` on directories via `Entry.Opaque` (drop other `trusted.overlay.*` because `redirect_dir=off,metacopy=off,index=off,xino=off` prevents them); drop and log `security.capability` (userns VFS rev3 caps); drop all other xattrs; preserve `07777` permission bits within `userns`.
+- **Consequences:** Hostile manifests carrying disallowed xattrs fail hard on decode; guest `sudo` (`04755`) stays functional inside `userns` without host privilege escalation.
+
