@@ -2011,13 +2011,17 @@ components:
     SandboxHooks:
       type: object
       additionalProperties: false
+      description: Optional HMAC-SHA256 signed pre_start/post_stop webhook endpoints; requires secret_ref when either URL is configured.
       properties:
         pre_start:
           type: string
+          description: HTTPS webhook URL invoked before sandbox start (http:// permitted only for allow-listed local destinations).
         post_stop:
           type: string
+          description: HTTPS webhook URL invoked after sandbox stop; eviction is blocked until delivery succeeds.
         secret_ref:
           type: string
+          description: File reference under hooks.secrets_dir (0600, root-owned); file secret is never stored in SQLite or returned via API.
 
     CreateSandboxRequest:
       type: object

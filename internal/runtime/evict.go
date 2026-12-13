@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jklqw/strata/internal/checkpoint"
@@ -69,6 +70,14 @@ const (
 func (c *Controller) Evict(ctx context.Context, sandboxID string, opts EvictOptions) (*sandbox.Sandbox, error) {
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
+	}
+	if c.hooks != nil {
+		sb, gErr := c.sandboxes.Get(ctx, sandboxID)
+		if gErr == nil && sb.State == sandbox.StateStopped && strings.TrimSpace(sb.Hooks.PostStop) != "" {
+			if err := c.hooks.EnsurePostStopReadyForEvict(ctx, sb); err != nil {
+				return nil, fmt.Errorf("%w: %w", sandbox.ErrConflict, err)
+			}
+		}
 	}
 	c.opMu.RLock()
 	defer c.opMu.RUnlock()

@@ -205,7 +205,8 @@ func ValidateEnv(env map[string]string) error {
 	return nil
 }
 
-// ValidateHooks verifies webhook URLs use http/https and secret references contain no newlines/NUL.
+// ValidateHooks verifies webhook URLs use http/https without userinfo or control chars,
+// requires secret_ref when a hook URL is configured, and rejects path traversal in secret_ref.
 func ValidateHooks(h Hooks) error {
 	for _, pair := range []struct {
 		field string
@@ -217,13 +218,22 @@ func ValidateHooks(h Hooks) error {
 		if pair.val == "" {
 			continue
 		}
+		if pair.val != strings.TrimSpace(pair.val) || strings.ContainsAny(pair.val, "\x00\r\n\t") {
+			return fmt.Errorf("%w: %s contains invalid whitespace or control characters", ErrInvalidSpec, pair.field)
+		}
 		u, err := url.Parse(pair.val)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return fmt.Errorf("%w: %s must be a valid http(s) URL", ErrInvalidSpec, pair.field)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+			return fmt.Errorf("%w: %s must be a valid http(s) URL without userinfo", ErrInvalidSpec, pair.field)
 		}
 	}
-	if strings.ContainsAny(h.SecretRef, "\x00\r\n") {
+	if strings.ContainsAny(h.SecretRef, "\x00\r\n\t") {
 		return fmt.Errorf("%w: hooks.secret_ref contains control characters", ErrInvalidSpec)
+	}
+	if strings.Contains(h.SecretRef, "..") {
+		return fmt.Errorf("%w: hooks.secret_ref must not contain '..'", ErrInvalidSpec)
+	}
+	if (h.PreStart != "" || h.PostStop != "") && strings.TrimSpace(h.SecretRef) == "" {
+		return fmt.Errorf("%w: hooks.secret_ref is required when hook URLs are set", ErrInvalidSpec)
 	}
 	return nil
 }

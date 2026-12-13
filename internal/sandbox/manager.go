@@ -29,6 +29,7 @@ type Options struct {
 	Quota             QuotaAllocator
 	LimitsApplier     LiveLimitsApplier
 	DiskLimitsApplier LiveLimitsApplier
+	HookValidator     func(Hooks) error
 }
 
 // Manager manages sandbox persistence, §9.1 validation, rooted directory layouts, and CRUD lifecycle.
@@ -42,6 +43,7 @@ type Manager struct {
 	quota             QuotaAllocator
 	limitsApplier     LiveLimitsApplier
 	diskLimitsApplier LiveLimitsApplier
+	hookValidator     func(Hooks) error
 }
 
 // NewManager constructs a sandbox Manager.
@@ -62,6 +64,7 @@ func NewManager(opts Options) (*Manager, error) {
 		quota:             opts.Quota,
 		limitsApplier:     opts.LimitsApplier,
 		diskLimitsApplier: opts.DiskLimitsApplier,
+		hookValidator:     opts.HookValidator,
 	}, nil
 }
 
@@ -88,6 +91,11 @@ func (m *Manager) SetLimitsApplier(applier LiveLimitsApplier) {
 // SetDiskLimitsApplier sets the persistent disk quota limits applier (applied on stopped/paused/running PATCH).
 func (m *Manager) SetDiskLimitsApplier(applier LiveLimitsApplier) {
 	m.diskLimitsApplier = applier
+}
+
+// SetHookValidator attaches optional SSRF/secret_ref validation enforced during Create and PATCH.
+func (m *Manager) SetHookValidator(fn func(Hooks) error) {
+	m.hookValidator = fn
 }
 
 // SandboxDir returns the host root directory path for sandbox id.
@@ -185,6 +193,11 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 	if req.Hooks != nil {
 		if err := ValidateHooks(*req.Hooks); err != nil {
 			return nil, err
+		}
+		if m.hookValidator != nil {
+			if err := m.hookValidator(*req.Hooks); err != nil {
+				return nil, err
+			}
 		}
 		hooks = *req.Hooks
 	}
@@ -620,6 +633,11 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (*Sa
 		if req.Hooks != nil {
 			if hErr := ValidateHooks(*req.Hooks); hErr != nil {
 				return hErr
+			}
+			if m.hookValidator != nil {
+				if hErr := m.hookValidator(*req.Hooks); hErr != nil {
+					return hErr
+				}
 			}
 			sb.Hooks = *req.Hooks
 		}

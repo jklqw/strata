@@ -270,9 +270,19 @@ type LogConfig struct {
 	Format string `yaml:"format" json:"format"`
 }
 
-// HooksConfig configures lifecycle webhook behavior (Appendix A.3).
+// HooksConfig configures lifecycle webhook behavior, secret resolution, retries, and SSRF policy (Appendix A.3).
 type HooksConfig struct {
-	Timeout Duration `yaml:"timeout" json:"timeout"`
+	Timeout                Duration `yaml:"timeout" json:"timeout"`
+	MaxTimeout             Duration `yaml:"max_timeout" json:"max_timeout"`
+	MaxAttempts            int      `yaml:"max_attempts" json:"max_attempts"`
+	BackoffBase            Duration `yaml:"backoff_base" json:"backoff_base"`
+	SecretsDir             string   `yaml:"secrets_dir" json:"secrets_dir"`
+	CAFile                 string   `yaml:"ca_file" json:"ca_file"`
+	AllowCIDRs             []string `yaml:"allow_cidrs" json:"allow_cidrs"`
+	AllowHosts             []string `yaml:"allow_hosts" json:"allow_hosts"`
+	MaxConcurrent          int      `yaml:"max_concurrent" json:"max_concurrent"`
+	MaxPerSandboxPerMinute int      `yaml:"max_per_sandbox_per_minute" json:"max_per_sandbox_per_minute"`
+	MaxResponseBytes       int64    `yaml:"max_response_bytes" json:"max_response_bytes"`
 }
 
 // Default returns a Config populated with Strata's safe production defaults.
@@ -384,7 +394,17 @@ func Default() *Config {
 			Format: "json",
 		},
 		Hooks: HooksConfig{
-			Timeout: Duration(120 * time.Second),
+			Timeout:                Duration(120 * time.Second),
+			MaxTimeout:             Duration(300 * time.Second),
+			MaxAttempts:            5,
+			BackoffBase:            Duration(2 * time.Second),
+			SecretsDir:             "/etc/strata/hook-secrets", // #nosec G101 -- default root-owned secret directory path, not a credential
+			CAFile:                 "",
+			AllowCIDRs:             nil,
+			AllowHosts:             nil,
+			MaxConcurrent:          8,
+			MaxPerSandboxPerMinute: 30,
+			MaxResponseBytes:       64 * 1024,
 		},
 	}
 }

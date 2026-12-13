@@ -55,7 +55,13 @@ See [`config.example.yaml`](../config.example.yaml) for a complete, validated te
 | `abuse.*` | `STRATA_ABUSE_*` | `95%` / `5m` / `100/s` / `25` ports / `false` | Abuse detector thresholds and auto-throttle flag. |
 | `events.ring` | `STRATA_EVENTS_RING` | `10000` | Persisted SQLite event ring capacity (`>= 100`). |
 | `log.level` / `log.format` | `STRATA_LOG_{LEVEL,FORMAT}` | `info` / `json` | Log level (`debug\|info\|warn\|error`) and format (`json\|text`). |
-| `hooks.timeout` | `STRATA_HOOKS_TIMEOUT` | `120s` | Webhook timeout for `pre_start`/`post_stop` (Appendix A.3). |
+| `hooks.timeout` / `hooks.max_timeout` | `STRATA_HOOKS_{TIMEOUT,MAX_TIMEOUT}` | `120s` / `300s` | Per-attempt webhook timeout and hard cap (`<= 15m`; Appendix A.3). |
+| `hooks.max_attempts` / `hooks.backoff_base` | `STRATA_HOOKS_{MAX_ATTEMPTS,BACKOFF_BASE}` | `5` / `2s` | Max `post_stop` delivery attempts (`1..20`) and initial exponential backoff (`backoff_base * 2^(attempt-1)`). |
+| `hooks.secrets_dir` | `STRATA_HOOKS_SECRETS_DIR` | `/etc/strata/hook-secrets` | Root-owned directory (`perm & 0022 == 0`) confining `hooks.secret_ref` `0600` key files via `openat2`. |
+| `hooks.ca_file` | `STRATA_HOOKS_CA_FILE` | `""` | Optional custom PEM CA bundle for webhook HTTPS TLS verification (`MinVersion: TLSv1.2`). |
+| `hooks.allow_cidrs` / `hooks.allow_hosts` | `STRATA_HOOKS_ALLOW_{CIDRS,HOSTS}` | `[]` / `[]` | Explicit SSRF/HTTP exceptions (for example `127.0.0.1/32` or `localhost` for a co-located Hearth). Link-local metadata (`169.254.0.0/16`) and sandbox bridge CIDRs remain blocked unless in `allow_cidrs`. |
+| `hooks.max_concurrent` / `hooks.max_per_sandbox_per_minute` | `STRATA_HOOKS_{MAX_CONCURRENT,MAX_PER_SANDBOX_PER_MINUTE}` | `8` / `30` | Bounded concurrent outbound webhook calls and per-sandbox delivery rate cap. |
+| `hooks.max_response_bytes` | `STRATA_HOOKS_MAX_RESPONSE_BYTES` | `65536` | Upper bound on webhook HTTP response body size before aborting delivery. |
 
 ## Related Documentation
 

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const maxBlobSizeBytes = 16 * 1024 * 1024 // Appendix A.1: <= 16 MiB per blob
@@ -290,6 +291,43 @@ func (c *Config) validateOps(add func(string, ...any)) {
 	}
 	if c.Hooks.Timeout.Std() <= 0 {
 		add("hooks.timeout must be > 0 (got %s)", c.Hooks.Timeout.Std())
+	}
+	if c.Hooks.MaxTimeout.Std() <= 0 || c.Hooks.MaxTimeout.Std() > 15*time.Minute {
+		add("hooks.max_timeout must be within (0s, 15m] (got %s)", c.Hooks.MaxTimeout.Std())
+	} else if c.Hooks.Timeout.Std() > c.Hooks.MaxTimeout.Std() {
+		add("hooks.timeout (%s) must not exceed hooks.max_timeout (%s)", c.Hooks.Timeout.Std(), c.Hooks.MaxTimeout.Std())
+	}
+	if c.Hooks.MaxAttempts < 1 || c.Hooks.MaxAttempts > 20 {
+		add("hooks.max_attempts must be in [1, 20] (got %d)", c.Hooks.MaxAttempts)
+	}
+	if c.Hooks.BackoffBase.Std() <= 0 || c.Hooks.BackoffBase.Std() > time.Minute {
+		add("hooks.backoff_base must be within (0s, 60s] (got %s)", c.Hooks.BackoffBase.Std())
+	}
+	if c.Hooks.SecretsDir != "" && !isAbsPOSIXOrOS(c.Hooks.SecretsDir) {
+		add("hooks.secrets_dir must be an absolute path when set (got %q)", c.Hooks.SecretsDir)
+	}
+	if c.Hooks.CAFile != "" && !isAbsPOSIXOrOS(c.Hooks.CAFile) {
+		add("hooks.ca_file must be an absolute path when set (got %q)", c.Hooks.CAFile)
+	}
+	for _, rawPrefix := range c.Hooks.AllowCIDRs {
+		if _, err := netip.ParsePrefix(strings.TrimSpace(rawPrefix)); err != nil {
+			add("hooks.allow_cidrs contains invalid CIDR %q: %v", rawPrefix, err)
+		}
+	}
+	for _, rawHost := range c.Hooks.AllowHosts {
+		h := strings.TrimSpace(rawHost)
+		if h == "" || strings.ContainsAny(h, " /\t\r\n\x00@") {
+			add("hooks.allow_hosts contains invalid host %q", rawHost)
+		}
+	}
+	if c.Hooks.MaxConcurrent < 1 || c.Hooks.MaxConcurrent > 128 {
+		add("hooks.max_concurrent must be in [1, 128] (got %d)", c.Hooks.MaxConcurrent)
+	}
+	if c.Hooks.MaxPerSandboxPerMinute < 1 || c.Hooks.MaxPerSandboxPerMinute > 1000 {
+		add("hooks.max_per_sandbox_per_minute must be in [1, 1000] (got %d)", c.Hooks.MaxPerSandboxPerMinute)
+	}
+	if c.Hooks.MaxResponseBytes < 1024 || c.Hooks.MaxResponseBytes > 4*1024*1024 {
+		add("hooks.max_response_bytes must be in [1024, 4194304] (got %d)", c.Hooks.MaxResponseBytes)
 	}
 }
 

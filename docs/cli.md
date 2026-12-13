@@ -38,7 +38,7 @@ See [`docs/runtime.md`](runtime.md), [`docs/networking.md`](networking.md), [`do
 
 | Command | Description |
 |---|---|
-| `strata create --owner ID --name NAME --username USER [flags]` | Creates a sandbox (`--uid`, `--image`, `--toolchain`, `--memory-mb`, `--cpu-millis`, `--cpu-burst-millis`, `--pids`, `--disk-mb`, `--net-egress-kbps`, `--stop-after-s`, `--freeze-after-s`, `--evict-after-s`, `--env K=V`, `--keep-alive`, `--start`). |
+| `strata create --owner ID --name NAME --username USER [flags]` | Creates a sandbox (`--uid`, `--image`, `--toolchain`, `--memory-mb`, `--cpu-millis`, `--cpu-burst-millis`, `--pids`, `--disk-mb`, `--net-egress-kbps`, `--stop-after-s`, `--freeze-after-s`, `--evict-after-s`, `--env K=V`, `--hook-pre-start URL`, `--hook-post-stop URL`, `--hook-secret-ref REF`, `--keep-alive`, `--start`). |
 | `strata ls [--owner ID]` | Lists sandboxes in table or JSON (`list` alias; `GET /v1/sandboxes`). |
 | `strata inspect <id>` | Displays sandbox spec, state, IP, allocated IDs, and resource limits (`GET /v1/sandboxes/{id}`). |
 | `strata start\|stop\|restart\|pause\|resume\|hydrate <id>` | Transitions sandbox runtime/cgroup state (`hydrate` warms a cold sandbox without starting it). |

@@ -320,6 +320,16 @@ func (c *Config) ApplyEnv(lookup func(string) (string, bool)) error {
 	setStr("STRATA_LOG_LEVEL", &c.Log.Level)
 	setStr("STRATA_LOG_FORMAT", &c.Log.Format)
 	setDuration("STRATA_HOOKS_TIMEOUT", &c.Hooks.Timeout)
+	setDuration("STRATA_HOOKS_MAX_TIMEOUT", &c.Hooks.MaxTimeout)
+	setInt("STRATA_HOOKS_MAX_ATTEMPTS", &c.Hooks.MaxAttempts)
+	setDuration("STRATA_HOOKS_BACKOFF_BASE", &c.Hooks.BackoffBase)
+	setStr("STRATA_HOOKS_SECRETS_DIR", &c.Hooks.SecretsDir)
+	setStr("STRATA_HOOKS_CA_FILE", &c.Hooks.CAFile)
+	setCSV("STRATA_HOOKS_ALLOW_CIDRS", &c.Hooks.AllowCIDRs)
+	setCSV("STRATA_HOOKS_ALLOW_HOSTS", &c.Hooks.AllowHosts)
+	setInt("STRATA_HOOKS_MAX_CONCURRENT", &c.Hooks.MaxConcurrent)
+	setInt("STRATA_HOOKS_MAX_PER_SANDBOX_PER_MINUTE", &c.Hooks.MaxPerSandboxPerMinute)
+	setInt64("STRATA_HOOKS_MAX_RESPONSE_BYTES", &c.Hooks.MaxResponseBytes)
 
 	return errors.Join(errs...)
 }

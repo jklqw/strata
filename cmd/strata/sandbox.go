@@ -71,6 +71,9 @@ func runSandboxCreate(ctx context.Context, opts *globalOpts, args []string, stdo
 	evictAfter := fs.Int("evict-after-s", 0, "idle cold eviction threshold in seconds")
 	envMap := make(kvMapFlag)
 	fs.Var(envMap, "env", "default environment variable KEY=VALUE (repeatable)")
+	hookPreStart := fs.String("hook-pre-start", "", "signed HTTP(S) webhook URL invoked before start")
+	hookPostStop := fs.String("hook-post-stop", "", "signed HTTP(S) webhook URL invoked after stop")
+	hookSecretRef := fs.String("hook-secret-ref", "", "secret file reference under hooks.secrets_dir for signing webhooks")
 	keepAlive := fs.Bool("keep-alive", false, "disable automatic idle stop/eviction")
 	startNow := fs.Bool("start", false, "immediately start the sandbox after creating it")
 
@@ -126,6 +129,13 @@ func runSandboxCreate(ctx context.Context, opts *globalOpts, args []string, stdo
 			StopAfterS:   *stopAfter,
 			FreezeAfterS: *freezeAfter,
 			EvictAfterS:  *evictAfter,
+		}
+	}
+	if strings.TrimSpace(*hookPreStart) != "" || strings.TrimSpace(*hookPostStop) != "" || strings.TrimSpace(*hookSecretRef) != "" {
+		req.Hooks = &client.SandboxHooks{
+			PreStart:  strings.TrimSpace(*hookPreStart),
+			PostStop:  strings.TrimSpace(*hookPostStop),
+			SecretRef: strings.TrimSpace(*hookSecretRef),
 		}
 	}
 

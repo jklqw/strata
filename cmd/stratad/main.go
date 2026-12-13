@@ -25,6 +25,7 @@ import (
 	strataexec "github.com/jklqw/strata/internal/exec"
 	"github.com/jklqw/strata/internal/gc"
 	stratahome "github.com/jklqw/strata/internal/home"
+	"github.com/jklqw/strata/internal/hooks"
 	"github.com/jklqw/strata/internal/host"
 	"github.com/jklqw/strata/internal/imagebuild"
 	"github.com/jklqw/strata/internal/images"
@@ -316,6 +317,21 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("init runtime driver: %w", err)
 	}
+	hooksSvc, err := hooks.NewService(hooks.Options{
+		DB:         st,
+		Sandboxes:  sbxMgr,
+		Config:     cfg.Hooks,
+		BridgeCIDR: cfg.Net.CIDR,
+		Bus:        bus,
+		Logger:     logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init hooks service: %w", err)
+	}
+	sbxMgr.SetHookValidator(hooksSvc.ValidateSandboxHooks)
+	hooksSvc.Start(ctx)
+	defer hooksSvc.Close()
+
 	rtCtrl, err := runtime.NewController(runtime.ControllerOptions{
 		DB:                st,
 		Sandboxes:         sbxMgr,
@@ -327,6 +343,7 @@ func run(args []string) error {
 		Bus:               bus,
 		Logger:            logger,
 		SandboxesDir:      cfg.SandboxesDir(),
+		Hooks:             hooksSvc,
 		Checkpoints:       ckptSvc,
 		Restorer:          restoreSvc,
 		EvictTrashMinutes: cfg.Checkpoint.EvictTrashMinutes,

@@ -55,6 +55,10 @@ func TestCLISandboxCommandsAgainstFakeServer(t *testing.T) {
 			http.Error(w, "unexpected create payload", http.StatusBadRequest)
 			return
 		}
+		if req.Hooks != nil && (req.Hooks.PreStart == "" || req.Hooks.SecretRef == "") {
+			http.Error(w, "incomplete hooks payload", http.StatusBadRequest)
+			return
+		}
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(sb)
 	})
@@ -173,6 +177,7 @@ func TestCLISandboxCommandsAgainstFakeServer(t *testing.T) {
 			"--host", ts.URL, "-o", "json", "create",
 			"--owner", "u_cli", "--name", "dev-box", "--username", "alice",
 			"--toolchain", "go,python-3.12", "--env", "FOO=bar=1", "--memory-mb", "1024",
+			"--hook-pre-start", "https://hearth.example/pre", "--hook-post-stop", "https://hearth.example/post", "--hook-secret-ref", "hearth.key",
 		}, &out, &errBuf)
 		if code != ExitOK {
 			t.Fatalf("create code=%d stderr=%s", code, errBuf.String())
