@@ -36,7 +36,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S027** `feat(images): verify layer digests before mount` (2026-11-30, `ac8b551`)
 - [x] **S028** `docs(images): document images, layers and toolchains` (2026-11-30, `865e65c`)
 
-## Phase S3 — Sandbox runtime (`phase/03-runtime`)
+## Phase S3 — Sandbox runtime (`phase/03-runtime`, merged `714f9d6`, tag `phase-03-done`)
 - [x] **S029** `feat(overlay): add overlay mount manager` (2026-11-30, `0096e2e`)
 - [x] **S030** `feat(sandbox): add sandbox model, validation and create/delete API` (2026-11-30, `40c3361`)
 - [x] **S031** `feat(userns): add subid pool allocator and namespace setup` (2026-11-30, `5dfeba9`)

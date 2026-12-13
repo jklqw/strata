@@ -12,10 +12,10 @@
 
 ## State of the World (<= 80 lines)
 - **Repository:** `strata` (greenfield Go single-host sandbox engine).
-- **Current branch:** `phase/03-runtime` (branched from `main` at `a04c80b` / tag `phase-02-done`). Do NOT merge until Phase S3 completes (`S048`).
-- **Current phase:** Phase S3 (`S029`–`S048`) **COMPLETE & §20 ACCEPTANCE PASSED** (2026-12-13 on PikaOS 4 host + `strata-dev` VM; [`docs/phase-reports/phase-03.md`](../../docs/phase-reports/phase-03.md)). Awaiting user commit/merge confirmation (`phase/03-runtime` -> `main --no-ff`).
-- **Completed:** `phase-00-done`, `phase-01-done`, `phase-02-done` (`a04c80b`), `S029`–`S048` (`e018086`), `5eeb7e4` (`pty_test.go`), plus Go `1.27.5` bump & Phase S3 acceptance fixes (`opMu` reconcile fix, XFS `inodegc` settle, `toolchainHTTPClient` 30m timeout).
-- **Next:** User commits pending changes and confirms `--no-ff` merge of `phase/03-runtime` -> `main`, then branch `phase/04-checkpoints` starting at `S049`.
+- **Current branch:** `phase/04-checkpoints` (branched from `main` at `714f9d6` / tag `phase-03-done`). Do NOT merge until Phase S4 completes (`S066`).
+- **Current phase:** Phase S4 — Checkpoints & encryption (`S049`–`S066`). Next: **`S049`** (`S049`–`S052` this session).
+- **Completed:** `phase-00-done`, `phase-01-done`, `phase-02-done` (`a04c80b`), `phase-03-done` (`714f9d6`, `S029`–`S048` + Go `1.27.5` bump + Phase S3 acceptance).
+- **Next:** `S049` (`keys`), `S050` (`crypto`), `S051` (`blobstore`), `S052` (`chunker`).
 - **Selected Core Stack (`ADR-0001`..`0012`):**
   - Runtime: **`crun` (`runc`-compatible) + per-sandbox `userns` + idmapped OverlayFS** (`21.7 ms` p50, `10.2 MiB PSS` at `N=20`); `runsc --overlay2=none` optional secondary driver.
   - Networking (`ADR-0011`): **Pure-L3 routed `/32` point-to-point veth** (`strata0` dummy gateway + host DNS forwarder + exclusive `table inet strata` `nftables` + `tc` HTB/ingress policing; no shared L2 broadcast domain).
