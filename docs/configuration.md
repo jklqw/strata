@@ -44,8 +44,8 @@ See [`config.example.yaml`](../config.example.yaml) for a complete, validated te
 | `keys.local.master_key_file` | `STRATA_KEYS_LOCAL_MASTER_KEY_FILE` | `/etc/strata/master.key` | Local 32-byte master key file (must be a non-symlink regular file with mode `0600` owned by the daemon UID, non-zero; must exist before checkpoints). |
 | `keys.http.{url,token_file,ca}` | `STRATA_KEYS_HTTP_*` | `""` | Remote Hearth `POST /v1/keys:derive` endpoint (HTTPS + bearer token or mTLS; derived owner keys cached in memory only with short TTL and best-effort zeroization on eviction). |
 | `crypto.cipher` | `STRATA_CRYPTO_CIPHER` | `xchacha20poly1305` | `xchacha20poly1305` (default, 24-byte random nonce) or `aes256gcm` (12-byte random nonce with `2^32` per-key invocation cap; ADR-0006, ADR-0013 `STRB v2` envelope). |
-| `chunk.{min,avg,max}` | `STRATA_CHUNK_{MIN,AVG,MAX}` | `262144` / `1048576` / `4194304` | FastCDC sizes in bytes (`4096 <= min < avg < max <= 16 MiB`). |
-| `checkpoint.parallelism` / `zstd_level` | `STRATA_CHECKPOINT_*` | `4` / `3` | Concurrent workers (`1..64`) and Zstd compression level (`1..22`). |
+| `chunk.{min,avg,max}` | `STRATA_CHUNK_{MIN,AVG,MAX}` | `262144` / `1048576` / `4194304` | Race-free FastCDC sizes in bytes (`4096 <= min < avg < max <= 16 MiB`; see [`docs/chunker.md`](chunker.md)). |
+| `checkpoint.parallelism` / `zstd_level` | `STRATA_CHECKPOINT_*` | `4` / `3` | Concurrent workers (`1..64`) and Zstd compression level (`1..22`; skips incompressible chunks, bounded decompression in [`docs/chunker.md`](chunker.md)). |
 | `gc.grace` | `STRATA_GC_GRACE` | `24h` | Retention window before unreferenced chunks may be deleted (`>= 0`). |
 | `idle.defaults.*` | `STRATA_IDLE_DEFAULTS_*` | `300s` / `1800s` / `21600s` / `2.0%` | Default freeze/stop/evict timeouts and CPU threshold. |
 | `cache.max_gb` | `STRATA_CACHE_MAX_GB` | `20` | Local encrypted-chunk cache limit in GiB (`>= 0`). |

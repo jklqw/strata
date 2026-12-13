@@ -13,10 +13,10 @@
 ## State of the World (<= 80 lines)
 - **Repository:** `strata` (greenfield Go single-host sandbox engine).
 - **Current branch:** `phase/04-checkpoints` (branched from `main` at `714f9d6` / tag `phase-03-done`). Do NOT merge until Phase S4 completes (`S066`).
-- **Current phase:** Phase S4 — Checkpoints & encryption (`S049`–`S066`). Next: **`S049`** (`S049`–`S052` this session).
-- **Completed:** `phase-00-done`, `phase-01-done`, `phase-02-done` (`a04c80b`), `phase-03-done` (`714f9d6`, `S029`–`S048` + Go `1.27.5` bump + Phase S3 acceptance).
-- **Next:** `S049` (`keys`), `S050` (`crypto`), `S051` (`blobstore`), `S052` (`chunker`).
-- **Selected Core Stack (`ADR-0001`..`0012`):**
+- **Current phase:** Phase S4 — Checkpoints & encryption (`S049`–`S066`). Completed `S049`–`S052`; next = **`S053`** (`manifest`).
+- **Completed:** `phase-00-done`, `phase-01-done`, `phase-02-done` (`a04c80b`), `phase-03-done` (`714f9d6`), `S049` (`fb21261`), `S050` (`c584e1b`), `S051` (`a55af9f` + `cd3e217`), `S052` (2026-12-13).
+- **Phase S4A Shipped (`S049`–`S052`):** `internal/keys` (`KeyProvider`, HKDF-SHA256 `enc`/`id`/`manifest`/`index`, `0600` `LocalProvider`, Appendix A.2 `HTTPProvider` memory-only TTL cache), `internal/crypto` (`STRB v2` per `ADR-0013`, `XChaCha20-Poly1305` + `AES-256-GCM` `2^32` cap, length-prefixed header+owner+chunk AAD, `libsodium`/`cryptography` vectors), `internal/blobstore` (`BlobStore`, `os.Root` `LocalFS`, Appendix A.1 streaming `HTTPClient`, shared conformance suite), `internal/chunker` (race-free FastCDC `256K/1M/4M`, `1037.87 MB/s`, bounded `zstd` + entropy bypass).
+- **Selected Core Stack (`ADR-0001`..`0013`):**
   - Runtime: **`crun` (`runc`-compatible) + per-sandbox `userns` + idmapped OverlayFS** (`21.7 ms` p50, `10.2 MiB PSS` at `N=20`); `runsc --overlay2=none` optional secondary driver.
   - Networking (`ADR-0011`): **Pure-L3 routed `/32` point-to-point veth** (`strata0` dummy gateway + host DNS forwarder + exclusive `table inet strata` `nftables` + `tc` HTB/ingress policing; no shared L2 broadcast domain).
   - Quotas (`ADR-0004`, `ADR-0012`): **Dual XFS `prjquota` IDs** (`upper+work` shared `proj_sys`, `home` on `proj_home`, dynamic elastic ceiling rebalancing + `80`/`95`/`100%` SSE thresholds + `soft-du` dev-only fallback).
@@ -27,5 +27,5 @@
   1. `B001`: Non-interactive `sudo` unavailable on host -> mitigated via `strata-dev` Lima KVM VM.
   2. `B002`: No privileged GitHub Actions runner -> mitigated via `privileged.yml` stub + `make vm-test`.
   3. `B004`: `crun exec: error loading config.json` cold-VM-boot flake is **MITIGATED** (`273f777`), root cause NOT proven; passed 3/3 cold-boot rounds on 2026-12-13.
-  4. **Phase S4 risks:** `fastcdc-go v0.2.0` mutates package-global `table` in `NewChunker` (`S052` needs concurrency-safe CDC); kernel-created OverlayFS `0/0` whiteouts carry host `uid=0:0` (`S053`/`S054`/`S056` must normalize IDs and handle whiteouts explicitly).
+  4. **Phase S4 risks (`S053`+):** kernel-created OverlayFS `0/0` whiteouts carry host `uid=0:0` (`S053`/`S054`/`S056` must normalize IDs and handle whiteouts explicitly); manifest chunking/ordering & monotonic sequence rollback state must survive partial uploads/daemon crashes.
 

@@ -110,5 +110,10 @@ Only record facts directly observed via commands, `--help`, or official document
   - XFS deferred inode inactivation (`xfs_inodegc` in Linux 6.8): `unlink` of `home` files does not drop `Q_XGETQUOTA` blocks until `xfs_inodegc` runs (~10–200ms); `TestXFSQuotaAndElasticBudgetVM` polls `GetSandboxQuota` up to 3s for headroom recovery, and `s046` runs `apt-get clean && sync` + writes `tightDiskMB + 16` MiB.
   - `http://archive.ubuntu.com/ubuntu/` directory index can return `403 Forbidden` on Ubuntu mirror nodes; `demo-s3c.sh` and `s046` probe `http://archive.ubuntu.com/ubuntu/dists/noble/Release` (`200 OK`).
   - `alice` 20x warm start on `ubuntu-24.04@1.0.1` + `xfs-prjquota`: `min=77.8ms`, `p50=86.5ms`, `p95=99.3ms`, `max=313.4ms` (target `<= 3000ms` PASS).
+- **Phase S4A Checkpoints Crypto/Storage Foundation (`S049`–`S052`, verified `2026-12-13`):**
+  - `gitleaks` `generic-api-key` triggers on JSON fields named `"key_hex"` with high-entropy hex strings; committed test vectors in `internal/crypto/testdata/vectors.json` use `"vector_material_hex"`.
+  - Independent vector tooling on host: `python-cryptography 49.0.0` (`AESGCM`) and `libsodium.so.26` (`1.0.22`, `crypto_aead_xchacha20poly1305_ietf_encrypt`).
+  - `klauspost/compress/zstd v1.20.2` enforces `WithDecoderMaxMemory` (`zstd.ErrDecoderSizeExceeded`) and `WithDecoderMaxWindow` (`zstd.ErrWindowSizeExceeded`), paired with `io.LimitReader(dec, max+1)` in `chunker.Decompress` to block both known-size and streaming decompression bombs (`ErrDecompressedTooLarge`).
+  - `net/http` `Transport` can return an HTTP response (e.g. `503`) before its background `writeLoop` invokes `Body.Read`; `HTTPClient.Put` never retries non-seekable `io.Reader` bodies (`!isSeekable && size > 0`) and guards `countingLimitReader` counters atomically.
 
 
