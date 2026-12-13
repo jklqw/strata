@@ -23,14 +23,15 @@ type TestingTB interface {
 
 // Options configures host leak detection prefixes and snapshot probing.
 type Options struct {
-	DataDir        string
-	MountPrefixes  []string
-	NetNSPrefixes  []string
-	LinkPrefixes   []string
-	CgroupPrefixes []string
-	NFTablePrefix  string
-	ProcessMarkers []string
-	ProbeFunc      func(context.Context, Options) (Snapshot, error)
+	DataDir         string
+	MountPrefixes   []string
+	NetNSPrefixes   []string
+	LinkPrefixes    []string
+	CgroupPrefixes  []string
+	NFTablePrefix   string
+	ProcessMarkers  []string
+	TestDirPrefixes []string
+	ProbeFunc       func(context.Context, Options) (Snapshot, error)
 }
 
 // DefaultOptions returns leak detection prefixes scoped to Strata's runtime resources.
@@ -40,13 +41,14 @@ func DefaultOptions() Options {
 		dataDir = "/var/lib/strata"
 	}
 	return Options{
-		DataDir:        dataDir,
-		MountPrefixes:  []string{dataDir, "/run/strata"},
-		NetNSPrefixes:  []string{"strata"},
-		LinkPrefixes:   []string{"strata", "st-"},
-		CgroupPrefixes: []string{"strata"},
-		NFTablePrefix:  "strata",
-		ProcessMarkers: []string{"strata-init", "stratad"},
+		DataDir:         dataDir,
+		MountPrefixes:   []string{dataDir, "/run/strata"},
+		NetNSPrefixes:   []string{"strata"},
+		LinkPrefixes:    []string{"strata", "st-"},
+		CgroupPrefixes:  []string{"strata"},
+		NFTablePrefix:   "strata",
+		ProcessMarkers:  []string{"strata-init", "stratad"},
+		TestDirPrefixes: []string{"itest-"},
 	}
 }
 
@@ -62,24 +64,28 @@ type MountRecord struct {
 
 // Snapshot captures Strata-relevant host kernel resources at a point in time.
 type Snapshot struct {
-	Mounts    []MountRecord
-	NetNS     []string
-	Links     []string
-	Cgroups   []string
-	NFTRules  []string
-	TCQdiscs  []string
-	Processes []string
+	Mounts       []MountRecord
+	NetNS        []string
+	Links        []string
+	Cgroups      []string
+	NFTRules     []string
+	TCQdiscs     []string
+	Processes    []string
+	TestDirs     []string
+	QuotaProjIDs []string
 }
 
 // LeakReport lists any host resources present in After that were absent in Before.
 type LeakReport struct {
-	Mounts    []string
-	NetNS     []string
-	Links     []string
-	Cgroups   []string
-	NFTRules  []string
-	TCQdiscs  []string
-	Processes []string
+	Mounts       []string
+	NetNS        []string
+	Links        []string
+	Cgroups      []string
+	NFTRules     []string
+	TCQdiscs     []string
+	Processes    []string
+	TestDirs     []string
+	QuotaProjIDs []string
 }
 
 // HasLeaks reports whether any resource category recorded a leak.
@@ -90,7 +96,9 @@ func (r LeakReport) HasLeaks() bool {
 		len(r.Cgroups) > 0 ||
 		len(r.NFTRules) > 0 ||
 		len(r.TCQdiscs) > 0 ||
-		len(r.Processes) > 0
+		len(r.Processes) > 0 ||
+		len(r.TestDirs) > 0 ||
+		len(r.QuotaProjIDs) > 0
 }
 
 // String renders a multi-line summary of leaked resources grouped by category.
@@ -112,6 +120,8 @@ func (r LeakReport) String() string {
 	writeCat("nft_rules", r.NFTRules)
 	writeCat("tc_qdiscs", r.TCQdiscs)
 	writeCat("processes", r.Processes)
+	writeCat("test_dirs", r.TestDirs)
+	writeCat("quota_proj_ids", r.QuotaProjIDs)
 	return strings.TrimSpace(b.String())
 }
 
@@ -180,12 +190,30 @@ func (h *Harness) Check(ctx context.Context) (LeakReport, error) {
 	return DiffSnapshots(h.opts, h.before, after), nil
 }
 
-// AssertClean fails tb if any leaked mounts, netns, veths, cgroups, nft rules, tc qdiscs, or processes exist.
+// AssertClean fails tb if any leaked mounts, netns, veths, cgroups, nft rules, tc qdiscs, processes,
+// leftover test directories, or leaked XFS project quota IDs exist.
 func (h *Harness) AssertClean(tb TestingTB) {
 	tb.Helper()
 	rep, err := h.Check(context.Background())
 	if err != nil {
 		tb.Fatalf("leak detector probe error: %v", err)
+	}
+	// If only XFS project quota records remain, allow a brief xfs_inodegc settle window before failing.
+	if h.opts.ProbeFunc == nil &&
+		len(rep.QuotaProjIDs) > 0 &&
+		len(rep.Mounts) == 0 && len(rep.NetNS) == 0 && len(rep.Links) == 0 &&
+		len(rep.Cgroups) == 0 && len(rep.NFTRules) == 0 && len(rep.TCQdiscs) == 0 &&
+		len(rep.Processes) == 0 && len(rep.TestDirs) == 0 {
+		for range 5 {
+			time.Sleep(150 * time.Millisecond)
+			rep, err = h.Check(context.Background())
+			if err != nil || len(rep.QuotaProjIDs) == 0 {
+				break
+			}
+		}
+		if err != nil {
+			tb.Fatalf("leak detector probe error: %v", err)
+		}
 	}
 	if rep.HasLeaks() {
 		tb.Fatalf("integration test left leaked host resources:\n%s", rep.String())
@@ -237,6 +265,12 @@ func DiffSnapshots(opts Options, before, after Snapshot) LeakReport {
 		return strings.Contains(strings.ToLower(s), "strata")
 	})
 	rep.Processes = diffFilteredStrings(before.Processes, after.Processes, func(s string) bool {
+		return true
+	})
+	rep.TestDirs = diffFilteredStrings(before.TestDirs, after.TestDirs, func(s string) bool {
+		return true
+	})
+	rep.QuotaProjIDs = diffFilteredStrings(before.QuotaProjIDs, after.QuotaProjIDs, func(s string) bool {
 		return true
 	})
 
@@ -401,6 +435,36 @@ func ParseTCQdiscs(raw string) []string {
 		line := strings.TrimSpace(rawLine)
 		if line != "" {
 			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// ParseXFSQuotaReport extracts active non-zero project quota IDs (blocks/inodes used or limits set)
+// from `xfs_quota -x -c 'report -p -bi -N' <dir>` output.
+func ParseXFSQuotaReport(raw string) []string {
+	var out []string
+	for _, rawLine := range strings.Split(raw, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || !strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 9 {
+			continue
+		}
+		idVal, err := strconv.ParseUint(strings.TrimPrefix(fields[0], "#"), 10, 32)
+		if err != nil || idVal == 0 {
+			continue
+		}
+		blkUsed, _ := strconv.ParseUint(fields[1], 10, 64)
+		blkSoft, _ := strconv.ParseUint(fields[2], 10, 64)
+		blkHard, _ := strconv.ParseUint(fields[3], 10, 64)
+		inoUsed, _ := strconv.ParseUint(fields[6], 10, 64)
+		inoSoft, _ := strconv.ParseUint(fields[7], 10, 64)
+		inoHard, _ := strconv.ParseUint(fields[8], 10, 64)
+		if blkUsed > 0 || blkSoft > 0 || blkHard > 0 || inoUsed > 0 || inoSoft > 0 || inoHard > 0 {
+			out = append(out, fmt.Sprintf("#%d", idVal))
 		}
 	}
 	return out

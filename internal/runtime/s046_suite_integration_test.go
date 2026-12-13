@@ -293,16 +293,19 @@ func TestS046LifecycleAptPersistenceLimitsIsolationHomeAndKill9VM(t *testing.T) 
 	}
 
 	// Real apt-get update && install small package (jq) over live NATed sandbox network.
+	if err := testharness.InstallAptPackages(ctx, func(eCtx context.Context, user string, timeoutS int, cmd []string) (int, []byte, []byte, error) {
+		res, eErr := cli.Exec(eCtx, alice.ID, client.ExecRequest{User: user, TimeoutS: timeoutS, Cmd: cmd})
+		return res.ExitCode, res.Stdout, res.Stderr, eErr
+	}, "jq"); err != nil {
+		t.Fatalf("real apt-get install jq failed: %v", err)
+	}
 	aptRes, err := cli.Exec(ctx, alice.ID, client.ExecRequest{
 		User:     "root",
-		TimeoutS: 300,
-		Cmd: []string{
-			"/bin/sh", "-c",
-			"apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 update -qq && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 install -y -qq --no-install-recommends jq && /usr/bin/jq -n '1+2'",
-		},
+		TimeoutS: testharness.DefaultAptTimeoutS,
+		Cmd:      []string{"/usr/bin/jq", "-n", "1+2"},
 	})
 	if err != nil || aptRes.ExitCode != 0 || strings.TrimSpace(string(aptRes.Stdout)) != "3" {
-		t.Fatalf("real apt-get install jq failed: exit=%d err=%v stdout=%q stderr=%q", aptRes.ExitCode, err, string(aptRes.Stdout), string(aptRes.Stderr))
+		t.Fatalf("real jq check failed: exit=%d err=%v stdout=%q stderr=%q", aptRes.ExitCode, err, string(aptRes.Stdout), string(aptRes.Stderr))
 	}
 
 	// Persistence across stop/start.

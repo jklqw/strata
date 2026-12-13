@@ -121,7 +121,22 @@ func TestLeakDetectorSelfTestLiveVM(t *testing.T) {
 		t.Fatalf("attach process to cgroup: %v", err)
 	}
 
-	// Assert inner harness catches ALL 7 categories and calls Fatalf on spyTB!
+	// 6. Deliberately leak a test dir under DataDir/tmp matching itest-*.
+	leakedDir := filepath.Join(opts.DataDir, "tmp", "itest-leak-selftest-dir")
+	if err := os.MkdirAll(leakedDir, 0o750); err != nil {
+		t.Fatalf("mkdir leakedDir: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(leakedDir) }()
+
+	// 7. Deliberately leak an XFS project quota limit on DataDir (projID 299999) when xfs_quota is available.
+	const testProjID uint32 = 299999
+	expectQuotaLeak := false
+	if _, qErr := runCmd(t.Context(), "xfs_quota", "-x", "-c", fmt.Sprintf("limit -p bhard=4m %d", testProjID), opts.DataDir); qErr == nil {
+		expectQuotaLeak = true
+		defer ClearXFSProjectIDRange(opts.DataDir, testProjID, 1)
+	}
+
+	// Assert inner harness catches ALL categories and calls Fatalf on spyTB!
 	rep, err := inner.Check(t.Context())
 	if err != nil {
 		t.Fatalf("inner Check: %v", err)
@@ -148,6 +163,12 @@ func TestLeakDetectorSelfTestLiveVM(t *testing.T) {
 	}
 	if len(rep.Processes) == 0 {
 		t.Errorf("expected leaked cgroup process to be detected")
+	}
+	if len(rep.TestDirs) == 0 {
+		t.Errorf("expected leaked test dir to be detected")
+	}
+	if expectQuotaLeak && len(rep.QuotaProjIDs) == 0 {
+		t.Errorf("expected leaked XFS quota proj id to be detected")
 	}
 
 	spy := &spyFailureTB{}

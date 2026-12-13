@@ -47,22 +47,47 @@ func resolveEvictGoBin() string {
 	return "go"
 }
 
+func TestMain(m *testing.M) {
+	if os.Getenv("STRATA_ITEST") == "1" && os.Geteuid() == 0 {
+		dataDir := os.Getenv("STRATA_DATA_DIR")
+		if dataDir == "" {
+			dataDir = "/var/lib/strata"
+		}
+		for _, pref := range []string{"itest-evict-", "itest-s046-", "itest-s047-", "itest-s3a-", "itest-s036-", "itest-rt-", "itest-exec-stress-"} {
+			_ = testharness.SweepStaleTestDirs(dataDir, pref, 0, 0)
+		}
+		testharness.ClearXFSProjectIDRange(dataDir, 215000, 200)
+		testharness.ClearXFSProjectIDRange(dataDir, 220000, 200)
+		testharness.ClearXFSProjectIDRange(dataDir, 230000, 200)
+		testharness.ClearXFSProjectIDRange(dataDir, 240000, 2000)
+	}
+	os.Exit(m.Run())
+}
+
 func startEvictVMHarness(t *testing.T, ctx context.Context, trashMinutes int, projBase uint32) (*evictVMDaemon, *testharness.Harness) {
 	t.Helper()
 	if _, err := os.Stat(filepath.Join(cachedUbuntuDataDir, "images", "ubuntu-24.04", "1.0.1.json")); err != nil {
 		t.Skipf("cached ubuntu-24.04@1.0.1 image not present at %s: %v", cachedUbuntuDataDir, err)
 	}
-	h := testharness.Require(t)
 
 	dataDir := os.Getenv("STRATA_DATA_DIR")
 	if dataDir == "" {
 		dataDir = "/var/lib/strata"
+	}
+	if err := os.MkdirAll(filepath.Join(dataDir, "tmp"), 0o755); err != nil {
+		t.Fatal(err)
 	}
 	workRoot, err := os.MkdirTemp(filepath.Join(dataDir, "tmp"), "itest-evict-*")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = os.Chmod(workRoot, 0o711)
+	t.Cleanup(func() {
+		if t.Failed() {
+			_ = testharness.CleanupWorkRoot(workRoot, dataDir, projBase, 100)
+		}
+	})
+	h := testharness.Require(t)
 	t.Cleanup(func() { _ = os.RemoveAll(workRoot) })
 
 	layersDst := filepath.Join(workRoot, "layers")
@@ -299,6 +324,7 @@ func TestEvictHydrateAptQuotaTreeHashAndFailuresVM(t *testing.T) {
 	t.Cleanup(func() {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cleanCancel()
+		_, _ = d.cli.StopSandbox(cleanCtx, sb.ID)
 		_, _ = d.cli.DeleteSandbox(cleanCtx, sb.ID, true)
 	})
 
@@ -307,9 +333,12 @@ func TestEvictHydrateAptQuotaTreeHashAndFailuresVM(t *testing.T) {
 	}
 
 	// Install apt package jq and write deterministic files in /home/alice.
-	mustVMExecOK(t, ctx, d.cli, sb.ID, "root", []string{
-		"sh", "-c", "apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 update -qq && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 install -y -qq --no-install-recommends jq",
-	})
+	if err := testharness.InstallAptPackages(ctx, func(eCtx context.Context, user string, timeoutS int, cmd []string) (int, []byte, []byte, error) {
+		res, eErr := d.cli.Exec(eCtx, sb.ID, client.ExecRequest{User: user, TimeoutS: timeoutS, Cmd: cmd})
+		return res.ExitCode, res.Stdout, res.Stderr, eErr
+	}, "jq"); err != nil {
+		t.Fatal(err)
+	}
 	workSHA := strings.TrimSpace(mustVMExecOK(t, ctx, d.cli, sb.ID, "alice", []string{
 		"sh", "-c", `dd if=/dev/urandom of=/home/alice/work.bin bs=1M count=24 status=none && printf 'evict-persist\n' > /home/alice/notes.txt && sha256sum /home/alice/work.bin | awk '{print $1}'`,
 	}))
@@ -493,6 +522,7 @@ func TestEvictTrashWindowAndSIGKILLRecoveryVM(t *testing.T) {
 	t.Cleanup(func() {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cleanCancel()
+		_, _ = d.cli.StopSandbox(cleanCtx, sb.ID)
 		_, _ = d.cli.DeleteSandbox(cleanCtx, sb.ID, true)
 	})
 

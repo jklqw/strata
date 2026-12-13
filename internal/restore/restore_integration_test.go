@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -23,6 +24,19 @@ import (
 )
 
 const cachedUbuntuDataDir = "/var/lib/strata/cache/itest-ubuntu2404"
+
+var restoreProjIDCounter atomic.Uint32
+
+func TestMain(m *testing.M) {
+	if os.Getenv("STRATA_ITEST") == "1" && os.Geteuid() == 0 {
+		dataDir := os.Getenv("STRATA_DATA_DIR")
+		if dataDir == "" {
+			dataDir = "/var/lib/strata"
+		}
+		_ = testharness.SweepStaleTestDirs(dataDir, "itest-rst-", 250000, 2000)
+	}
+	os.Exit(m.Run())
+}
 
 func resolveGoBinary() string {
 	if p, err := exec.LookPath("go"); err == nil {
@@ -54,17 +68,26 @@ func startVMHarness(t *testing.T, ctx context.Context, quotaMode string) *vmDaem
 	if _, err := os.Stat(filepath.Join(cachedUbuntuDataDir, "images", "ubuntu-24.04", "1.0.1.json")); err != nil {
 		t.Skipf("cached ubuntu-24.04@1.0.1 image not present at %s: %v", cachedUbuntuDataDir, err)
 	}
-	testharness.Require(t)
 
 	dataDir := os.Getenv("STRATA_DATA_DIR")
 	if dataDir == "" {
 		dataDir = "/var/lib/strata"
+	}
+	if err := os.MkdirAll(filepath.Join(dataDir, "tmp"), 0o755); err != nil {
+		t.Fatal(err)
 	}
 	workRoot, err := os.MkdirTemp(filepath.Join(dataDir, "tmp"), "itest-rst-*")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = os.Chmod(workRoot, 0o711)
+	projBase := 250000 + restoreProjIDCounter.Add(100)
+	t.Cleanup(func() {
+		if t.Failed() {
+			_ = testharness.CleanupWorkRoot(workRoot, dataDir, projBase, 100)
+		}
+	})
+	testharness.Require(t)
 	t.Cleanup(func() { _ = os.RemoveAll(workRoot) })
 
 	layersDst := filepath.Join(workRoot, "layers")
@@ -123,6 +146,7 @@ runtime:
   root: %s
 quota:
   mode: %s
+  proj_id_base: %d
 keys:
   type: local
   local:
@@ -131,7 +155,7 @@ blobstore:
   type: localfs
   localfs:
     path: %s
-`, workRoot, sockPath, rtRoot, quotaMode, masterPath, blobsDir)
+`, workRoot, sockPath, rtRoot, quotaMode, projBase, masterPath, blobsDir)
 	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -236,8 +260,9 @@ func (d *vmDaemon) stop(sig syscall.Signal) {
 func mustExecOK(t *testing.T, ctx context.Context, cli *client.Client, sbID, user string, cmd []string) string {
 	t.Helper()
 	res, err := cli.Exec(ctx, sbID, client.ExecRequest{
-		User: user,
-		Cmd:  cmd,
+		User:     user,
+		TimeoutS: testharness.DefaultAptTimeoutS,
+		Cmd:      cmd,
 	})
 	if err != nil {
 		t.Fatalf("exec %v failed: %v", cmd, err)
@@ -273,6 +298,7 @@ func TestRestoreFullRoundTripAptWhiteoutOpaqueAndTreeHashVM(t *testing.T) {
 	t.Cleanup(func() {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cleanCancel()
+		_, _ = d.cli.StopSandbox(cleanCtx, sb.ID)
 		_, _ = d.cli.DeleteSandbox(cleanCtx, sb.ID, true)
 	})
 
@@ -281,9 +307,15 @@ func TestRestoreFullRoundTripAptWhiteoutOpaqueAndTreeHashVM(t *testing.T) {
 	}
 
 	// Install a package via apt, delete a base file (0/0 whiteout), replace a base dir (trusted.overlay.opaque).
+	if err := testharness.InstallAptPackages(ctx, func(eCtx context.Context, user string, timeoutS int, cmd []string) (int, []byte, []byte, error) {
+		res, eErr := d.cli.Exec(eCtx, sb.ID, client.ExecRequest{User: user, TimeoutS: timeoutS, Cmd: cmd})
+		return res.ExitCode, res.Stdout, res.Stderr, eErr
+	}, "jq"); err != nil {
+		t.Fatal(err)
+	}
 	mustExecOK(t, ctx, d.cli, sb.ID, "root", []string{
 		"sh", "-c",
-		"export DEBIAN_FRONTEND=noninteractive && apt-get update -qq && apt-get install -y -qq --no-install-recommends jq && rm -f /etc/host.conf && rm -rf /etc/cron.daily && mkdir -m 0755 /etc/cron.daily && echo keep > /etc/cron.daily/keep-only",
+		"rm -f /etc/host.conf && rm -rf /etc/cron.daily && mkdir -m 0755 /etc/cron.daily && echo keep > /etc/cron.daily/keep-only",
 	})
 
 	// Populate /home/alice with sparse file, hardlink, symlink, unicode, non-UTF-8 name, and 6 MiB file.
@@ -449,6 +481,7 @@ func TestRestoreSixtyPercentXFSQuotaRollbackTamperAndSIGKILLVM(t *testing.T) {
 	t.Cleanup(func() {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cleanCancel()
+		_, _ = d.cli.StopSandbox(cleanCtx, sb.ID)
 		_, _ = d.cli.DeleteSandbox(cleanCtx, sb.ID, true)
 	})
 

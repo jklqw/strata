@@ -36,11 +36,21 @@ func resolveGoBinary() string {
 	return "go"
 }
 
+func TestMain(m *testing.M) {
+	if os.Getenv("STRATA_ITEST") == "1" && os.Geteuid() == 0 {
+		dataDir := os.Getenv("STRATA_DATA_DIR")
+		if dataDir == "" {
+			dataDir = "/var/lib/strata"
+		}
+		_ = testharness.SweepStaleTestDirs(dataDir, "itest-ckpt-", 0, 0)
+	}
+	os.Exit(m.Run())
+}
+
 func TestCheckpointDaemonSIGKILLResumeVM(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cachedUbuntuDataDir, "images", "ubuntu-24.04", "1.0.1.json")); err != nil {
 		t.Skipf("cached ubuntu-24.04@1.0.1 image not present at %s: %v", cachedUbuntuDataDir, err)
 	}
-	testharness.Require(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -54,6 +64,12 @@ func TestCheckpointDaemonSIGKILLResumeVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = os.Chmod(workRoot, 0o711)
+	t.Cleanup(func() {
+		if t.Failed() {
+			_ = testharness.CleanupWorkRoot(workRoot, dataDir, 0, 0)
+		}
+	})
+	testharness.Require(t)
 	t.Cleanup(func() { _ = os.RemoveAll(workRoot) })
 
 	layersDst := filepath.Join(workRoot, "layers")
