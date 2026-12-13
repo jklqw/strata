@@ -146,3 +146,97 @@ func TestClientJobMethods(t *testing.T) {
 		t.Fatalf("CancelJob = %+v, err=%v", cj, err)
 	}
 }
+
+func TestClientSandboxLifecycleMethods(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/sandboxes/", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/sandboxes/sbx_1:start":
+			_ = json.NewEncoder(w).Encode(client.Sandbox{ID: "sbx_1", State: "running"})
+		case "/v1/sandboxes/sbx_1:pause":
+			_ = json.NewEncoder(w).Encode(client.Sandbox{ID: "sbx_1", State: "paused"})
+		case "/v1/sandboxes/sbx_1:resume":
+			_ = json.NewEncoder(w).Encode(client.Sandbox{ID: "sbx_1", State: "running"})
+		case "/v1/sandboxes/sbx_1:restart":
+			_ = json.NewEncoder(w).Encode(client.Sandbox{ID: "sbx_1", State: "running"})
+		case "/v1/sandboxes/sbx_1:stop":
+			_ = json.NewEncoder(w).Encode(client.Sandbox{ID: "sbx_1", State: "stopped"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	c, err := client.New(client.Options{Host: ts.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sb, err := c.StartSandbox(t.Context(), "sbx_1"); err != nil || sb.State != "running" {
+		t.Fatalf("StartSandbox = %+v, err=%v", sb, err)
+	}
+	if sb, err := c.PauseSandbox(t.Context(), "sbx_1"); err != nil || sb.State != "paused" {
+		t.Fatalf("PauseSandbox = %+v, err=%v", sb, err)
+	}
+	if sb, err := c.ResumeSandbox(t.Context(), "sbx_1"); err != nil || sb.State != "running" {
+		t.Fatalf("ResumeSandbox = %+v, err=%v", sb, err)
+	}
+	if sb, err := c.RestartSandbox(t.Context(), "sbx_1"); err != nil || sb.State != "running" {
+		t.Fatalf("RestartSandbox = %+v, err=%v", sb, err)
+	}
+	if sb, err := c.StopSandbox(t.Context(), "sbx_1"); err != nil || sb.State != "stopped" {
+		t.Fatalf("StopSandbox = %+v, err=%v", sb, err)
+	}
+}
+
+func TestClientExec(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/sandboxes/sbx_1/exec", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = w.Write([]byte(`{"type":"stdout","data":"b2sK","ts":"2026-12-04T00:00:00Z"}` + "\n"))
+		_, _ = w.Write([]byte(`{"type":"stderr","data":"d2Fybgo=","ts":"2026-12-04T00:00:00Z"}` + "\n"))
+		_, _ = w.Write([]byte(`{"type":"exit","exit_code":3,"duration_ms":5,"ts":"2026-12-04T00:00:00Z"}` + "\n"))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	c, err := client.New(client.Options{Host: ts.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Exec(t.Context(), "sbx_1", client.ExecRequest{Cmd: []string{"/bin/echo", "ok"}})
+	if err != nil {
+		t.Fatalf("Client.Exec: %v", err)
+	}
+	if string(res.Stdout) != "ok\n" || string(res.Stderr) != "warn\n" || res.ExitCode != 3 {
+		t.Fatalf("unexpected Exec result: out=%q err=%q code=%d", res.Stdout, res.Stderr, res.ExitCode)
+	}
+}
+
+func TestClientDialTerminal(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/sandboxes/sbx_1/terminal", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("cols") != "90" {
+			http.Error(w, `{"code":"bad_cols","message":"expected 90","request_id":"req_1"}`, http.StatusBadRequest)
+			return
+		}
+		http.Error(w, `{"code":"too_many_sessions","message":"cap reached","request_id":"req_2"}`, http.StatusTooManyRequests)
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	c, err := client.New(client.Options{Host: ts.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.DialTerminal(t.Context(), "sbx_1", client.TerminalOptions{Cols: 90, Rows: 30}); err == nil {
+		t.Fatal("expected APIError on 429 terminal upgrade")
+	} else {
+		var apiErr *client.APIError
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTooManyRequests || apiErr.Code != "too_many_sessions" {
+			t.Fatalf("expected 429 too_many_sessions APIError, got %v", err)
+		}
+	}
+}

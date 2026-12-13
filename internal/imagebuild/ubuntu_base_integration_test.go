@@ -26,7 +26,7 @@ func TestUbuntu2404BaseRecipeLiveVM(t *testing.T) {
 	h := testharness.Require(t)
 
 	res, ls, _, _ := ensureSharedUbuntu2404Base(t)
-	if res.Image == nil || res.Image.Name != "ubuntu-24.04" || res.Image.Version != "1.0.0" {
+	if res.Image == nil || res.Image.Name != "ubuntu-24.04" || res.Image.Version != "1.0.1" {
 		t.Fatalf("unexpected image manifest: %+v", res.Image)
 	}
 	if res.Layer.Kind != layers.KindBase {
@@ -36,12 +36,13 @@ func TestUbuntu2404BaseRecipeLiveVM(t *testing.T) {
 		t.Fatalf("SBOM format = %q, want dpkg-query", res.Layer.SBOM.Format)
 	}
 
-	// 1. Verify all 25 section-8 packages exist in the recorded dpkg SBOM.
+	// 1. Verify all 28 section-8 + apt packages exist in the recorded dpkg SBOM.
 	pkgNames := make([]string, 0, len(res.Layer.SBOM.Packages))
 	for _, p := range res.Layer.SBOM.Packages {
 		pkgNames = append(pkgNames, p.Name)
 	}
 	requiredPackages := []string{
+		"apt", "gpgv", "ubuntu-keyring",
 		"build-essential", "git", "curl", "wget", "ca-certificates",
 		"openssh-client", "sudo", "nano", "vim-tiny", "tmux",
 		"htop", "jq", "ripgrep", "unzip", "zip",
@@ -87,7 +88,7 @@ func TestUbuntu2404BaseRecipeLiveVM(t *testing.T) {
 		t.Fatalf("VerifyFull(%s): %v", res.Layer.Digest, err)
 	}
 
-	// 3. Plain host OverlayFS + chroot smoke test: binaries, C.UTF-8 locale, strata-init, and sudo with generated /etc/hosts.
+	// 3. Plain host OverlayFS + chroot smoke test: binaries, apt-get, C.UTF-8 locale, strata-init, and sudo with generated /etc/hosts.
 	workRoot, err := os.MkdirTemp("/var/lib/strata", "strata-s025-smoke-*")
 	if err != nil {
 		workRoot = t.TempDir()
@@ -112,6 +113,9 @@ func TestUbuntu2404BaseRecipeLiveVM(t *testing.T) {
 	chrootCmd := exec.Command("chroot", chrootMerged, "/bin/sh", "-ec", `
 		/sbin/strata-init --version
 		cat /etc/default/locale
+		apt-get --version
+		test -f /usr/share/keyrings/ubuntu-archive-keyring.gpg
+		test -f /etc/apt/sources.list
 		gcc --version
 		git --version
 		curl --version
@@ -124,7 +128,7 @@ func TestUbuntu2404BaseRecipeLiveVM(t *testing.T) {
 	if err != nil {
 		t.Fatalf("chroot smoke failed: %v\noutput:\n%s", err, string(out))
 	}
-	for _, want := range []string{"placeholder", "LANG=C.UTF-8", "git version", "Python 3.", "jq-", "ripgrep", "iputils"} {
+	for _, want := range []string{"strata-init", "LANG=C.UTF-8", "apt ", "git version", "Python 3.", "jq-", "ripgrep", "iputils"} {
 		if !strings.Contains(string(out), want) {
 			t.Fatalf("chroot smoke output missing %q:\n%s", want, string(out))
 		}

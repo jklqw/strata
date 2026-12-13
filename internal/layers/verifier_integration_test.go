@@ -122,8 +122,39 @@ func TestPreMountLayerVerificationAndTamperRefusalLiveVM(t *testing.T) {
 		t.Fatalf("umount overlay: %v: %s", err, string(out))
 	}
 
-	// Simulate post-restart disk tampering inside the sealed 0555 toolchain layer on XFS.
+	// Benign ctime-only change on XFS (hardlink+unlink by backup/defrag tool) must fall back to
+	// VerifyFull, refresh .sealed, emit a warning, and NOT fail or publish EventLayerTampered.
 	tcDiff, _ := ls.DiffDir(tcMeta.Digest)
+	time.Sleep(5 * time.Millisecond)
+	xfsLink := filepath.Join(workRoot, "tmp", "ctime-hardlink")
+	if err := os.Link(filepath.Join(tcDiff, tcBinRel), xfsLink); err != nil {
+		t.Fatalf("hardlink XFS layer file: %v", err)
+	}
+	if err := os.Remove(xfsLink); err != nil {
+		t.Fatalf("remove XFS hardlink: %v", err)
+	}
+
+	var warnCount int
+	vCtime := makeVerifier().SetWarnCallback(func(_ context.Context, digest, _ string) {
+		if digest == tcMeta.Digest {
+			warnCount++
+		}
+	})
+	if _, err := vCtime.VerifyStackBeforeMount(ctx, []string{baseMeta.Digest, tcMeta.Digest}); err != nil {
+		t.Fatalf("expected ctime-only XFS change to pass VerifyFull fallback, got: %v", err)
+	}
+	if vCtime.FullVerifyFallbacks() != 1 || warnCount != 1 {
+		t.Fatalf("expected 1 fallback & warning on XFS ctime change, got fallbacks=%d warns=%d", vCtime.FullVerifyFallbacks(), warnCount)
+	}
+	vAfterRefresh := makeVerifier()
+	if _, err := vAfterRefresh.VerifyStackBeforeMount(ctx, []string{baseMeta.Digest, tcMeta.Digest}); err != nil {
+		t.Fatalf("post-refresh mount verification failed: %v", err)
+	}
+	if vAfterRefresh.FullVerifyFallbacks() != 0 {
+		t.Fatalf("expected refreshed .sealed marker to pass VerifyFast with 0 fallbacks, got %d", vAfterRefresh.FullVerifyFallbacks())
+	}
+
+	// Simulate post-restart disk tampering inside the sealed 0555 toolchain layer on XFS.
 	tcBinDir := filepath.Dir(filepath.Join(tcDiff, tcBinRel))
 	time.Sleep(5 * time.Millisecond)
 	_ = os.Chmod(tcBinDir, 0o755)

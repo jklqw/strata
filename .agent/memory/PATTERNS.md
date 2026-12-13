@@ -9,4 +9,7 @@ Established conventions for Strata (updated as patterns are introduced):
 - **Go conventions:** Go `1.27.4` pinned (`go.mod`, `.golangci.yml` v2); pure-Go `modernc.org/sqlite` for `CGO_ENABLED=0` static/cross builds; wrap context IDs in `internal/log`.
 - **API `:action` routes:** Go `http.ServeMux` rejects `/{id}:action`; register prefix `/v1/resource/` and parse suffix `:action` inside the handler.
 - **Root VM privilege-drop tests:** Use re-exec via a temp copy in a `0755` dir dropped to `65534:65534` (`nobody`) to test non-root rejection (`SO_PEERCRED`) under `sudo`.
+- **No shell commands in daemon:** Never invoke `sh -c`/`bash -c` inside `internal/` (enforced by `TestNoShellCommandsInInternalPackages`); always use explicit `exec.CommandContext` argument vectors.
+- **Background loop shutdown:** Signal an internal `closedCh` on `Close()` before `wg.Wait()` alongside `ctx.Done()` in background goroutines (`Controller.RunReconcileLoop`) so deferred cleanup never deadlocks if an early startup error returns before `stop()` cancels `ctx`.
+- **SQLite test fixtures with FK constraints:** Tests exercising `runtime_containers` (`sandbox_id REFERENCES sandboxes(id)`) must insert real `sandboxes` rows cleanly first.
 

@@ -258,8 +258,15 @@ func (b *Builder) toolchainHTTPClient() *http.Client {
 		}
 		return &cp
 	}
+	var transport http.RoundTripper
+	if tr, ok := http.DefaultTransport.(*http.Transport); ok {
+		cloned := tr.Clone()
+		cloned.ResponseHeaderTimeout = 30 * time.Second
+		transport = cloned
+	}
 	return &http.Client{
-		Timeout:       10 * time.Minute,
+		Timeout:       30 * time.Minute,
+		Transport:     transport,
 		CheckRedirect: enforceHTTPSRedirect,
 	}
 }

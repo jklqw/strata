@@ -363,6 +363,806 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /v1/sandboxes:
+    post:
+      operationId: createSandbox
+      summary: Create a persistent sandbox specification and directory layout
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSandboxRequest"
+      responses:
+        "201":
+          description: Created sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    get:
+      operationId: listSandboxes
+      summary: List active sandboxes
+      parameters:
+        - name: owner
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Active sandboxes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /v1/sandboxes/{id}:
+    get:
+      operationId: getSandbox
+      summary: Inspect a sandbox by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Sandbox details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateSandbox
+      summary: Update mutable sandbox fields
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSandboxRequest"
+      responses:
+        "200":
+          description: Updated sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      operationId: deleteSandbox
+      summary: Soft-delete or hard-purge a sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: purge
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Deleted or purged sandbox status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}:start:
+    post:
+      summary: Start a stopped sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Started sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}:stop:
+    post:
+      summary: Stop a running or paused sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Stopped sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}:restart:
+    post:
+      summary: Restart a sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Restarted sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}:pause:
+    post:
+      summary: Pause (cgroup freeze) a running sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paused sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}:resume:
+    post:
+      summary: Resume (cgroup thaw) a paused sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Resumed running sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}/exec:
+    post:
+      summary: Execute a non-interactive command inside a running sandbox and stream stdout/stderr/exit
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: format
+          in: query
+          required: false
+          description: Optional stream format override (`ndjson` default, or `sse`)
+          schema:
+            type: string
+            enum: [ndjson, sse]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExecRequest"
+      responses:
+        "200":
+          description: Stream of NDJSON (`application/x-ndjson`) or SSE (`text/event-stream`) exec frames
+          content:
+            application/x-ndjson:
+              schema:
+                $ref: "#/components/schemas/ExecEvent"
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}/terminal:
+    get:
+      summary: Open or reattach an interactive WebSocket PTY terminal inside a running sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: session_id
+          in: query
+          required: false
+          description: Existing terminal session ID to reattach within session_grace_s
+          schema:
+            type: string
+        - name: cols
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 80
+        - name: rows
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 24
+        - name: user
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: cwd
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: term
+          in: query
+          required: false
+          schema:
+            type: string
+            default: xterm-256color
+        - name: session_grace_s
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 600
+            default: 60
+        - name: cmd
+          in: query
+          required: false
+          description: Optional command argv (repeatable, defaults to ["/bin/bash"])
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        "101":
+          description: WebSocket upgraded stream carrying TerminalClientMessage / TerminalServerMessage JSON frames
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          description: Maximum concurrent terminal sessions reached for this sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /v1/sandboxes/{id}/home/tree:
+    get:
+      summary: List entries under a sandbox home directory using cursor pagination
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: prefix
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+        - name: max_depth
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 64
+        - name: recursive
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+      responses:
+        "200":
+          description: Paged directory tree entries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeTreeResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}/home/files/{path}:
+    get:
+      summary: Stream a regular file from sandbox home with ETag and byte Range support
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: path
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Range
+          in: header
+          required: false
+          schema:
+            type: string
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Full regular file byte stream
+          headers:
+            ETag:
+              schema:
+                type: string
+            Accept-Ranges:
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "206":
+          description: Partial byte range response
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "304":
+          description: Not modified (ETag matched If-None-Match)
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          description: File exceeds maximum streaming download cap
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "415":
+          description: Target is a symlink or special file (FIFO, socket, device)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "416":
+          description: Invalid or unsatisfiable byte range
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      summary: Atomically stream-upload a regular file into sandbox home
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: path
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: mode
+          in: query
+          required: false
+          schema:
+            type: string
+            example: "0644"
+        - name: mkdirs
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: Existing file atomically replaced
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeFileMeta"
+        "201":
+          description: New file atomically created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeFileMeta"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "412":
+          description: Precondition failed (If-Match / If-None-Match)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Upload exceeds maximum home file size
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "415":
+          description: Target path traverses a symlink or collides with special file
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "507":
+          description: Disk quota or space exceeded (ENOSPC/EDQUOT)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      summary: Delete a file, symlink, or directory from sandbox home
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: path
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: recursive
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Deletion completed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeDeleteResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}/home:move:
+    post:
+      summary: Atomically move/rename a path within sandbox home
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HomeMoveRequest"
+      responses:
+        "200":
+          description: Move succeeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeMoveResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}/home/events:
+    get:
+      summary: Stream debounced filesystem change events (and resync_required on overflow) as SSE
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Server-Sent Events stream of home directory changes
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}/quota:
+    get:
+      summary: Query live disk and inode quota accounting for sandbox system diff and home
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Per-sandbox disk quota usage and current elastic hard limits
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QuotaUsage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "501":
+          description: Filesystem project quota unsupported on this platform/filesystem
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /v1/sandboxes/{id}/ports:
+    get:
+      summary: Discover listening TCP/TCP6 ports inside a running sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Active listening sockets inside the sandbox network namespace
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PortsListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}/ports/{port}/tunnel:
+    get:
+      summary: Open a bidirectional binary TCP-over-WebSocket tunnel to a sandbox port
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: port
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 65535
+        - name: idle_timeout
+          in: query
+          required: false
+          description: Optional idle timeout duration (e.g. 60s), capped at 1h
+          schema:
+            type: string
+      responses:
+        "101":
+          description: WebSocket upgraded binary tunnel stream
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          description: Maximum concurrent tunnels reached for this sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Upstream TCP dial into sandbox failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /v1/sandboxes/{id}/logs:
+    get:
+      summary: Query or stream redacted sandbox console logs
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: tail
+          in: query
+          required: false
+          description: Maximum number of trailing lines to return (default 200, max 10000)
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 10000
+        - name: since
+          in: query
+          required: false
+          description: Return entries since a non-negative Go duration (e.g. 5m) or RFC3339 timestamp
+          schema:
+            type: string
+        - name: follow
+          in: query
+          required: false
+          description: Stream matching historical and live log lines over NDJSON or SSE
+          schema:
+            type: boolean
+        - name: format
+          in: query
+          required: false
+          description: Set to sse to stream Server-Sent Events when follow=true
+          schema:
+            type: string
+            enum: [ndjson, sse]
+      responses:
+        "200":
+          description: Console log entries JSON envelope (follow=false) or NDJSON/SSE stream (follow=true)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogsResponse"
+            application/x-ndjson:
+              schema:
+                $ref: "#/components/schemas/LogEntry"
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
 components:
   securitySchemes:
     mTLS:
@@ -747,6 +1547,349 @@ components:
           items:
             type: string
 
+    SandboxLimits:
+      type: object
+      additionalProperties: false
+      required:
+        - memory_mb
+        - cpu_millis
+        - pids
+        - disk_mb
+      properties:
+        memory_mb:
+          type: integer
+          format: int64
+          minimum: 1
+        cpu_millis:
+          type: integer
+          format: int64
+          minimum: 1
+        cpu_burst_millis:
+          type: integer
+          format: int64
+          minimum: 0
+        pids:
+          type: integer
+          format: int64
+          minimum: 1
+        disk_mb:
+          type: integer
+          format: int64
+          minimum: 1
+        swap_mb:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 0
+        net_egress_kbps:
+          type: integer
+          format: int64
+          minimum: 0
+
+    SandboxIdlePolicy:
+      type: object
+      additionalProperties: false
+      properties:
+        stop_after_s:
+          type: integer
+          minimum: 0
+        freeze_after_s:
+          type: integer
+          minimum: 0
+        evict_after_s:
+          type: integer
+          minimum: 0
+
+    SandboxHooks:
+      type: object
+      additionalProperties: false
+      properties:
+        pre_start:
+          type: string
+        post_stop:
+          type: string
+        secret_ref:
+          type: string
+
+    CreateSandboxRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - owner_id
+        - name
+        - username
+        - image
+      properties:
+        owner_id:
+          type: string
+        name:
+          type: string
+        username:
+          type: string
+        uid:
+          type: integer
+          minimum: 1000
+          maximum: 60000
+        image:
+          type: string
+        toolchains:
+          type: array
+          items:
+            type: string
+        limits:
+          $ref: "#/components/schemas/SandboxLimits"
+        idle_policy:
+          $ref: "#/components/schemas/SandboxIdlePolicy"
+        env:
+          type: object
+          additionalProperties:
+            type: string
+        hooks:
+          $ref: "#/components/schemas/SandboxHooks"
+        keep_alive:
+          type: boolean
+
+    UpdateSandboxRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        toolchains:
+          type: array
+          items:
+            type: string
+        limits:
+          $ref: "#/components/schemas/SandboxLimits"
+        idle_policy:
+          $ref: "#/components/schemas/SandboxIdlePolicy"
+        env:
+          type: object
+          additionalProperties:
+            type: string
+        hooks:
+          $ref: "#/components/schemas/SandboxHooks"
+        keep_alive:
+          type: boolean
+
+    Sandbox:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - owner_id
+        - name
+        - username
+        - uid
+        - image
+        - limits
+        - idle_policy
+        - state
+        - userns_uid_base
+        - proj_id_sys
+        - proj_id_home
+        - keep_alive
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+        owner_id:
+          type: string
+        name:
+          type: string
+        username:
+          type: string
+        uid:
+          type: integer
+        image:
+          type: string
+        toolchains:
+          type: array
+          items:
+            type: string
+        limits:
+          $ref: "#/components/schemas/SandboxLimits"
+        idle_policy:
+          $ref: "#/components/schemas/SandboxIdlePolicy"
+        env:
+          type: object
+          additionalProperties:
+            type: string
+        hooks:
+          $ref: "#/components/schemas/SandboxHooks"
+        state:
+          type: string
+          enum:
+            - creating
+            - stopped
+            - starting
+            - running
+            - pausing
+            - paused
+            - stopping
+            - evicting
+            - cold
+            - hydrating
+            - deleting
+            - deleted
+            - error
+        userns_slot:
+          type: integer
+          format: int64
+        userns_uid_base:
+          type: integer
+        proj_id_sys:
+          type: integer
+        proj_id_home:
+          type: integer
+        ip_addr:
+          type: string
+        keep_alive:
+          type: boolean
+        last_checkpoint_id:
+          type: string
+        last_activity_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        deleted_at:
+          type: string
+          format: date-time
+
+    ExecRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - cmd
+      properties:
+        cmd:
+          type: array
+          minItems: 1
+          items:
+            type: string
+        env:
+          type: object
+          additionalProperties:
+            type: string
+        cwd:
+          type: string
+        user:
+          type: string
+        timeout_s:
+          type: integer
+          minimum: 0
+        tty:
+          type: boolean
+
+    ExecEvent:
+      type: object
+      required:
+        - type
+        - ts
+      properties:
+        type:
+          type: string
+          enum: [stdout, stderr, truncated, exit, error]
+        data:
+          type: string
+          format: byte
+        stream:
+          type: string
+        limit_bytes:
+          type: integer
+        exit_code:
+          type: integer
+        duration_ms:
+          type: integer
+        timed_out:
+          type: boolean
+        code:
+          type: string
+        message:
+          type: string
+        ts:
+          type: string
+          format: date-time
+
+    TerminalClientMessage:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+      properties:
+        type:
+          type: string
+          enum: [data, resize, signal, ping]
+        data:
+          type: string
+          format: byte
+        text:
+          type: string
+        cols:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        rows:
+          type: integer
+          minimum: 1
+          maximum: 500
+        signal:
+          type: string
+          enum: [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGSTOP, SIGCONT, SIGWINCH, SIGKILL]
+        id:
+          type: string
+
+    TerminalServerMessage:
+      type: object
+      required:
+        - type
+        - ts
+      properties:
+        type:
+          type: string
+          enum: [ready, data, pong, exit, error]
+        session_id:
+          type: string
+        cols:
+          type: integer
+        rows:
+          type: integer
+        reattached:
+          type: boolean
+        data:
+          type: string
+          format: byte
+        replay:
+          type: boolean
+        exit_code:
+          type: integer
+        id:
+          type: string
+        code:
+          type: string
+        message:
+          type: string
+        ts:
+          type: string
+          format: date-time
+
+    SandboxListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - sandboxes
+      properties:
+        sandboxes:
+          type: array
+          items:
+            $ref: "#/components/schemas/Sandbox"
+
     ErrorResponse:
       type: object
       additionalProperties: false
@@ -766,3 +1909,276 @@ components:
         request_id:
           type: string
           example: req_0123456789abcdef01234567
+
+    HomeTreeEntry:
+      type: object
+      additionalProperties: false
+      required:
+        - path
+        - name
+        - type
+        - size
+        - mode
+        - mtime
+      properties:
+        path:
+          type: string
+        raw_path_b64:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+          enum: [file, dir, symlink, fifo, socket, char, block, unknown]
+        size:
+          type: integer
+          format: int64
+        mode:
+          type: string
+        mtime:
+          type: string
+          format: date-time
+        etag:
+          type: string
+        symlink_target:
+          type: string
+        symlink_target_b64:
+          type: string
+        flags:
+          type: array
+          items:
+            type: string
+        unsupported:
+          type: boolean
+
+    HomeTreeResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - entries
+        - truncated
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/HomeTreeEntry"
+        next_cursor:
+          type: string
+        truncated:
+          type: boolean
+        warnings:
+          type: array
+          items:
+            type: string
+
+    HomeFileMeta:
+      type: object
+      additionalProperties: false
+      required:
+        - path
+        - size
+        - mode
+        - mtime
+        - etag
+        - uid
+        - gid
+      properties:
+        path:
+          type: string
+        size:
+          type: integer
+          format: int64
+        mode:
+          type: string
+        mtime:
+          type: string
+          format: date-time
+        etag:
+          type: string
+        uid:
+          type: integer
+        gid:
+          type: integer
+        created:
+          type: boolean
+        nlink:
+          type: integer
+        hardlinks:
+          type: boolean
+
+    HomeMoveRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - from
+        - to
+      properties:
+        from:
+          type: string
+        to:
+          type: string
+        overwrite:
+          type: boolean
+        mkdirs:
+          type: boolean
+
+    HomeMoveResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - from
+        - to
+        - entry
+      properties:
+        from:
+          type: string
+        to:
+          type: string
+        entry:
+          $ref: "#/components/schemas/HomeTreeEntry"
+
+    HomeDeleteResult:
+      type: object
+      additionalProperties: false
+      required:
+        - path
+        - deleted
+        - entries_deleted
+      properties:
+        path:
+          type: string
+        deleted:
+          type: boolean
+        entries_deleted:
+          type: integer
+
+    QuotaUsage:
+      type: object
+      additionalProperties: false
+      required:
+        - sandbox_id
+        - proj_id_sys
+        - proj_id_home
+        - system_diff_bytes
+        - home_bytes
+        - total_bytes
+        - limit_bytes
+        - system_inodes
+        - home_inodes
+        - inode_limit
+        - sys_hard_bytes
+        - home_hard_bytes
+        - usage_pct
+        - mode
+      properties:
+        sandbox_id:
+          type: string
+        proj_id_sys:
+          type: integer
+        proj_id_home:
+          type: integer
+        system_diff_bytes:
+          type: integer
+          format: int64
+        home_bytes:
+          type: integer
+          format: int64
+        total_bytes:
+          type: integer
+          format: int64
+        limit_bytes:
+          type: integer
+          format: int64
+        system_inodes:
+          type: integer
+          format: int64
+        home_inodes:
+          type: integer
+          format: int64
+        inode_limit:
+          type: integer
+          format: int64
+        sys_hard_bytes:
+          type: integer
+          format: int64
+        home_hard_bytes:
+          type: integer
+          format: int64
+        usage_pct:
+          type: integer
+        mode:
+          type: string
+          enum: [xfs-prjquota, ext4-prjquota, soft-du]
+
+    ListeningPort:
+      type: object
+      additionalProperties: false
+      required:
+        - port
+        - protocol
+        - address
+        - state
+      properties:
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        protocol:
+          type: string
+          enum: [tcp, tcp6]
+        address:
+          type: string
+        state:
+          type: string
+        inode:
+          type: integer
+          format: int64
+        uid:
+          type: integer
+          format: int64
+
+    PortsListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - sandbox_id
+        - ports
+      properties:
+        sandbox_id:
+          type: string
+        ports:
+          type: array
+          items:
+            $ref: "#/components/schemas/ListeningPort"
+
+    LogEntry:
+      type: object
+      additionalProperties: false
+      required:
+        - ts
+        - line
+      properties:
+        ts:
+          type: string
+          format: date-time
+        line:
+          type: string
+
+    LogsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - sandbox_id
+        - entries
+      properties:
+        sandbox_id:
+          type: string
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/LogEntry"
+        truncated:
+          type: boolean
+
+
+

@@ -4,8 +4,8 @@ set -euo pipefail
 msg_file="${1:?missing commit message file}"
 first_line="$(head -n1 "$msg_file")"
 
-# Allow git-generated merge/revert commits
-if [[ "$first_line" =~ ^(Merge|Revert)\  ]]; then
+# Allow git-generated merge/revert commits and phase merge commits
+if [[ "$first_line" =~ ^(Merge|Revert)\  ]] || [[ "$first_line" =~ ^merge: ]]; then
   exit 0
 fi
 

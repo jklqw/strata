@@ -65,13 +65,18 @@ func bindGlobalFlags(fs *flag.FlagSet, opts *globalOpts) {
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	code := Run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	code := RunIO(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code)
 }
 
-// Run executes the strata CLI and returns a documented exit code.
+// Run executes the strata CLI using os.Stdin and returns a documented exit code.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return RunIO(ctx, args, os.Stdin, stdout, stderr)
+}
+
+// RunIO executes the strata CLI with explicit stdin/stdout/stderr streams and returns a documented exit code.
+func RunIO(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	opts := defaultGlobalOpts()
 	rootFS := flag.NewFlagSet("strata", flag.ContinueOnError)
 	rootFS.SetOutput(stderr)
@@ -106,6 +111,24 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runHost(ctx, &opts, subArgs, stdout, stderr)
 	case "image":
 		return runImage(ctx, &opts, subArgs, stdout, stderr)
+	case "create":
+		return runSandboxCreate(ctx, &opts, subArgs, stdout, stderr)
+	case "ls", "list":
+		return runSandboxList(ctx, &opts, subArgs, stdout, stderr)
+	case "inspect":
+		return runSandboxInspect(ctx, &opts, subArgs, stdout, stderr)
+	case "start", "stop", "restart", "pause", "resume":
+		return runSandboxLifecycle(ctx, &opts, subcmd, subArgs, stdout, stderr)
+	case "rm", "delete":
+		return runSandboxRemove(ctx, &opts, subArgs, stdout, stderr)
+	case "ports":
+		return runSandboxPorts(ctx, &opts, subArgs, stdout, stderr)
+	case "logs":
+		return runSandboxLogs(ctx, &opts, subArgs, stdout, stderr)
+	case "exec":
+		return runSandboxExec(ctx, &opts, subArgs, stdout, stderr)
+	case "shell":
+		return runSandboxShell(ctx, &opts, subArgs, stdin, stdout, stderr)
 	case "events":
 		return runEvents(ctx, &opts, subArgs, stdout, stderr)
 	case "completion":
@@ -424,7 +447,7 @@ func runCompletion(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stdout, `# bash completion for strata
 _strata_completions() {
   local cur="${COMP_WORDS[COMP_CWORD]}"
-  local cmds="version doctor host image events completion help"
+  local cmds="version doctor host image create ls inspect start stop restart pause resume shell exec rm ports logs events completion help"
   if [ "${COMP_WORDS[1]:-}" = "image" ] && [ "${COMP_CWORD}" -eq 2 ]; then
     COMPREPLY=( $(compgen -W "build ls inspect verify rm gc layers" -- "${cur}") )
     return 0
@@ -437,14 +460,35 @@ complete -F _strata_completions strata`)
 		_, _ = fmt.Fprintln(stdout, `#compdef strata
 _strata() {
   local -a cmds
-  cmds=('version:Show client/daemon version' 'doctor:Check host prerequisites' 'host:Show host info' 'image:Build, inspect, verify, and GC images' 'events:Stream events' 'completion:Generate shell completions' 'help:Show help')
+  cmds=(
+    'version:Show client/daemon version'
+    'doctor:Check host prerequisites'
+    'host:Show host info'
+    'image:Build, inspect, verify, and GC images'
+    'create:Create a sandbox'
+    'ls:List sandboxes'
+    'inspect:Inspect a sandbox'
+    'start:Start a sandbox'
+    'stop:Stop a sandbox'
+    'restart:Restart a sandbox'
+    'pause:Pause (freeze) a sandbox'
+    'resume:Resume (thaw) a paused sandbox'
+    'shell:Attach an interactive PTY shell to a running sandbox'
+    'exec:Execute a command inside a running sandbox'
+    'rm:Delete or purge a sandbox'
+    'ports:List listening TCP ports inside a sandbox'
+    'logs:Query or follow redacted sandbox console logs'
+    'events:Stream events'
+    'completion:Generate shell completions'
+    'help:Show help'
+  )
   _describe 'command' cmds
 }
 compdef _strata strata`)
 		return ExitOK
 	case "fish":
 		_, _ = fmt.Fprintln(stdout, `# fish completion for strata
-complete -c strata -f -n "__fish_use_subcommand" -a "version doctor host image events completion help"
+complete -c strata -f -n "__fish_use_subcommand" -a "version doctor host image create ls inspect start stop restart pause resume shell exec rm ports logs events completion help"
 complete -c strata -f -n "__fish_seen_subcommand_from image" -a "build ls inspect verify rm gc layers"`)
 		return ExitOK
 	default:
@@ -461,6 +505,19 @@ Commands:
   doctor       Verify host kernel, overlay, cgroup v2, quota, sysctl, runtime and encryption
   host         Show host capability and capacity summary
   image        Build, list, inspect, verify, delete, and GC images and layers
+  create       Create a sandbox (--owner, --name, --username, ...)
+  ls           List sandboxes
+  inspect      Show sandbox specification and runtime state
+  start        Start a stopped sandbox
+  stop         Stop a running or paused sandbox
+  restart      Restart a sandbox
+  pause        Freeze a running sandbox
+  resume       Thaw a paused sandbox
+  shell        Open an interactive WebSocket PTY terminal inside a sandbox
+  exec         Run a non-interactive command inside a sandbox (<id> -- <cmd...>)
+  rm           Delete (--purge to permanently remove data & release IDs) a sandbox
+  ports        Discover listening TCP ports inside a running sandbox
+  logs         Show or follow redacted sandbox console logs (--tail, --since, -f)
   events       Stream daemon and sandbox events (SSE)
   completion   Output shell completion script (bash|zsh|fish)
   help         Show this help message

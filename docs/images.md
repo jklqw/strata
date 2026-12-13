@@ -66,7 +66,7 @@ Re-hashing an ~800 MiB Ubuntu base layer on every sandbox boot would violate Str
    - Walks inodes without reading file payloads to compute **`strata-layer-stat-v1`** (path, type, mode, uid, gid, size, `devMajor`/`devMinor`, `mtime`, `ctime`, symlink target, sorted xattrs) and compares against `marker.stat_digest`, `entry_count`, and `size_bytes`.
    - Concurrent first mounts of the same digest coalesce via in-memory singleflight so `VerifyFast` runs once.
 2. **Subsequent mounts in the same daemon process lifetime** hit the in-memory `verified` cache in `O(1)` without re-walking the tree.
-3. **Tamper / unsealed refusal:** If any check fails (missing `.sealed`, writable mode, owner mismatch, changed file size/`mtime`/`ctime`), `MountVerifier` refuses the mount (`ErrTampered` / `ErrUnsealed`), never populates the cache, logs a security error, and publishes `layer.tampered` on the event bus (`GET /v1/events`).
+3. **Stat-mismatch fallback & tamper refusal:** If structural checks fail (missing `.sealed`, writable mode, owner mismatch, `meta.json` hash mismatch), `MountVerifier` refuses the mount immediately (`ErrTampered` / `ErrUnsealed`). If only `StatDigest`/`EntryCount`/`SizeBytes` differs (such as benign `ctime` updates from hardlinks, backup tools, or defrag), `MountVerifier` falls back to `Store.VerifyFull`: if the full tree SHA-256 digest matches, `.sealed` is refreshed, a warning is logged, and mount proceeds; only if `VerifyFull` also mismatches does `MountVerifier` refuse with `ErrTampered`, skip caching, and publish `layer.tampered` on `/v1/events`.
 
 > Note: Linux updates inode `ctime` even if an attacker truncates/overwrites a file with equal byte count and calls `utimes` to forge `mtime`. Only offline block-device modification can mutate payload bytes without changing `StatDigest`; `strata image verify` (`VerifyFull`) detects even that.
 
@@ -92,11 +92,11 @@ Official base recipe: [`images/base/ubuntu-24.04.yaml`](../images/base/ubuntu-24
 - **Build environment:** Image builds run only as root inside an isolated Linux environment (`strata-dev` VM or dedicated build host), never on a developer workstation host.
 - **Speed & crash safety on loopback XFS:** `Builder.BuildBase` invokes `mmdebstrap` with `--dpkgopt=force-unsafe-io` (reducing 25-package XFS extraction time significantly vs `17m46s`), bind-mounts a persistent APT `.deb` cache (`--setup-hook`), strips temporary `99mmdebstrap` APT/dpkg drop-ins before sealing, and calls `syncFS()` prior to `Seal()`. Because unsealed stages are discarded on error and never published without `Seal()`, `force-unsafe-io` does not weaken sealed durability.
 - **Resumability & SBOM:** Completion of `mmdebstrap` saves a `mmdebstrap_done` resume record under `cache/build/resume/`. Before sealing, `ExtractDpkgSBOM` executes `dpkg-query --admindir=.../var/lib/dpkg -W` to store a full package SBOM (`format: "dpkg-query"`) in `meta.json`.
-- **Included configuration:**
-  - All 25 section-8 packages (`build-essential`, `git`, `curl`, `wget`, `ca-certificates`, `openssh-client`, `sudo`, `nano`, `vim-tiny`, `tmux`, `htop`, `jq`, `ripgrep`, `unzip`, `zip`, `less`, `locales`, `tzdata`, `procps`, `iproute2`, `iputils-ping`, `dnsutils`, `net-tools`, `python3`, `man-db`).
+- **Included configuration (`ubuntu-24.04@1.0.1`):**
+  - All 25 section-8 packages (`build-essential`, `git`, `curl`, `wget`, `ca-certificates`, `openssh-client`, `sudo`, `nano`, `vim-tiny`, `tmux`, `htop`, `jq`, `ripgrep`, `unzip`, `zip`, `less`, `locales`, `tzdata`, `procps`, `iproute2`, `iputils-ping`, `dnsutils`, `net-tools`, `python3`, `man-db`) plus `apt`, `gpgv`, and `ubuntu-keyring` so `apt-get update && apt-get install` works inside sandboxes. (Published as `1.0.1` rather than mutating immutable `1.0.0` layers.)
   - Default locale `C.UTF-8`.
   - File capabilities removed from `/usr/bin/ping` (`setcap -r`, verified absent via `Lgetxattr == ENODATA`) so unprivileged user-namespace sandboxes work with `net.ipv4.ping_group_range` (Phase S3).
-  - Static PID 1 binary placeholder installed at `/sbin/strata-init` (`cmd/strata-init`).
+  - Static PID 1 binary installed at `/sbin/strata-init` (`cmd/strata-init`).
   - `/home` is kept empty in the base image (runtime bind-mounts per-sandbox `home/`).
   - `/etc/hosts` is generated dynamically at container start (required for `sudo` host resolution without NSS warnings).
 
@@ -137,13 +137,13 @@ strata image ls
 strata image layers
 
 # Inspect aggregated layers and dpkg SBOM
-strata image inspect --sbom ubuntu-24.04@1.0.0
+strata image inspect --sbom ubuntu-24.04@1.0.1
 
 # Run full byte-level SHA-256 verification of every layer
-strata image verify ubuntu-24.04@1.0.0
+strata image verify ubuntu-24.04@1.0.1
 
 # Explicit cleanup only (never automatic; blocked while referenced)
-strata image rm ubuntu-24.04@1.0.0
+strata image rm ubuntu-24.04@1.0.1
 strata image gc
 ```
 

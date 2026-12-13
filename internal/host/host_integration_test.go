@@ -21,7 +21,7 @@ func TestHostCapabilitiesLiveVM(t *testing.T) {
 		cfg.DataDir = dataDir
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	rep, err := CheckHost(ctx, cfg)

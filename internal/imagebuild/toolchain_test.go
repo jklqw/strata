@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jklqw/strata/internal/layers"
 )
@@ -370,6 +371,21 @@ func TestBuildToolchainNegativeSecurityCases(t *testing.T) {
 		}
 		if _, err := artifactFilename(ToolchainArtifact{Filename: "sub/file.tgz"}); err == nil {
 			t.Fatalf("expected error for slash in filename")
+		}
+	})
+
+	t.Run("default_http_client_timeout_and_redirect_policy", func(t *testing.T) {
+		b, _ := newTestToolchainBuilder(t, nil)
+		c := b.toolchainHTTPClient()
+		if c.Timeout < 30*time.Minute {
+			t.Fatalf("client timeout = %v, want >= 30m", c.Timeout)
+		}
+		tr, ok := c.Transport.(*http.Transport)
+		if !ok || tr.ResponseHeaderTimeout != 30*time.Second {
+			t.Fatalf("expected cloned transport with 30s ResponseHeaderTimeout, got %#v", c.Transport)
+		}
+		if c.CheckRedirect == nil {
+			t.Fatal("expected CheckRedirect policy to be set")
 		}
 	})
 }

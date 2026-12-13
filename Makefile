@@ -27,6 +27,7 @@ lint: ## Run golangci-lint and go vet
 test: ## Run unit tests
 	$(GO) test -race ./...
 
+# Sequential (-p 1) integration budget: <= 60m full suite (includes ~25m imagebuild); <= 10m runtime packages only.
 itest: ## Run gated integration tests (requires root/Linux VM and STRATA_ITEST=1)
 	@if [ "$$(id -u)" -ne 0 ] && [ "$${STRATA_ITEST:-0}" != "1" ]; then \
 		echo "error: integration tests require STRATA_ITEST=1 (and usually root inside the dev VM)"; \
@@ -38,7 +39,11 @@ build: ## Build stratad, strata, and strata-init binaries
 	@mkdir -p $(BIN_DIR)
 	@for cmd in $(CMDS); do \
 		echo "Building $$cmd..."; \
-		$(GO) build -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$$cmd ./cmd/$$cmd; \
+		if [ "$$cmd" = "strata-init" ]; then \
+			CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$$cmd ./cmd/$$cmd; \
+		else \
+			$(GO) build -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$$cmd ./cmd/$$cmd; \
+		fi; \
 	done
 
 vuln: ## Run govulncheck

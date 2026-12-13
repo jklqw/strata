@@ -2,25 +2,22 @@
 
 Only record facts directly observed via commands, `--help`, or official documentation in a session.
 
-## Host Environment (observed 2026-11-27)
-- **OS:** Fedora Linux 43 (Workstation Edition), `uname -a`: `Linux fedora 7.2.11-100.fc43.x86_64 #1 SMP PREEMPT_DYNAMIC Thu Oct 15 15:54:46 UTC 2026 x86_64 GNU/Linux`.
-- **User:** `uid=1000(vbnm) gid=1000(vbnm) groups=1000(vbnm),10(wheel),967(toranon),1001(fuse)`.
-- **Privileges:** `sudo -n true` fails (`sudo: a password is required`).
-- **Virtualization:** `/dev/kvm` exists with mode `crw-rw-rw-` (accessible without root). `/usr/bin/qemu-system-x86_64` and `/usr/bin/qemu-img` are installed.
-- **Runtimes & net tools on host:** `/usr/bin/crun`, `/usr/bin/runc`, `/usr/bin/podman`, `/usr/local/bin/docker`, `/usr/bin/nft`, `/usr/bin/tc`. `runsc` is not installed.
-- **Python / Node / Package managers:** `/usr/bin/python3` (with `pyyaml`), `/usr/bin/pip3`, `/usr/bin/npm`, `~/.local/bin/uv`, `~/.local/bin/uvx`.
-- **Upstream Go version (checked `https://go.dev/VERSION?m=text` on 2026-11-27):** `go1.27.4`.
-- **Installed user-local dev tools (`~/.local/bin`):**
-  - `go version go1.27.4 linux/amd64` (installed in `~/.local/go`).
-  - `golangci-lint` `v2.15.0` (uses v2 config schema `version: "2"` in `.golangci.yml`).
+## Host Environment (updated 2026-12-13 after OS reinstall)
+- **OS:** PikaOS 4 (Debian `sid` base), `uname -a`: `Linux sandbox 7.3.8-pikaos #101pika1 SMP PREEMPT_DYNAMIC Tue Dec  8 16:46:04 UTC 2026 x86_64 GNU/Linux`.
+- **User:** `uid=1000(vbnm) gid=1000(vbnm) groups=1000(vbnm),4(adm),24(cdrom),27(sudo),30(dip),44(video),46(plugdev),977(falcond),993(render),997(input),1002(lpadmin)`.
+- **Privileges:** `sudo -n true` requires interactive auth.
+- **Virtualization:** `/dev/kvm` grants `vbnm:rw-` via ACL; `/usr/bin/qemu-system-x86_64` (`1:11.0.2+ds-2`) and `/usr/bin/qemu-img` installed.
+- **Upstream Go version (checked `https://go.dev/dl/?mode=json` on 2026-12-12):** `go1.27.5` (bumped from `1.27.4` due to `GO-2026-7052`, `GO-2026-7051`, `GO-2026-7049`, `GO-2026-7038`).
+- **Installed user-local dev tools (`~/.local/bin`, `~/.local/go`):**
+  - `go version go1.27.5 linux/amd64` (`sha256:174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91`).
+  - `golangci-lint` `v2.15.0`.
   - `govulncheck` `v1.10.0`.
-  - `gitleaks` `8.30.1` (uses `gitleaks git --pre-commit --staged` instead of removed `protect` subcommand).
-- **Dev VM (`strata-dev`, verified 2026-11-27):**
-  - Lima `v2.3.0` installed user-locally (`~/.local/bin/limactl`), running Ubuntu 24.04.5 LTS (`noble`, 4 vCPU, 8 GiB RAM / 7936 MiB, 30 GiB thin root disk).
+  - `gitleaks` `8.30.1`.
+- **Dev VM (`strata-dev`, rebuilt 2026-12-12/13):**
+  - Lima `v2.3.0`, Ubuntu 24.04.5 LTS (`noble`, kernel `6.8.0-147-generic`, 4 vCPU, 8 GiB RAM, 30 GiB thin root disk).
   - `/var/lib/strata` backed by 20 GiB sparse loopback XFS image (`/var/lib/strata-xfs.img`) with `prjquota` accounting + enforcement `ON`.
-  - Cgroups: `cgroup2fs` at `/sys/fs/cgroup`.
-  - Runtimes inside VM: `crun 1.14.1`, `runc 1.3.4`, `runsc release-20261123.1` (gVisor apt repo uses `gvisor-bin/` multi-binary layout since 2026-07; apt package `runsc` handles it cleanly).
-  - Go inside VM: `go1.27.4 linux/amd64`.
+  - Runtimes inside VM: `crun 1.14.1`, `runc 1.3.4-0ubuntu1~24.04.1`, `runsc release-20261207.4` (updated from `20261123.1`), `mmdebstrap 1.4.3`, `nftables v1.0.9`.
+  - Go inside VM: `go1.27.5 linux/amd64`.
 - **Host Capability Probe (`S005`, `docs/spike/host-probe.md`, 2026-11-27):**
   - VM kernel `6.8.0-147-generic` (Ubuntu 24.04.5 LTS): `overlay` mount with `redirect_dir=off,metacopy=off,index=off,xino=off` works and creates `0/0` char whiteouts.
   - Idmapped bind mount (`mount --bind -o X-mount.idmap=0:200000:65536`) works as an `overlayfs` `lowerdir` (`stat` reports `uid=200000 gid=200000`).
@@ -79,4 +76,39 @@ Only record facts directly observed via commands, `--help`, or official document
   - `imagebuild.Builder` adds `--aptopt=Acquire::Retries "3"` and `--aptopt=Acquire::http::Timeout "30"` (also stripped from `99mmdebstrap` before seal) to avoid multi-minute Ubuntu mirror TCP stalls inside `strata-dev`.
   - Heavy `mmdebstrap` + `tar` + `syncFS` workloads on 20 GiB loopback XFS (`/dev/loop0` over qcow2) can experience kernel writeback throttling (`blk-wbt` / `wbt_wait` in `dmesg`); `Makefile` `itest` passes `-p 1 -timeout=60m` to prevent parallel XFS contention/output buffering, and `TestBaseBuilderLiveVM` + `TestImageCLIAndAPIWithSBOMLiveVM` use `25m` context deadlines.
   - Final `make vm-test` (`task-3057`) exited `0` (`internal/imagebuild` `1450.794s`: `TestToolchainComposabilityMatrixLiveVM` `259.60s`, `TestUbuntu2404BaseRecipeLiveVM` `50.42s`, `TestBaseBuilderLiveVM` `644.94s`, `TestImageCLIAndAPIWithSBOMLiveVM` `494.19s`) with `fstrim` reclaiming `16.3 GiB` on `/var/lib/strata` and `1.9 GiB` on `/`.
+- **Phase S3 Session A (`S029`–`S033`, verified `2026-11-30`):**
+  - Kernel `6.8.0-151-generic` OverlayFS mount option data cap verified live: `4095` bytes (`4096 - 1` page limit); 31 lowerdirs (`3976 B`) succeed while 32 lowerdirs (`4099 B`) fail `EINVAL` (`MaxLowerLayers=10`, `MaxMountOptionsBytes=4095` in `internal/overlay`).
+  - `/etc/{hostname,hosts,resolv.conf}` bind-mounted into rootfs must be chowned `uid_base:uid_base` (`0` inside userns) alongside `upper/`, `work/`, and `/home/<username>` (`uid_base + uid`).
+  - Cached layer directories MUST NOT be hardlinked (`cp -al`): `link(2)` updates inode `st_ctime`, causing `ComputeStatDigest` in `MountVerifier` / `VerifyFast` to refuse the layer (`ErrTampered`); `scripts/demo-s3a.sh` uses `mount --bind` + `mount -o remount,ro,bind` instead.
+  - `ubuntu-24.04@1.0.0` built with `mmdebstrap --variant=minbase` includes `dpkg`, `git`, `python3`, `sudo`, `unshare`, `build-essential` and `/sbin/strata-init` (S025 placeholder, exits 0 immediately so S032/S033 containers run `/bin/sleep infinity` until `S034`), and omits `apt` (`/usr/bin/apt-get` absent). Note for Session B (`S046`): add `apt` to `images/base/ubuntu-24.04.yaml` before rebuilding the base layer if `apt install` persistence is tested live.
+  - **Phase S3 Session B (`S034`–`S036` + Step 0 fixes, verified `2026-12-04`):**
+  - `ubuntu-24.04@1.0.1` (`images/base/ubuntu-24.04.yaml`) adds `apt`, `gpgv`, `ubuntu-keyring` (`apt 2.7.14`) without mutating immutable `1.0.0`, and bundles the static `CGO_ENABLED=0` `cmd/strata-init` PID 1 supervisor.
+  - `layers.MountVerifier` falls back to `Store.VerifyFull` on stat-marker mismatch (e.g., benign `ctime` updates from hardlinks/defrag), refreshing `.sealed` + logging a warning when the full tree digest matches while refusing modified files with `ErrTampered`.
+  - `strata-init` PID 1 (`cmd/strata-init`) rejects untrusted env vars, writes `/etc/{group,passwd,shadow}` atomically via `openat2` (failing loudly on user/UID conflict), sets non-recursive top-level `/home/<username>` ownership, validates `0440` sudoers drop-ins via `visudo -cf -`, reaps zombies via `wait4`, forwards `SIGTERM`/`SIGINT`/`SIGHUP` with grace period, and logs `strata-init: ready`.
+  - Cgroups v2 (`internal/cgroup`): uses `openat2(RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS)` under `/sys/fs/cgroup/strata.slice/<id>.scope`, protects `stratad` in `strata-daemon.slice` (`memory.min`), resets `cpu.max.burst` before reducing `cpu.max` quota (avoids `EINVAL`), watches `memory.events` via `inotify` (publishing `sandbox.oom`), and supports `Freeze`/`Thaw` + live `PATCH` updates (`demo-s3b.sh` verifies striding `bytearray` physical RSS pages to trigger cgroup OOM).
+  - SSE query params (`internal/events/sse.go`): replay uses `after=<seq>` (e.g. `after=0`) and `type=<prefix>`; omitting `after` enters live-only mode.
+  - Lifecycle & crash recovery (`internal/runtime/controller.go`): strict §11.1 `CanTransition` + atomic SQLite CAS (`TransitionState`); `Controller.Close()` signals an internal `closedCh` so `RunReconcileLoop` exits promptly even on early startup failure; `Reconcile` preserves live `crun` containers across `kill -9 stratad` (re-attaching `WatchOOM`), emits `sandbox.crashed` for exited containers, unwinds interrupted `starting`/`pausing`/`stopping` to `stopped`, and sweeps orphan scopes/mounts without touching foreign resources. All 9 integration packages (`cmd/strata-init`, `internal/{cgroup,runtime,sandbox,oci,overlay,layers,host,testharness}`) + `demo-s3b.sh` + `make lint test build vuln secrets` PASS.
+  - **`crun exec: error loading config.json` Root Cause (`fix(runtime)`, `2026-12-04`):** Verified `crun 1.14.1` `exec` reads `<rtRoot>/<id>/status` and then `<rtRoot>/<id>/config.json` (NOT `<bundle>/config.json`). `CrunRuncDriver.Exec` previously only inspected `stderr` when `opts.Stderr == nil`, masking runtime errors (`error loading config.json`, `does not exist`) as guest `ExitCode=1`; `Controller.Exec` also lacked runtime readiness checks (`StatusRunning` + `strata-init: ready`) and transient retry. Fixed both (`ErrTransient` + `limitedBuffer` stderr tee + `waitForExecReady`) and verified with `N=50` immediate exec stress across `:start`, `:pause`/`:resume`, `:restart`, and rapid `stop`->`start` cycles (`TestExecStressImmediatelyAfterLifecycleTransitionsVM`).
+- **Phase S3 Session C (`S037`–`S040`, verified `2026-12-04`):**
+  - Pure-L3 routed `/32` sandbox networking (`ADR-0011`, `internal/net`, `internal/nft`): eliminates L2 broadcast/ARP spoofing; exclusive `table inet strata` via `nft -f -` (`Reconcile` deletes empty table); live `tc` limit updates invoked outside `db.Tx` in `sandbox.Manager.Update` to prevent SQLite `SetMaxOpenConns(1)` deadlocks.
+  - Streamed Exec (`internal/exec`, `S039`): `POST /v1/sandboxes/{id}/exec` NDJSON/SSE with `--pid-file` + container-PID-ns-verified `killExecTree` (excluding `strata-init` PID 1), updating `sandboxes.last_activity_at` (`0006_sandbox_activity.sql`).
+  - Interactive PTY (`internal/pty`, `S040`): `GET /v1/sandboxes/{id}/terminal` (`github.com/coder/websocket v1.8.15`, `govulncheck` `0` vulns) uses `crun exec --tty --console-socket` + `SCM_RIGHTS` FD passing, `TIOCSWINSZ` resize, and PID-ns-verified `TIOCGPGRP` signal delivery. **Gotcha:** canceling the `ctx` passed to `coder/websocket.Conn.Read` aborts the underlying TCP conn immediately; natural exit must write the `exit` frame and call `conn.Close(StatusNormalClosure, ...)` from the writer goroutine instead of canceling `pumpCtx` on `sess.doneCh`.
+- **Phase S3 Session D (`S041`–`S045`, verified `2026-12-05`):**
+  - Linux XFS/ext4 project quota ABI verified against VM kernel `6.8.0-151-generic` headers (`/usr/include/linux/{dqblk_xfs,fs}.h`): `sizeof(fs_disk_quota) = 112`, `sizeof(fsxattr) = 28`, `Q_XGETQUOTA = 0x5803`, `Q_XSETQLIM = 0x5804`, `FS_IOC_FSGETXATTR = 0x801c581f`, `FS_IOC_FSSETXATTR = 0x401c5820`, `FS_XFLAG_PROJINHERIT = 0x200`, `SYS_QUOTACTL_FD = 443`. Setting `d_blk_hardlimit = 0` clears quota limits (unlimited), so combined-budget clamping at 0 current blocks uses `max(1, ceil(bytes/512))` BBs (512 B < 4096 B XFS block -> immediate `ENOSPC`). OverlayFS `upper/` and `work/` MUST share `proj_id_sys` (`EXDEV` avoided on copy-up, proven live via `TestXFSQuotaAndElasticBudgetVM`). Config string for XFS quotas is `quota.mode: xfs-prjquota` (with unique `quota.proj_id_base` per isolated test root so stale XFS directory project IDs do not collide).
+  - Running `STRATA_ITEST=1` across multiple packages inside `strata-dev` MUST pass `-p 1` (sequential package execution) so packages do not concurrently call `net.Manager.InitHost()` against `10.88.0.1:53` or trip shared host leak assertions in `testharness.Require`.
+  - Console log rotation (`internal/logs`) truncates `<sbDir>/logs/console.log`, which previously could erase `"strata-init: ready"` scanned by `Controller.waitForExecReady`. Fixed in `S045` (`internal/runtime/controller.go`) via a PID-bound `<sbDir>/logs/.strata-init-ready` marker cleared on every start.
+  - `log.RedactText` (`internal/log/redact.go`) uses `\b([a-z0-9_-]*(?:password|passwd|secret|token|...))\b` so compound identifiers like `vm_console_token=...` are scrubbed cleanly.
+  - `strata create` requires `--cpu-millis` and `--pids` whenever any limit override flag (e.g. `--memory-mb`, `--disk-mb`) is passed, because `cmd/strata/sandbox.go` builds a non-nil `Limits` struct that must satisfy `validateLimits`.
+- **Phase S3 Session E Security Findings (`S047`, verified `2026-12-05`):**
+  - Setting `Ambient = DefaultCapabilities()` in `config.json` caused `crun exec --user 10000:10000` to retain `CapEff = 00000000000405fb` (`CAP_SETUID`, `CAP_DAC_OVERRIDE`, etc.) for unprivileged sandbox users. Clearing `Ambient` and `Inheritable` in `internal/oci/generator.go` drops `alice` `CapEff` cleanly to `0000000000000000` while preserving `sudo -n` via `CapBnd = 000405fb`.
+  - Blocking `clone3` (`ENOSYS` fallback) and `clone` `SCMP_CMP_MASKED_EQ(0, 0x7e020000, 0)` in `deploy/seccomp.json` prevents nested `CLONE_NEWUSER`/`CLONE_NEWNS`/`CLONE_NEWNET` namespace creation inside sandboxes for both `root` and `alice` (`TestS047ContainerEscapeAndIsolationVM` passed all 30 role subtests + Home API + resource exhaustion + host doctor cleanliness in `41.25s`).
+- **Post-Reinstall & Phase S3 Acceptance Findings (2026-12-12..2026-12-13):**
+  - `gVisor` `release/main` apt index rotated out `20261123.1`; `deploy/vm/provision.sh` now pins `20261207.4` with `curl --retry 5 --retry-delay 2 --retry-all-errors` (apt restarts `systemd-resolved.service` mid-script).
+  - `newSocketpairPTY` (`internal/pty/pty_test.go`) must set `syscall.SetNonblock` + `CloseOnExec` to match `crunPTYSession` (`internal/runtime/pty_linux.go`); blocking socketpair FDs deadlock `os.File.Close()` behind concurrent `SYS_read`.
+  - `toolchainHTTPClient()` (`internal/imagebuild/toolchain.go`) raised total `http.Client.Timeout` from `10m` to `30m` (with `ResponseHeaderTimeout: 30s`) so 200 MiB toolchain archives (`jdk-21`) succeed on ~190 kB/s links.
+  - `Controller.Reconcile` vs concurrent `Start` race root-caused: `RunReconcileLoop` ran `ListAll` without holding `lockSandbox`, and swept `overlays.Reconcile` with stale `activeIDs` while a concurrent `Start` mounted `rootfs`, causing `crun create: cannot mkdir proc: Permission denied`. Fixed via `opMu sync.RWMutex` (`RLock` on lifecycle ops, `Lock` on `Reconcile`) + fresh `sandboxes.Get` inside `reconcileOne`.
+  - XFS deferred inode inactivation (`xfs_inodegc` in Linux 6.8): `unlink` of `home` files does not drop `Q_XGETQUOTA` blocks until `xfs_inodegc` runs (~10–200ms); `TestXFSQuotaAndElasticBudgetVM` polls `GetSandboxQuota` up to 3s for headroom recovery, and `s046` runs `apt-get clean && sync` + writes `tightDiskMB + 16` MiB.
+  - `http://archive.ubuntu.com/ubuntu/` directory index can return `403 Forbidden` on Ubuntu mirror nodes; `demo-s3c.sh` and `s046` probe `http://archive.ubuntu.com/ubuntu/dists/noble/Release` (`200 OK`).
+  - `alice` 20x warm start on `ubuntu-24.04@1.0.1` + `xfs-prjquota`: `min=77.8ms`, `p50=86.5ms`, `p95=99.3ms`, `max=313.4ms` (target `<= 3000ms` PASS).
+
 

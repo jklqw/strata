@@ -54,6 +54,11 @@ func VerifiedIdentity(ctx context.Context) (*PeerIdentity, bool) {
 	return v, ok && v != nil
 }
 
+// WithVerifiedIdentity attaches an already-verified PeerIdentity to ctx (for unit tests).
+func WithVerifiedIdentity(ctx context.Context, p *PeerIdentity) context.Context {
+	return context.WithValue(ctx, ctxVerifiedIdentity, p)
+}
+
 // Authorizer enforces deny-by-default authentication for both Unix socket
 // peer credentials (SO_PEERCRED) and TLS/mTLS/bearer TCP connections.
 type Authorizer struct {

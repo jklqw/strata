@@ -32,7 +32,7 @@ See [`config.example.yaml`](../config.example.yaml) for a complete, validated te
 | `net.allow_private` | `STRATA_NET_ALLOW_PRIVATE` | `[]` | Optional RFC1918 CIDRs permitted from sandboxes. |
 | `quota.mode` | `STRATA_QUOTA_MODE` | `xfs-prjquota` | `xfs-prjquota`, `ext4-prjquota`, or `soft-du` (dev only). |
 | `quota.proj_id_base` | `STRATA_QUOTA_PROJ_ID_BASE` | `10000` | Base ID for dual per-sandbox project IDs (`proj_sys`, `proj_home`, ADR-0004). |
-| `limits.max.*` | `STRATA_LIMITS_MAX_*` | `16384` MB / `4000` m / `8000` burst / `2048` pids / `51200` MB / `100000` KBps | Host hard ceilings for any sandbox spec. |
+| `limits.max.{memory_mb,cpu_millis,cpu_burst_millis,pids,disk_mb,net_egress_kbps}` | `STRATA_LIMITS_MAX_*` | `16384` MB / `4000` m / `8000` burst / `2048` pids / `51200` MB / `100000` KBps | Host hard ceilings for any sandbox spec. |
 | `sched.mem_commit_ratio` | `STRATA_SCHED_MEM_COMMIT_RATIO` | `0.9` | Max memory reservation (`(0, 1.0]`, no overcommit). |
 | `sched.cpu_overcommit` | `STRATA_SCHED_CPU_OVERCOMMIT` | `4.0` | CPU overcommit factor (`>= 1.0`). |
 | `sched.disk_free_watermark_pct` | `STRATA_SCHED_DISK_FREE_WATERMARK_PCT` | `10` | Minimum free disk percentage before admission rejects (`1..99`). |
@@ -51,5 +51,13 @@ See [`config.example.yaml`](../config.example.yaml) for a complete, validated te
 | `cache.max_gb` | `STRATA_CACHE_MAX_GB` | `20` | Local encrypted-chunk cache limit in GiB (`>= 0`). |
 | `abuse.*` | `STRATA_ABUSE_*` | `95%` / `5m` / `100/s` / `25` ports / `false` | Abuse detector thresholds and auto-throttle flag. |
 | `events.ring` | `STRATA_EVENTS_RING` | `10000` | Persisted SQLite event ring capacity (`>= 100`). |
-| `log.level` / `log.format` | `STRATA_LOG_{LEVEL,FORMAT}` | `info` / `json` | Log level (`debug|info|warn|error`) and format (`json|text`). |
+| `log.level` / `log.format` | `STRATA_LOG_{LEVEL,FORMAT}` | `info` / `json` | Log level (`debug\|info\|warn\|error`) and format (`json\|text`). |
 | `hooks.timeout` | `STRATA_HOOKS_TIMEOUT` | `120s` | Webhook timeout for `pre_start`/`post_stop` (Appendix A.3). |
+
+## Related Documentation
+
+- [`docs/runtime.md`](runtime.md) — runtime drivers, rootfs/userns, cgroups v2, disk quotas, exec/PTY, logs.
+- [`docs/security.md`](security.md) — sandbox isolation model, seccomp/capabilities, verification matrix, known limits.
+- [`docs/networking.md`](networking.md) — pure-L3 veth/nft/tc topology, DNS, port discovery & tunnels.
+- [`docs/home-api.md`](home-api.md) — `openat2`-confined Home API endpoints and invariants.
+

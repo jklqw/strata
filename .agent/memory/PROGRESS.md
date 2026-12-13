@@ -37,26 +37,26 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S028** `docs(images): document images, layers and toolchains` (2026-11-30, `865e65c`)
 
 ## Phase S3 — Sandbox runtime (`phase/03-runtime`)
-- [ ] **S029** `feat(overlay): add overlay mount manager`
-- [ ] **S030** `feat(sandbox): add sandbox model, validation and create/delete API`
-- [ ] **S031** `feat(userns): add subid pool allocator and namespace setup`
-- [ ] **S032** `feat(oci): add OCI bundle generator with hardened defaults`
-- [ ] **S033** `feat(runtime): add runtime driver interface with crun/runc implementation`
-- [ ] **S034** `feat(init): add strata-init PID1 with user setup and zombie reaping`
-- [ ] **S035** `feat(cgroup): add cgroup v2 manager with OOM watcher`
-- [ ] **S036** `feat(lifecycle): add lifecycle state machine with reconcile on start`
-- [ ] **S037** `feat(net): add bridge, veth, IPAM and DNS`
-- [ ] **S038** `feat(net): add nftables policy, bandwidth shaping and conntrack limits`
-- [ ] **S039** `feat(exec): add streamed non-interactive exec API`
-- [ ] **S040** `feat(pty): add WebSocket terminal with resize, signals and session grace`
-- [ ] **S041** `feat(home): add home directory lifecycle and daemon-mediated Home API`
-- [ ] **S042** `feat(disk): add disk quota enforcement and usage measurement`
-- [ ] **S043** `feat(ports): add listening-port discovery and TCP-over-WebSocket tunnel`
-- [ ] **S044** `feat(cli): add sandbox management commands`
-- [ ] **S045** `feat(logs): add console log capture and exec audit trail`
-- [ ] **S046** `test(runtime): add lifecycle, persistence, isolation and limits integration suite`
-- [ ] **S047** `test(security): add container escape and isolation test suite`
-- [ ] **S048** `docs(runtime): document runtime, isolation model and initial security notes`
+- [x] **S029** `feat(overlay): add overlay mount manager` (2026-11-30, `0096e2e`)
+- [x] **S030** `feat(sandbox): add sandbox model, validation and create/delete API` (2026-11-30, `40c3361`)
+- [x] **S031** `feat(userns): add subid pool allocator and namespace setup` (2026-11-30, `5dfeba9`)
+- [x] **S032** `feat(oci): add OCI bundle generator with hardened defaults` (2026-11-30, `0db0766`)
+- [x] **S033** `feat(runtime): add runtime driver interface with crun/runc implementation` (2026-11-30, `4b0b83e`)
+- [x] **S034** `feat(init): add strata-init PID1 with user setup and zombie reaping` (2026-11-30, `ceb6679`)
+- [x] **S035** `feat(cgroup): add cgroup v2 manager with OOM watcher` (2026-11-30, `a8dbd02`)
+- [x] **S036** `feat(lifecycle): add lifecycle state machine with reconcile on start` (2026-12-04, `28bbc61`)
+- [x] **S037** `feat(net): add bridge, veth, IPAM and DNS` (2026-12-04, `49f0a99`)
+- [x] **S038** `feat(net): add nftables policy, bandwidth shaping and conntrack limits` (2026-12-04, `673cbe6`)
+- [x] **S039** `feat(exec): add streamed non-interactive exec API` (2026-12-04, `3b9929b`)
+- [x] **S040** `feat(pty): add WebSocket terminal with resize, signals and session grace` (2026-12-04, `120b89b`)
+- [x] **S041** `feat(home): add home directory lifecycle and daemon-mediated Home API` (2026-12-04, `4109ea9`)
+- [x] **S042** `feat(disk): add disk quota enforcement and usage measurement` (2026-12-05, `418b481`; plus `ADR-0012` `bf9178a`)
+- [x] **S043** `feat(ports): add listening-port discovery and TCP-over-WebSocket tunnel` (2026-12-05, `90b63a2`)
+- [x] **S044** `feat(cli): add sandbox management commands` (2026-12-05, `c970eb4`)
+- [x] **S045** `feat(logs): add console log capture and exec audit trail` (2026-12-05, `5818416`)
+- [x] **S046** `test(runtime): add lifecycle, persistence, isolation and limits integration suite` (2026-12-05, `1f1d1e8`; re-verified 2026-12-13)
+- [x] **S047** `test(security): add container escape and isolation test suite` (2026-12-05, `b061798`; re-verified 2026-12-13)
+- [x] **S048** `docs(runtime): document runtime, isolation model and initial security notes` (2026-12-05, `e018086`; re-verified 2026-12-13)
 
 ## Phase S4 — Checkpoints & encryption (`phase/04-checkpoints`)
 - [ ] **S049** `feat(keys): add KeyProvider interface, local provider and HKDF derivation`

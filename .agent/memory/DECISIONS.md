@@ -22,3 +22,16 @@ Append-only log of architectural and operational decisions. Major architecture d
   - `ADR-0009` ([0009-non-apt-composable-toolchain-layers.md](../../docs/adr/0009-non-apt-composable-toolchain-layers.md)): **Non-apt composable toolchains** under `/opt/strata/toolchains/<name>` + `force-unsafe-io` (`S023`) + `setcap -r /usr/bin/ping` (`S025`).
   - `ADR-0010` ([0010-api-style-rest-sse-websocket-openapi.md](../../docs/adr/0010-api-style-rest-sse-websocket-openapi.md)): **OpenAPI-first REST/JSON + SSE + WebSocket** control plane.
 - **Consequences & Plan Amendments:** Full decision matrix and scope refinements (`S018, S023, S025, S029–S033, S037, S042, S052–S054, S056, S069`) recorded in [`docs/spike/report.md`](../../docs/spike/report.md).
+
+## 2026-12-04 — ADR-0011: Pure L3 Routed Point-to-Point veth vs Bridged L2 Isolation
+- **Context:** Sandbox root holds `CAP_NET_ADMIN`+`CAP_NET_RAW` inside its own `userns`/`netns`, enabling raw Ethernet/ARP/IP spoofing and broadcast floods if placed on a shared L2 bridge.
+- **Options:** (a) L2 bridge `strata0` with `isolated` port flag + `nft bridge` rules + `br_netfilter`; (b) Pure L3 routed `/32` peer veths (`st-<id>` host `<->` `eth0` netns) anchored on dummy L3 gateway `strata0` (`10.88.0.1/32`), no shared L2 domain, no `proxy_arp`.
+- **Choice (`docs/adr/0011-l2-isolation-design.md`):** Option (b) — pure L3 routed `/32` P2P veths + permanent neighbor pinning + `table inet strata` explicit-priority hooks (`prerouting -150`, `input -10`, `forward -10`, `postrouting 100`) without touching foreign firewall tables.
+- **Consequences:** Zero L2 broadcast domain or `br_netfilter` dependency; ARP/MAC/IP spoofing provably contained per veth; utilizes full `10.88.0.0/16` (1 IP per sandbox).
+
+## 2026-12-04 — ADR-0012: Combined Disk Budget via Dual XFS Project IDs & Dynamic Rebalancing
+- **Context:** `limits.disk_mb` sets one combined budget $B$ across `upper+work` (`proj_id_sys`) and `home` (`proj_id_home`), while XFS `prjquota` enforces hard limits per project ID (not across pairs), and ADR-0004 mandates distinct IDs to avoid `EXDEV` and keep $O(1)$ usage splits.
+- **Options:** (a) Static split (breaks 100% single-tree utilization); (b) single ID across all trees (loses $O(1)$ per-tree accounting); (c) **Dynamic Elastic Rebalancing Controller**.
+- **Choice (`docs/adr/0012-combined-disk-quota-dual-projid.md`):** Option (c) — allocate persistent `(proj_id_sys, proj_id_home)` in SQLite until purge; set $h_i = \max(u_i, B - u_{\text{other}})$ (clamped to current usage when $u_{\text{sys}} + u_{\text{home}} \ge B$), plus proportional inode limits $\max(8192, \text{disk\_mb}\times 256)$, rebalanced synchronously on lifecycle/Home/limit operations and every `1s` for active sandboxes.
+- **Consequences:** 0 B overshoot for single-tree or sequential writers, 100% budget usable by either tree, transient dual-writer overshoot strictly bounded to one `1s` window before kernel `ENOSPC` clamp, and `quota.disk_threshold` events emitted at 80/95/100%.
+

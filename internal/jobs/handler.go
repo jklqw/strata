@@ -11,6 +11,10 @@ import (
 // RegisterRoutes mounts GET /v1/jobs/{id} and POST /v1/jobs/{id}:cancel onto mux.
 func RegisterRoutes(mux *http.ServeMux, runner *Runner) {
 	mux.HandleFunc("GET /v1/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if runner == nil {
+			api.WriteError(w, r, http.StatusServiceUnavailable, "jobs_unavailable", "job runner is not configured", nil)
+			return
+		}
 		id := strings.TrimSpace(r.PathValue("id"))
 		if id == "" {
 			api.WriteError(w, r, http.StatusBadRequest, "invalid_job_id", "job id must not be empty", nil)
@@ -33,6 +37,10 @@ func RegisterRoutes(mux *http.ServeMux, runner *Runner) {
 		id, ok := strings.CutSuffix(rest, ":cancel")
 		if !ok || strings.Contains(id, "/") || strings.TrimSpace(id) == "" {
 			api.WriteError(w, r, http.StatusNotFound, "not_found", "unsupported jobs action path", nil)
+			return
+		}
+		if runner == nil {
+			api.WriteError(w, r, http.StatusServiceUnavailable, "jobs_unavailable", "job runner is not configured", nil)
 			return
 		}
 		job, err := runner.Cancel(r.Context(), id)

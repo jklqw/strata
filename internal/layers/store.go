@@ -297,6 +297,8 @@ func (s *Store) VerifyFull(_ context.Context, digest string) (Meta, error) {
 	return s.verifyLayer(digest, true)
 }
 
+var errStatMarkerMismatch = errors.New("diff tree metadata changed after sealing")
+
 func (s *Store) verifyLayer(digest string, fullTree bool) (Meta, error) {
 	if err := ValidateDigest(digest); err != nil {
 		return Meta{}, err
@@ -372,8 +374,10 @@ func (s *Store) verifyLayer(digest string, fullTree bool) (Meta, error) {
 	if err != nil {
 		return Meta{}, fmt.Errorf("%w: inspect diff tree %s: %w", ErrTampered, digest, err)
 	}
-	if statDigest != marker.StatDigest || stats.EntryCount != marker.EntryCount || stats.SizeBytes != marker.SizeBytes {
-		return Meta{}, fmt.Errorf("%w: diff tree metadata changed after sealing for %s", ErrTampered, digest)
+	if !fullTree {
+		if statDigest != marker.StatDigest || stats.EntryCount != marker.EntryCount || stats.SizeBytes != marker.SizeBytes {
+			return Meta{}, fmt.Errorf("%w: %w for %s", ErrTampered, errStatMarkerMismatch, digest)
+		}
 	}
 
 	if fullTree {
@@ -387,6 +391,77 @@ func (s *Store) verifyLayer(digest string, fullTree bool) (Meta, error) {
 	}
 
 	return meta, nil
+}
+
+// refreshSealMarker rewrites .sealed with fresh stat metadata after VerifyFull has proven
+// that tree content, ownership, permissions, and meta.json match the sealed digest.
+func (s *Store) refreshSealMarker(digest string) error {
+	if err := ValidateDigest(digest); err != nil {
+		return err
+	}
+	layerDir := filepath.Join(s.layersDir, digest)
+	diffDir := filepath.Join(layerDir, diffDirName)
+
+	metaRaw, err := readFileBeneath(layerDir, metaFileName, maxMetaBytes)
+	if err != nil {
+		return fmt.Errorf("read meta.json: %w", err)
+	}
+	metaHash := sha256.Sum256(metaRaw)
+
+	statDigest, stats, err := ComputeStatDigest(diffDir)
+	if err != nil {
+		return fmt.Errorf("compute stat digest: %w", err)
+	}
+
+	marker := SealMarker{
+		Version:    MarkerVersion,
+		Digest:     digest,
+		MetaSHA256: hex.EncodeToString(metaHash[:]),
+		StatDigest: statDigest,
+		EntryCount: stats.EntryCount,
+		SizeBytes:  stats.SizeBytes,
+		SealedAt:   time.Now().UTC(),
+	}
+	markerBytes, err := json.MarshalIndent(marker, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal .sealed marker: %w", err)
+	}
+	markerBytes = append(markerBytes, '\n')
+
+	if err := os.Chmod(layerDir, dirStagingMode); err != nil { // #nosec G302 -- temporarily unlock sealed layer dir to refresh .sealed after VerifyFull
+		return fmt.Errorf("unlock layer dir %s: %w", digest, err)
+	}
+	defer func() {
+		_ = os.Chmod(layerDir, dirImmutable)
+	}()
+
+	tmp, err := os.CreateTemp(layerDir, ".sealed.tmp-*")
+	if err != nil {
+		return fmt.Errorf("create temp .sealed marker: %w", err)
+	}
+	tmpName := tmp.Name()
+	renamed := false
+	defer func() {
+		if !renamed {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(markerBytes); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(fileImmutable); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, filepath.Join(layerDir, sealMarkerName)); err != nil {
+		return fmt.Errorf("replace .sealed marker: %w", err)
+	}
+	renamed = true
+	return os.Chmod(layerDir, dirImmutable)
 }
 
 // GC removes sealed layers not present in keepDigests or referenced by any registered image in SQLite.

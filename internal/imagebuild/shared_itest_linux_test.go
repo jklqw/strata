@@ -147,7 +147,6 @@ func ensureSharedUbuntu2404Base(t *testing.T) (BuildResult, *layers.Store, *imag
 			return
 		}
 		res.Image = &m
-		_, _ = reg.GC(ctx)
 
 		sharedBaseStore = ls
 		sharedBaseReg = reg

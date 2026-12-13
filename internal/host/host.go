@@ -433,7 +433,7 @@ func evalSysctlNet(snap Snapshot) Check {
 			Name:        "sysctl_net",
 			Status:      StatusWarn,
 			Message:     strings.Join(warnings, "; "),
-			Remediation: "set `sysctl -w net.ipv4.ip_forward=1` (`stratad` configures per-netns `ping_group_range` automatically)",
+			Remediation: "stratad temporarily sets net.ipv4.ip_forward=1 at startup (restored on clean shutdown) and per-netns ping_group_range; or persist `sysctl -w net.ipv4.ip_forward=1`",
 		}
 	}
 	return Check{

@@ -30,7 +30,23 @@ See [`docs/images.md`](images.md) for base image recipes, composable toolchains,
 | `strata image rm <name[@version]>` | Removes an image manifest if no active sandbox uses it (`DELETE /v1/images/{ref}`). |
 | `strata image gc` | Garbage-collects unreferenced immutable layers (`POST /v1/images:gc`). |
 | `strata image layers` | Lists sealed layers in the content-addressed layer store (`GET /v1/layers`). |
-| `strata completion <bash\|zsh\|fish>` | Outputs shell completion scripts. |
+| `strata completion <bash\|zsh\|fish>` | Outputs shell completion scripts covering host, image, and sandbox commands. |
+
+## Sandbox Commands (Phase S3)
+
+See [`docs/runtime.md`](runtime.md), [`docs/networking.md`](networking.md), [`docs/home-api.md`](home-api.md), and [`docs/security.md`](security.md) for lifecycle, resource limits, PTY terminal, Home API, tunneling, and isolation semantics.
+
+| Command | Description |
+|---|---|
+| `strata create --owner ID --name NAME --username USER [flags]` | Creates a sandbox (`--uid`, `--image`, `--toolchain`, `--memory-mb`, `--cpu-millis`, `--cpu-burst-millis`, `--pids`, `--disk-mb`, `--net-egress-kbps`, `--stop-after-s`, `--freeze-after-s`, `--evict-after-s`, `--env K=V`, `--keep-alive`, `--start`). |
+| `strata ls [--owner ID]` | Lists sandboxes in table or JSON (`list` alias; `GET /v1/sandboxes`). |
+| `strata inspect <id>` | Displays sandbox spec, state, IP, allocated IDs, and resource limits (`GET /v1/sandboxes/{id}`). |
+| `strata start\|stop\|restart\|pause\|resume <id>` | Transitions sandbox runtime/cgroup state. |
+| `strata shell [--user U] [--cwd DIR] [--session ID] [--cols N] [--rows N] [--grace S] <id> [cmd...]` | Opens or resumes an interactive WebSocket PTY terminal (`golang.org/x/term` raw mode + `SIGWINCH` resize forwarding). |
+| `strata exec [--user U] [--cwd DIR] [--timeout S] [--env K=V]... <id> -- <cmd...>` | Executes argv directly (no shell string) with streamed stdout/stderr and preserves the sandbox process exit code. |
+| `strata ports <id>` | Discovers listening TCP/TCP6 ports inside the sandbox network namespace (`GET /v1/sandboxes/{id}/ports`). |
+| `strata logs [--tail N] [--since SPEC] [-f\|--follow] <id>` | Queries or streams redacted sandbox console logs (`GET /v1/sandboxes/{id}/logs`). |
+| `strata rm [--purge] <id>` | Soft-deletes a sandbox (`delete` alias), or hard-purges directories and releases IP/userns/quota IDs (`--purge`). |
 
 ## Exit Codes
 

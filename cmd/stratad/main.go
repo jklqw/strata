@@ -3,10 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -14,15 +14,28 @@ import (
 	"time"
 
 	"github.com/jklqw/strata/internal/api"
+	"github.com/jklqw/strata/internal/cgroup"
 	"github.com/jklqw/strata/internal/config"
 	"github.com/jklqw/strata/internal/events"
+	strataexec "github.com/jklqw/strata/internal/exec"
+	stratahome "github.com/jklqw/strata/internal/home"
 	"github.com/jklqw/strata/internal/host"
 	"github.com/jklqw/strata/internal/imagebuild"
 	"github.com/jklqw/strata/internal/images"
 	"github.com/jklqw/strata/internal/jobs"
 	"github.com/jklqw/strata/internal/layers"
 	"github.com/jklqw/strata/internal/log"
+	stratalogs "github.com/jklqw/strata/internal/logs"
+	stratanet "github.com/jklqw/strata/internal/net"
+	"github.com/jklqw/strata/internal/nft"
+	"github.com/jklqw/strata/internal/overlay"
+	strataports "github.com/jklqw/strata/internal/ports"
+	stratapty "github.com/jklqw/strata/internal/pty"
+	"github.com/jklqw/strata/internal/quota"
+	"github.com/jklqw/strata/internal/runtime"
+	"github.com/jklqw/strata/internal/sandbox"
 	"github.com/jklqw/strata/internal/store"
+	"github.com/jklqw/strata/internal/userns"
 )
 
 var version = "dev"
@@ -66,6 +79,10 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	if err := os.MkdirAll(cfg.DataDir, 0o711); err != nil { // #nosec G301 -- 0711 allows mapped userns UID traversal to rootfs without directory listing
+		return fmt.Errorf("create data dir: %w", err)
+	}
+
 	st, err := store.Open(ctx, cfg.DBPath())
 	if err != nil {
 		return fmt.Errorf("open sqlite store: %w", err)
@@ -96,7 +113,7 @@ func run(args []string) error {
 			Type:    events.EventLayerTampered,
 			Payload: payload,
 		})
-	})
+	}).SetLogger(logger)
 
 	imageReg, err := images.NewRegistry(images.Options{
 		ImagesDir:  cfg.ImagesDir(),
@@ -117,6 +134,124 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("init image builder: %w", err)
 	}
+
+	overlayMgr, err := overlay.NewManager(overlay.Options{
+		DB:       st,
+		Registry: imageReg,
+	})
+	if err != nil {
+		return fmt.Errorf("init overlay manager: %w", err)
+	}
+
+	cgMgr, err := cgroup.NewManager(cgroup.Options{
+		DataDir: cfg.DataDir,
+		Bus:     bus,
+		Logger:  logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init cgroup manager: %w", err)
+	}
+	defer func() { _ = cgMgr.Close() }()
+	if pErr := cgMgr.ProtectDaemon(64 * 1024 * 1024); pErr != nil {
+		logger.Warn("unable to place stratad into protected cgroup slice", slog.String("error", pErr.Error()))
+	}
+
+	usernsPool, err := userns.NewPool(userns.PoolOptions{
+		DB:           st,
+		Pool:         cfg.Userns.Pool,
+		SandboxesDir: cfg.SandboxesDir(),
+	})
+	if err != nil {
+		return fmt.Errorf("init userns pool: %w", err)
+	}
+
+	nftMgr, err := nft.NewManager(nft.Options{
+		Config: cfg,
+		Logger: logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init nftables/tc policy manager: %w", err)
+	}
+
+	netMgr, err := stratanet.NewManager(stratanet.Options{
+		Config:       cfg,
+		DB:           st,
+		Logger:       logger,
+		SandboxesDir: cfg.SandboxesDir(),
+		Policy:       nftMgr,
+	})
+	if err != nil {
+		return fmt.Errorf("init network manager: %w", err)
+	}
+	if err := netMgr.InitHost(ctx); err != nil {
+		logger.Warn("host network initialization reported an error", slog.String("error", err.Error()))
+	}
+	defer func() { _ = netMgr.Close() }()
+
+	quotaMgr, err := quota.NewManager(quota.Options{
+		Mode:         cfg.Quota.Mode,
+		DataDir:      cfg.DataDir,
+		SandboxesDir: cfg.SandboxesDir(),
+		ProjIDBase:   cfg.Quota.ProjIDBase,
+		DB:           st,
+		Bus:          bus,
+		Logger:       logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init quota manager: %w", err)
+	}
+	defer func() { _ = quotaMgr.Close() }()
+
+	sbxMgr, err := sandbox.NewManager(sandbox.Options{
+		Config:            cfg,
+		DB:                st,
+		Registry:          imageReg,
+		Bus:               bus,
+		Userns:            usernsPool,
+		IPAM:              netMgr.IPAM(),
+		Quota:             quotaMgr,
+		LimitsApplier:     compositeLimitsApplier{cg: cgMgr, net: netMgr},
+		DiskLimitsApplier: quotaMgr,
+	})
+	if err != nil {
+		return fmt.Errorf("init sandbox manager: %w", err)
+	}
+	quotaMgr.SetSandboxes(sbxMgr)
+
+	rtRoot := cfg.Runtime.Root
+	if rtRoot == "" {
+		rtRoot = filepath.Join(cfg.DataDir, "runtime", cfg.Runtime.Driver)
+	}
+	rtDriver, err := runtime.NewCrunRuncDriver(runtime.CrunRuncOptions{
+		Driver:  cfg.Runtime.Driver,
+		Binary:  cfg.Runtime.Binary,
+		RootDir: rtRoot,
+	})
+	if err != nil {
+		return fmt.Errorf("init runtime driver: %w", err)
+	}
+	rtCtrl, err := runtime.NewController(runtime.ControllerOptions{
+		DB:           st,
+		Sandboxes:    sbxMgr,
+		Overlays:     overlayMgr,
+		Cgroups:      cgMgr,
+		Net:          netMgr,
+		Quota:        quotaMgr,
+		Driver:       rtDriver,
+		Bus:          bus,
+		Logger:       logger,
+		SandboxesDir: cfg.SandboxesDir(),
+	})
+	if err != nil {
+		return fmt.Errorf("init runtime controller: %w", err)
+	}
+	defer func() { _ = rtCtrl.Close() }()
+
+	if recErr := rtCtrl.Reconcile(ctx); recErr != nil {
+		logger.Warn("startup runtime reconcile reported errors", slog.String("error", recErr.Error()))
+	}
+	rtCtrl.RunReconcileLoop(ctx, 30*time.Second)
+	quotaMgr.StartLoop(ctx)
 
 	runner, err := jobs.NewRunner(jobs.RunnerOptions{
 		Store:   st,
@@ -144,6 +279,72 @@ func run(args []string) error {
 		}
 	}
 
+	auditStore, err := stratalogs.NewAuditStore(st)
+	if err != nil {
+		return fmt.Errorf("init exec audit store: %w", err)
+	}
+
+	execSvc, err := strataexec.NewService(strataexec.Options{
+		Sandboxes: sbxMgr,
+		Runner:    rtCtrl,
+		Audit:     auditStore,
+		Logger:    logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init exec service: %w", err)
+	}
+
+	ptySvc, err := stratapty.NewService(stratapty.Options{
+		Sandboxes: sbxMgr,
+		Runner:    rtCtrl,
+		Audit:     auditStore,
+		Logger:    logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init pty service: %w", err)
+	}
+	rtCtrl.RegisterStopHook(ptySvc.CloseSandbox)
+	defer func() { _ = ptySvc.Close(context.Background()) }()
+
+	logsSvc, err := stratalogs.NewService(stratalogs.Options{
+		SandboxesDir: cfg.SandboxesDir(),
+		Sandboxes:    sbxMgr,
+		Audit:        auditStore,
+		Logger:       logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init logs service: %w", err)
+	}
+	rtCtrl.RegisterStopHook(logsSvc.OnSandboxStop)
+	logsSvc.StartLoop(ctx)
+	defer func() { _ = logsSvc.Close() }()
+
+	portsSvc, err := strataports.NewService(strataports.Options{
+		Sandboxes: sbxMgr,
+		PIDFinder: rtCtrl,
+		Logger:    logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init ports service: %w", err)
+	}
+	rtCtrl.RegisterStopHook(portsSvc.CloseSandbox)
+	defer func() { _ = portsSvc.Close() }()
+
+	homeSvc, err := stratahome.NewService(stratahome.Options{
+		SandboxesDir: cfg.SandboxesDir(),
+		Sandboxes:    sbxMgr,
+		Quota:        quotaMgr,
+		Logger:       logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init home service: %w", err)
+	}
+	if removed, cleanErr := homeSvc.CleanupAllTempFiles(ctx); cleanErr != nil {
+		logger.Warn("home staging file cleanup completed with warnings", slog.String("err", cleanErr.Error()))
+	} else if removed > 0 {
+		logger.Info("cleaned stale home staging temp files", slog.Int("count", removed))
+	}
+
 	srv, err := api.NewServer(api.ServerOptions{
 		Config:     cfg,
 		Logger:     logger,
@@ -152,17 +353,22 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("init api server: %w", err)
 	}
-	srv.RegisterRoutes(func(mux *http.ServeMux) {
-		mux.Handle("GET /v1/events", events.NewSSEHandler(bus))
-		mux.Handle("GET /v1/host", host.NewHandler(cfg, nil))
-		jobs.RegisterRoutes(mux, runner)
-		imagebuild.RegisterRoutes(mux, imagebuild.HandlerOptions{
-			LayerStore: layerStore,
-			Registry:   imageReg,
-			Builder:    builder,
-			Runner:     runner,
-			RecipesDir: resolveRecipesDir(),
-		})
+	registerDaemonRoutes(srv, routeDeps{
+		Config:     cfg,
+		Bus:        bus,
+		Runner:     runner,
+		LayerStore: layerStore,
+		Registry:   imageReg,
+		Builder:    builder,
+		RecipesDir: resolveRecipesDir(),
+		Sandboxes:  sbxMgr,
+		Lifecycle:  rtCtrl.HandleLifecycle,
+		Exec:       execSvc,
+		PTY:        ptySvc,
+		Logs:       logsSvc,
+		Ports:      portsSvc,
+		Home:       homeSvc,
+		Quota:      quotaMgr,
 	})
 	if err := srv.Start(); err != nil {
 		return fmt.Errorf("start api server: %w", err)
@@ -176,6 +382,10 @@ func run(args []string) error {
 
 	<-ctx.Done()
 	logger.Info("stratad shutting down")
+
+	ptyCloseCtx, ptyCloseCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = ptySvc.Close(ptyCloseCtx)
+	ptyCloseCancel()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -224,4 +434,24 @@ func cleanAbsEnvPath(key string) string {
 		return ""
 	}
 	return abs
+}
+
+type compositeLimitsApplier struct {
+	cg  sandbox.LiveLimitsApplier
+	net sandbox.LiveLimitsApplier
+}
+
+func (c compositeLimitsApplier) ApplyLimits(ctx context.Context, sandboxID string, limits sandbox.Limits) error {
+	var errs []error
+	if c.cg != nil {
+		if err := c.cg.ApplyLimits(ctx, sandboxID, limits); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if c.net != nil {
+		if err := c.net.ApplyLimits(ctx, sandboxID, limits); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
