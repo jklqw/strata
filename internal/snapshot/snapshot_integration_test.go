@@ -22,7 +22,8 @@ import (
 	"github.com/jklqw/strata/internal/keys"
 	"github.com/jklqw/strata/internal/layers"
 	"github.com/jklqw/strata/internal/manifest"
-	"github.com/jklqw/strata/internal/oci"
+	stratanet "github.com/jklqw/strata/internal/net"
+	"github.com/jklqw/strata/internal/nft"
 	"github.com/jklqw/strata/internal/overlay"
 	"github.com/jklqw/strata/internal/runtime"
 	"github.com/jklqw/strata/internal/sandbox"
@@ -84,17 +85,16 @@ func TestSnapshotRootWhiteoutXattrAndConsistentFreezeCrashVM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool, err := userns.NewPool(st, config.UsernsPoolConfig{Base: 200000, Size: 65536, Count: 64})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sandboxesDir := filepath.Join(workRoot, "sandboxes")
-	sbMgr, err := sandbox.NewManager(sandbox.Options{
+	cfg := config.Default()
+	cfg.DataDir = workRoot
+	cfg.Runtime.Root = filepath.Join(workRoot, "rt")
+	cfg.Userns.Pool = config.UsernsPoolConfig{Base: 200000, Size: 65536, Count: 64}
+	cfg.Quota.Mode = "soft-du"
+
+	pool, err := userns.NewPool(userns.PoolOptions{
 		DB:           st,
-		SandboxesDir: sandboxesDir,
-		Images:       reg,
-		UsernsPool:   pool,
-		LimitsMax:    config.Default().Limits.Max,
+		Pool:         cfg.Userns.Pool,
+		SandboxesDir: cfg.SandboxesDir(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -110,11 +110,40 @@ func TestSnapshotRootWhiteoutXattrAndConsistentFreezeCrashVM(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cgMgr.Close() })
 
-	ociGen, err := oci.NewGenerator(oci.Options{CgroupSlice: "strata-itest-snap.slice"})
+	nftMgr, err := nft.NewManager(nft.Options{Config: cfg})
 	if err != nil {
 		t.Fatal(err)
 	}
-	drv, err := runtime.NewCrunRuncDriver(runtime.DriverCrun, filepath.Join(workRoot, "rt"))
+	netMgr, err := stratanet.NewManager(stratanet.Options{
+		Config:       cfg,
+		DB:           st,
+		SandboxesDir: cfg.SandboxesDir(),
+		Policy:       nftMgr,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := netMgr.InitHost(ctx); err != nil {
+		t.Fatalf("InitHost: %v", err)
+	}
+	t.Cleanup(func() { _ = netMgr.Close() })
+
+	sbMgr, err := sandbox.NewManager(sandbox.Options{
+		Config:        cfg,
+		DB:            st,
+		Registry:      reg,
+		Bus:           bus,
+		Userns:        pool,
+		IPAM:          netMgr.IPAM(),
+		LimitsApplier: cgMgr,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drv, err := runtime.NewCrunRuncDriver(runtime.CrunRuncOptions{
+		Driver:  runtime.DriverCrun,
+		RootDir: cfg.Runtime.Root,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,10 +152,10 @@ func TestSnapshotRootWhiteoutXattrAndConsistentFreezeCrashVM(t *testing.T) {
 		Sandboxes:    sbMgr,
 		Overlays:     ovMgr,
 		Cgroups:      cgMgr,
-		OCIGen:       ociGen,
+		Net:          netMgr,
 		Driver:       drv,
 		Bus:          bus,
-		SandboxesDir: sandboxesDir,
+		SandboxesDir: cfg.SandboxesDir(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -143,8 +172,8 @@ func TestSnapshotRootWhiteoutXattrAndConsistentFreezeCrashVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = ctrl.Stop(context.Background(), sb.ID, true)
-		_ = sbMgr.Delete(context.Background(), sb.ID, true)
+		_, _ = ctrl.Stop(context.Background(), sb.ID)
+		_, _ = sbMgr.Delete(context.Background(), sb.ID, true)
 	})
 
 	if _, err := ctrl.Start(ctx, sb.ID); err != nil {
@@ -241,7 +270,7 @@ func TestSnapshotRootWhiteoutXattrAndConsistentFreezeCrashVM(t *testing.T) {
 	}
 
 	// Verify sandbox was thawed cleanly after consistent scan.
-	if frozen, fErr := cgMgr.FreezeState(sb.ID); fErr != nil || frozen {
+	if frozen, fErr := cgMgr.IsFrozen(ctx, sb.ID); fErr != nil || frozen {
 		t.Fatalf("expected sandbox thawed after consistent scan: frozen=%v err=%v", frozen, fErr)
 	}
 
@@ -252,14 +281,17 @@ func TestSnapshotRootWhiteoutXattrAndConsistentFreezeCrashVM(t *testing.T) {
 	if err := ctrl.Reconcile(ctx); err != nil {
 		t.Fatalf("Reconcile after simulated freeze crash: %v", err)
 	}
-	if frozen, fErr := cgMgr.FreezeState(sb.ID); fErr != nil || frozen {
+	if frozen, fErr := cgMgr.IsFrozen(ctx, sb.ID); fErr != nil || frozen {
 		t.Fatalf("Reconcile did not thaw sandbox left frozen on crash: frozen=%v err=%v", frozen, fErr)
 	}
-	res, err := ctrl.Exec(ctx, sb.ID, runtime.ExecOptions{
-		Command: []string{"/bin/echo", "thawed-ok"},
-		Timeout: 5 * time.Second,
+	execCtx, execCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer execCancel()
+	var stdout bytes.Buffer
+	res, err := ctrl.Exec(execCtx, sb.ID, runtime.ExecOptions{
+		Args:   []string{"/bin/echo", "thawed-ok"},
+		Stdout: &stdout,
 	})
-	if err != nil || res.ExitCode != 0 || !strings.Contains(string(res.Stdout), "thawed-ok") {
-		t.Fatalf("exec after crash-thaw failed: res=%+v err=%v", res, err)
+	if err != nil || res.ExitCode != 0 || !strings.Contains(stdout.String(), "thawed-ok") {
+		t.Fatalf("exec after crash-thaw failed: res=%+v stdout=%q err=%v", res, stdout.String(), err)
 	}
 }

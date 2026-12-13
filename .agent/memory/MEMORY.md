@@ -13,9 +13,9 @@
 ## State of the World (<= 80 lines)
 - **Repository:** `strata` (greenfield Go single-host sandbox engine).
 - **Current branch:** `phase/04-checkpoints` (branched from `main` at `714f9d6` / tag `phase-03-done`). Do NOT merge until Phase S4 completes (`S066`).
-- **Current phase:** Phase S4 — Checkpoints & encryption (`S049`–`S066`). Completed `S049`–`S052`; next = **`S053`** (`manifest`).
-- **Completed:** `phase-00-done`, `phase-01-done`, `phase-02-done` (`a04c80b`), `phase-03-done` (`714f9d6`), `S049` (`fb21261`), `S050` (`c584e1b`), `S051` (`a55af9f` + `cd3e217`), `S052` (2026-12-13).
-- **Phase S4A Shipped (`S049`–`S052`):** `internal/keys` (`KeyProvider`, HKDF-SHA256 `enc`/`id`/`manifest`/`index`, `0600` `LocalProvider`, Appendix A.2 `HTTPProvider` memory-only TTL cache), `internal/crypto` (`STRB v2` per `ADR-0013`, `XChaCha20-Poly1305` + `AES-256-GCM` `2^32` cap, length-prefixed header+owner+chunk AAD, `libsodium`/`cryptography` vectors), `internal/blobstore` (`BlobStore`, `os.Root` `LocalFS`, Appendix A.1 streaming `HTTPClient`, shared conformance suite), `internal/chunker` (race-free FastCDC `256K/1M/4M`, `1037.87 MB/s`, bounded `zstd` + entropy bypass).
+- **Current phase:** Phase S4 — Checkpoints & encryption (`S049`–`S066`). Completed `S049`–`S056`; next = **`S057`** (retention & deletion).
+- **Completed:** `phase-00-done`, `phase-01-done`, `phase-02-done` (`a04c80b`), `phase-03-done` (`714f9d6`), `S049` (`fb21261`), `S050` (`c584e1b`), `S051` (`a55af9f` + `cd3e217`), `S052` (`a5fca9c`), `S053` (`295976c`), `S054` (`6336076`), `S055` (`8e115e8`), `S056` (`f546e1b`) (2026-12-13).
+- **Phase S4A+S4B Shipped (`S049`–`S056`):** `internal/keys` (`KeyProvider`, HKDF-SHA256 `enc`/`id`/`manifest`/`index`, `0600` `LocalProvider`, Appendix A.2 `HTTPProvider` memory-only TTL cache), `internal/crypto` (`STRB v2` per `ADR-0013`, `XChaCha20-Poly1305` + `AES-256-GCM` `2^32` cap, header+owner+chunk AAD, independent vectors), `internal/blobstore` (`BlobStore`, `os.Root` `LocalFS`, Appendix A.1 streaming `HTTPClient`), `internal/chunker` (race-free FastCDC `256K/1M/4M`, `1037.87 MB/s`, bounded `zstd`), `internal/manifest` (`ADR-0014`, streaming `1M`-entry bounded memory, `0009` rollback/fork watermarks), `internal/snapshot` (`openat2` rooted scanner, `0010` `(dev,ino,size,mtime,ctime)` index, freeze/thaw), `internal/checkpoint` (`0011` two-phase resumable checkpoints, lazy KeyProvider in `stratad`, OpenAPI/client/CLI), `internal/restore` (`ADR-0015`, `0012` same-FS `projid=0` staging + `RENAME_EXCHANGE` swap + `Reconcile` + `:restore`).
 - **Selected Core Stack (`ADR-0001`..`0013`):**
   - Runtime: **`crun` (`runc`-compatible) + per-sandbox `userns` + idmapped OverlayFS** (`21.7 ms` p50, `10.2 MiB PSS` at `N=20`); `runsc --overlay2=none` optional secondary driver.
   - Networking (`ADR-0011`): **Pure-L3 routed `/32` point-to-point veth** (`strata0` dummy gateway + host DNS forwarder + exclusive `table inet strata` `nftables` + `tc` HTB/ingress policing; no shared L2 broadcast domain).
@@ -27,5 +27,5 @@
   1. `B001`: Non-interactive `sudo` unavailable on host -> mitigated via `strata-dev` Lima KVM VM.
   2. `B002`: No privileged GitHub Actions runner -> mitigated via `privileged.yml` stub + `make vm-test`.
   3. `B004`: `crun exec: error loading config.json` cold-VM-boot flake is **MITIGATED** (`273f777`), root cause NOT proven; passed 3/3 cold-boot rounds on 2026-12-13.
-  4. **Phase S4 risks (`S053`+):** kernel-created OverlayFS `0/0` whiteouts carry host `uid=0:0` (`S053`/`S054`/`S056` must normalize IDs and handle whiteouts explicitly); manifest chunking/ordering & monotonic sequence rollback state must survive partial uploads/daemon crashes.
+  4. **Phase S4 risks (`S057`+):** retention/GC must honor active `restore_runs`/`checkpoint_runs` & BlobStore grace periods; `stratad` lazy KeyProvider assumes local `master.key` / Hearth endpoint becomes available before checkpoint/restore calls.
 

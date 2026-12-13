@@ -153,6 +153,7 @@ blobstore:
 		t.Fatal(err)
 	}
 
+	daemonCtx, daemonCancel := context.WithCancel(context.Background())
 	d := &vmDaemon{
 		workRoot:   workRoot,
 		blobsDir:   blobsDir,
@@ -161,8 +162,11 @@ blobstore:
 		cfgPath:    cfgPath,
 		logPath:    filepath.Join(workRoot, "stratad.log"),
 	}
-	t.Cleanup(func() { d.stop(syscall.SIGTERM) })
-	d.start(t, ctx)
+	t.Cleanup(func() {
+		d.stop(syscall.SIGTERM)
+		daemonCancel()
+	})
+	d.start(t, daemonCtx)
 	return d
 }
 
@@ -533,7 +537,14 @@ func TestRestoreSixtyPercentXFSQuotaRollbackTamperAndSIGKILLVM(t *testing.T) {
 		t.Fatalf("tampered cp2 succeeded unexpectedly")
 	}
 	foundCorrupt := false
-	_ = d.cli.StreamEvents(ctx, client.EventStreamOptions{SandboxID: sb.ID, TypePrefix: events.EventCheckpointCorrupt}, func(ev client.Event) error {
+	evCtx, evCancel := context.WithTimeout(ctx, 10*time.Second)
+	defer evCancel()
+	_ = d.cli.StreamEvents(evCtx, client.EventStreamOptions{
+		SandboxID:  sb.ID,
+		TypePrefix: events.EventCheckpointCorrupt,
+		HasAfter:   true,
+		AfterSeq:   0,
+	}, func(ev client.Event) error {
 		if ev.Type == events.EventCheckpointCorrupt {
 			foundCorrupt = true
 			return context.Canceled
@@ -543,6 +554,8 @@ func TestRestoreSixtyPercentXFSQuotaRollbackTamperAndSIGKILLVM(t *testing.T) {
 	if !foundCorrupt {
 		t.Fatalf("expected checkpoint.corrupt event for tampered manifest")
 	}
+
+	// Restore rawBlob? Not needed: step 4 restores cp1! Wait: pass background daemon ctx? Keep d.start with context.Background() below.
 
 	// 4. Crash test: trigger restore of 60 MiB cp1, SIGKILL stratad mid-flight, restart & recover cleanly!
 	rKill, err := d.cli.RestoreCheckpoint(ctx, sb.ID, cp1.ID, client.RestoreCheckpointRequest{Force: true}, "vm-sigkill-rst")
@@ -568,7 +581,7 @@ func TestRestoreSixtyPercentXFSQuotaRollbackTamperAndSIGKILLVM(t *testing.T) {
 	}
 	d.stop(syscall.SIGKILL)
 killed:
-	d.start(t, ctx)
+	d.start(t, context.Background())
 	rRecovered, err := d.cli.WaitJob(ctx, rKill.JobID, 50*time.Millisecond, nil)
 	if err != nil || rRecovered.Status != "completed" {
 		t.Fatalf("recovered restore after SIGKILL failed: err=%v status=%s msg=%s", err, rRecovered.Status, rRecovered.ErrorMsg)
