@@ -295,10 +295,10 @@ func TestS046LifecycleAptPersistenceLimitsIsolationHomeAndKill9VM(t *testing.T) 
 	// Real apt-get update && install small package (jq) over live NATed sandbox network.
 	aptRes, err := cli.Exec(ctx, alice.ID, client.ExecRequest{
 		User:     "root",
-		TimeoutS: 180,
+		TimeoutS: 300,
 		Cmd: []string{
 			"/bin/sh", "-c",
-			"apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends jq && /usr/bin/jq -n '1+2'",
+			"apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 update -qq && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 install -y -qq --no-install-recommends jq && /usr/bin/jq -n '1+2'",
 		},
 	})
 	if err != nil || aptRes.ExitCode != 0 || strings.TrimSpace(string(aptRes.Stdout)) != "3" {
@@ -425,7 +425,7 @@ assert errs > 0, "expected fork failure above pids.max=24"
 	}
 
 	// 3c. XFS disk quota live update + enforcement.
-	_, _ = cli.Exec(ctx, alice.ID, client.ExecRequest{User: "root", Cmd: []string{"/usr/bin/apt-get", "clean"}})
+	_, _ = cli.Exec(ctx, alice.ID, client.ExecRequest{User: "root", Cmd: []string{"/bin/sh", "-c", "apt-get clean && sync"}})
 	qBefore, err := cli.GetSandboxQuota(ctx, alice.ID)
 	if err != nil {
 		t.Fatalf("GetSandboxQuota: %v", err)
@@ -446,11 +446,12 @@ assert errs > 0, "expected fork failure above pids.max=24"
 	}); err != nil {
 		t.Fatalf("UpdateSandbox tight disk_mb=%d: %v", tightDiskMB, err)
 	}
+	writeMB := tightDiskMB + 16
 	ddRes, _ := cli.Exec(ctx, alice.ID, client.ExecRequest{
-		Cmd: []string{"/usr/bin/dd", "if=/dev/zero", "of=/home/alice/too_big.bin", "bs=1M", "count=32"},
+		Cmd: []string{"/usr/bin/dd", "if=/dev/zero", "of=/home/alice/too_big.bin", "bs=1M", fmt.Sprintf("count=%d", writeMB)},
 	})
 	if ddRes.ExitCode == 0 {
-		t.Fatalf("expected 32MiB write to fail inside %dMiB XFS quota, stdout=%q stderr=%q", tightDiskMB, ddRes.Stdout, ddRes.Stderr)
+		t.Fatalf("expected %dMiB write to fail inside %dMiB XFS quota, stdout=%q stderr=%q", writeMB, tightDiskMB, ddRes.Stdout, ddRes.Stderr)
 	}
 	_, _ = cli.Exec(ctx, alice.ID, client.ExecRequest{Cmd: []string{"/bin/rm", "-f", "/home/alice/too_big.bin"}})
 
@@ -492,6 +493,17 @@ assert errs > 0, "expected fork failure above pids.max=24"
 		t.Fatal("timed out waiting for sandbox.oom SSE event")
 	}
 	oomCancel()
+	if _, err := cli.UpdateSandbox(ctx, alice.ID, client.UpdateSandboxRequest{
+		Limits: &client.SandboxLimits{
+			MemoryMB:      256,
+			CPUMillis:     500,
+			PIDs:          128,
+			DiskMB:        tightDiskMB + 16,
+			NetEgressKBps: 50000,
+		},
+	}); err != nil {
+		t.Fatalf("UpdateSandbox restore memory=256 after OOM: %v", err)
+	}
 	if _, err := cli.RestartSandbox(ctx, alice.ID); err != nil {
 		t.Fatalf("RestartSandbox after OOM: %v", err)
 	}
@@ -528,7 +540,7 @@ import socket, time, urllib.request
 last_err = None
 for attempt in range(3):
     try:
-        r = urllib.request.urlopen("http://archive.ubuntu.com/ubuntu/", timeout=15)
+        r = urllib.request.urlopen("http://archive.ubuntu.com/ubuntu/dists/noble/Release", timeout=15)
         assert r.status == 200, f"internet status {r.status}"
         last_err = None
         break
@@ -572,8 +584,9 @@ print("ISOLATION_OK")
 
 	for _, sb := range []*client.Sandbox{alice, bob} {
 		isoRes, iErr := cli.Exec(ctx, sb.ID, client.ExecRequest{
-			User: "root",
-			Cmd:  []string{"/usr/bin/python3", "-c", isolationScript},
+			User:     "root",
+			TimeoutS: 90,
+			Cmd:      []string{"/usr/bin/python3", "-c", isolationScript},
 		})
 		if iErr != nil || isoRes.ExitCode != 0 || !strings.Contains(string(isoRes.Stdout), "ISOLATION_OK") {
 			t.Fatalf("isolation/egress check failed in %s (%s): res=%+v err=%v", sb.Username, sb.ID, isoRes, iErr)

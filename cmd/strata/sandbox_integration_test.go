@@ -46,6 +46,9 @@ func TestCLISandboxLifecycleAndExecVM(t *testing.T) {
 	if dataDir == "" {
 		dataDir = "/var/lib/strata"
 	}
+	if err := os.MkdirAll(filepath.Join(dataDir, "tmp"), 0o711); err != nil {
+		t.Fatal(err)
+	}
 	workRoot, err := os.MkdirTemp(filepath.Join(dataDir, "tmp"), "itest-cli-*")
 	if err != nil {
 		t.Fatal(err)

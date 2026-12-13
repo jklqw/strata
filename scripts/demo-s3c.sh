@@ -147,8 +147,8 @@ done
 HOST_PORT=$(cat "${HOST_PORT_FILE}")
 
 echo "[demo-s3c] Verifying internet egress + DNS works AND mutual/host/metadata/SMTP isolation holds..."
-"${STRATA_BIN}" exec "${SB1}" -- /usr/bin/curl -4 -sfI --retry 2 --max-time 25 http://archive.ubuntu.com/ubuntu/ >/dev/null
-"${STRATA_BIN}" exec "${SB2}" -- /usr/bin/curl -4 -sfI --retry 2 --max-time 25 http://archive.ubuntu.com/ubuntu/ >/dev/null
+"${STRATA_BIN}" exec "${SB1}" -- /usr/bin/curl -4 -sfI --retry 2 --max-time 25 http://archive.ubuntu.com/ubuntu/dists/noble/Release >/dev/null
+"${STRATA_BIN}" exec "${SB2}" -- /usr/bin/curl -4 -sfI --retry 2 --max-time 25 http://archive.ubuntu.com/ubuntu/dists/noble/Release >/dev/null
 
 "${STRATA_BIN}" exec "${SB1}" --user root -- /usr/bin/python3 -c "
 import socket

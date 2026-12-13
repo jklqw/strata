@@ -338,6 +338,7 @@ func TestXFSQuotaAndElasticBudgetVM(t *testing.T) {
 	}
 
 	// 4. Delete big7.bin + fill900k.bin from home -> rebalances upper headroom back up to full ~8 MiB.
+	// Wait briefly for XFS background inodegc + 1s rebalancer to reclaim unlinked blocks before writing.
 	for _, fname := range []string{"big7.bin", "fill900k.bin"} {
 		delReq, _ := http.NewRequestWithContext(ctx, http.MethodDelete, "http://unix/v1/sandboxes/"+sb.ID+"/home/files/"+fname, nil)
 		delResp, err := httpCli.Do(delReq)
@@ -345,6 +346,14 @@ func TestXFSQuotaAndElasticBudgetVM(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = delResp.Body.Close()
+	}
+	rebalanceDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(rebalanceDeadline) {
+		quAfterDel, qErr := cli.GetSandboxQuota(ctx, sb.ID)
+		if qErr == nil && quAfterDel.SysHardBytes >= 6*1024*1024 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 
 	upOK, err := cli.Exec(ctx, sb.ID, client.ExecRequest{
