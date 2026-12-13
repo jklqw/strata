@@ -60,8 +60,8 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 
 ## Phase S4 — Checkpoints & encryption (`phase/04-checkpoints`)
 - [x] **S049** `feat(keys): add KeyProvider interface, local provider and HKDF derivation` (2026-12-13, `fb21261`)
-- [x] **S050** `feat(crypto): add chunk cipher with AAD binding, versioned format and test vectors` (2026-12-13)
-- [ ] **S051** `feat(blobstore): add BlobStore interface, localfs and http implementations with conformance suite`
+- [x] **S050** `feat(crypto): add chunk cipher with AAD binding, versioned format and test vectors` (2026-12-13, `c584e1b`)
+- [x] **S051** `feat(blobstore): add BlobStore interface, localfs and http implementations with conformance suite` (2026-12-13)
 - [ ] **S052** `feat(chunker): add content-defined chunking and zstd policy`
 - [ ] **S053** `feat(manifest): add encrypted file manifest format with whiteouts, xattrs and hardlinks`
 - [ ] **S054** `feat(snapshot): add scanner with local file index and consistency modes`

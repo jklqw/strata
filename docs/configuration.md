@@ -38,8 +38,8 @@ See [`config.example.yaml`](../config.example.yaml) for a complete, validated te
 | `sched.disk_free_watermark_pct` | `STRATA_SCHED_DISK_FREE_WATERMARK_PCT` | `10` | Minimum free disk percentage before admission rejects (`1..99`). |
 | `sched.max_sandboxes` | `STRATA_SCHED_MAX_SANDBOXES` | `200` | Hard sandbox count cap (`>= 1`). |
 | `blobstore.type` | `STRATA_BLOBSTORE_TYPE` | `localfs` | `localfs` or `http` (Appendix A.1). |
-| `blobstore.localfs.path` | `STRATA_BLOBSTORE_LOCALFS_PATH` | `<data_dir>/blobs` | Local blob directory (defaults relative to `data_dir`). |
-| `blobstore.http.{url,token_file,ca}` | `STRATA_BLOBSTORE_HTTP_*` | `""` | Remote HTTP BlobStore endpoint and credentials. |
+| `blobstore.localfs.path` | `STRATA_BLOBSTORE_LOCALFS_PATH` | `<data_dir>/blobs` | Local blob directory (`os.Root`-confined `0700`/`0600` hex-namespaced `ab/cd/<id>` shards, fsynced atomic puts; defaults relative to `data_dir`). |
+| `blobstore.http.{url,token_file,ca}` | `STRATA_BLOBSTORE_HTTP_*` | `""` | Remote Hearth HTTP BlobStore endpoint (HTTPS + bearer/mTLS, streaming `<= 16 MiB` blobs, `<= 1000` check batches, retryable-only backoff). |
 | `keys.type` | `STRATA_KEYS_TYPE` | `local` | `local` or `http` (Appendix A.2). |
 | `keys.local.master_key_file` | `STRATA_KEYS_LOCAL_MASTER_KEY_FILE` | `/etc/strata/master.key` | Local 32-byte master key file (must be a non-symlink regular file with mode `0600` owned by the daemon UID, non-zero; must exist before checkpoints). |
 | `keys.http.{url,token_file,ca}` | `STRATA_KEYS_HTTP_*` | `""` | Remote Hearth `POST /v1/keys:derive` endpoint (HTTPS + bearer token or mTLS; derived owner keys cached in memory only with short TTL and best-effort zeroization on eviction). |
