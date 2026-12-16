@@ -64,6 +64,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Expanded Phase S3 documentation (`docs/{runtime,security,networking,home-api,cli,configuration}.md`), made nil-service registration consistent across `pty`/`logs`/`jobs`, extracted `registerDaemonRoutes`, and added an offline bi-directional route contract test (`cmd/stratad/routes_contract_test.go`) verifying daemon routes match `api/openapi.yaml` without drift (`S048`).
 
 ### Fixed
+- Fixed a channel close/send data race in console log follow/subscribe (`internal/logs/service.go`) using single-owner `done` signaling and mutex-guarded non-blocking fan-out, audited all `close(` sites across `internal/`, and added 50x `-race` stress tests in `internal/logs` and `internal/events` (`Refs: S045`).
 - Published immutable `ubuntu-24.04@1.0.1` base recipe (`images/base/ubuntu-24.04.yaml`) adding `apt`, `gpgv`, and `ubuntu-keyring` so `apt-get` works inside sandboxes without mutating `ubuntu-24.04@1.0.0`, and updated `docs/images.md`, integration tests, and `scripts/demo-s3a.sh` (`Refs: S025`).
 - Updated `layers.MountVerifier` (`internal/layers`) to fall back to `Store.VerifyFull` on stat-marker mismatches (e.g. benign `ctime` updates), refreshing `.sealed` and logging a warning when the full tree digest matches while still refusing actual tampering with `ErrTampered` (`Refs: S027`).
 - Raised Linux host probe command timeout (`internal/host`) from `5s` to `30s` (with parent context cancellation) and exempted `merge:` commit subjects in `.githooks/commit-msg` (`Refs: S018`).

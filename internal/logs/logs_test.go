@@ -421,3 +421,96 @@ func TestAuditStoreRecordsMetadataWithoutSecretValues(t *testing.T) {
 		}
 	}
 }
+
+func TestLogsFollowSubscribeClosePublishStress(t *testing.T) {
+	sbDir := t.TempDir()
+	st := newMemSandboxStore()
+	st.put(&sandbox.Sandbox{
+		ID:      "sbx_logstress",
+		OwnerID: "u_owner1",
+		Name:    "stress",
+		State:   sandbox.StateRunning,
+	})
+	logDir := filepath.Join(sbDir, "sbx_logstress", "logs")
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rawPath := filepath.Join(logDir, "console.log")
+	if err := os.WriteFile(rawPath, []byte("boot\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	svc, err := logs.NewService(logs.Options{
+		SandboxesDir:   sbDir,
+		Sandboxes:      st,
+		MaxFileBytes:   64 * 1024,
+		MaxFiles:       2,
+		MaxBytesPerSec: 1024 * 1024,
+		BurstBytes:     2 * 1024 * 1024,
+		IngestInterval: 5 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	loopCtx, loopCancel := context.WithCancel(t.Context())
+	defer loopCancel()
+	svc.StartLoop(loopCtx)
+
+	var wg sync.WaitGroup
+	stopAppends := make(chan struct{})
+
+	// Concurrent console log writers.
+	for w := 0; w < 3; w++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 60; i++ {
+				select {
+				case <-stopAppends:
+					return
+				default:
+				}
+				f, oErr := os.OpenFile(rawPath, os.O_WRONLY|os.O_APPEND, 0o600)
+				if oErr == nil {
+					_, _ = f.WriteString("stress line\n")
+					_ = f.Close()
+				}
+				if i%10 == 0 {
+					_ = id
+					time.Sleep(time.Millisecond)
+				}
+			}
+		}(w)
+	}
+
+	// Concurrent Follow subscribers starting, consuming briefly, and canceling.
+	for s := 0; s < 16; s++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for round := 0; round < 4; round++ {
+				fCtx, fCancel := context.WithTimeout(t.Context(), time.Duration(8+(idx+round)%15)*time.Millisecond)
+				_ = svc.Follow(fCtx, "sbx_logstress", logs.QueryOptions{Tail: 5, HasTail: true}, func(_ logs.LogEntry) error {
+					return nil
+				})
+				fCancel()
+			}
+		}(s)
+	}
+
+	time.Sleep(35 * time.Millisecond)
+	close(stopAppends)
+	if err := svc.Close(); err != nil {
+		t.Fatalf("svc.Close: %v", err)
+	}
+	wg.Wait()
+
+	// Follow after Close returns cleanly without blocking or panicking.
+	afterCtx, afterCancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer afterCancel()
+	if err := svc.Follow(afterCtx, "sbx_logstress", logs.QueryOptions{}, func(_ logs.LogEntry) error {
+		return nil
+	}); err != nil {
+		t.Fatalf("Follow after Close returned err=%v, want nil", err)
+	}
+}
