@@ -1310,6 +1310,74 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /v1/sandboxes/{id}/diff:
+    get:
+      summary: Stream bounded-memory diff across base image, checkpoints, and live sandbox state
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: kind
+          in: query
+          schema:
+            type: string
+            enum: [system, home]
+            default: system
+        - name: against
+          in: query
+          schema:
+            type: string
+            default: base
+        - name: to
+          in: query
+          schema:
+            type: string
+            default: now
+        - name: prefix
+          in: query
+          schema:
+            type: string
+        - name: change
+          in: query
+          schema:
+            type: string
+            enum: [added, modified, deleted, type_changed, metadata]
+        - name: cursor
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 2000
+        - name: force_rehash
+          in: query
+          schema:
+            type: boolean
+        - name: timeout_s
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 300
+      responses:
+        "200":
+          description: Diff summary and paginated changes (never includes file contents)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiffResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
   /v1/sandboxes/{id}/checkpoints:
     post:
       summary: Queue an asynchronous checkpoint job for system diff and/or home
@@ -2455,6 +2523,152 @@ components:
         truncated:
           type: boolean
 
+    DiffEntry:
+      type: object
+      additionalProperties: false
+      required:
+        - raw_path_b64
+        - change
+      properties:
+        path:
+          type: string
+        raw_path_b64:
+          type: string
+        change:
+          type: string
+          enum: [added, modified, deleted, type_changed, metadata]
+        from_kind:
+          type: string
+        to_kind:
+          type: string
+        from_size:
+          type: integer
+          format: int64
+        to_size:
+          type: integer
+          format: int64
+        bytes_delta:
+          type: integer
+          format: int64
+        changed_fields:
+          type: array
+          items:
+            type: string
+
+    DiffSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - added_count
+        - modified_count
+        - deleted_count
+        - type_changed_count
+        - metadata_count
+        - total_changes
+        - added_bytes
+        - modified_from_bytes
+        - modified_bytes
+        - deleted_bytes
+        - type_changed_bytes
+        - metadata_bytes
+        - net_bytes_delta
+        - top_changes
+      properties:
+        added_count:
+          type: integer
+          format: int64
+        modified_count:
+          type: integer
+          format: int64
+        deleted_count:
+          type: integer
+          format: int64
+        type_changed_count:
+          type: integer
+          format: int64
+        metadata_count:
+          type: integer
+          format: int64
+        total_changes:
+          type: integer
+          format: int64
+        added_bytes:
+          type: integer
+          format: int64
+        modified_from_bytes:
+          type: integer
+          format: int64
+        modified_bytes:
+          type: integer
+          format: int64
+        deleted_bytes:
+          type: integer
+          format: int64
+        type_changed_bytes:
+          type: integer
+          format: int64
+        metadata_bytes:
+          type: integer
+          format: int64
+        net_bytes_delta:
+          type: integer
+          format: int64
+        top_changes:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiffEntry"
+
+    DiffResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - sandbox_id
+        - kind
+        - against
+        - to
+        - consistent
+        - index_hits
+        - index_misses
+        - summary
+        - items
+      properties:
+        sandbox_id:
+          type: string
+        kind:
+          type: string
+          enum: [system, home]
+        against:
+          type: string
+        against_checkpoint_id:
+          type: string
+        to:
+          type: string
+        to_checkpoint_id:
+          type: string
+        consistent:
+          type: boolean
+        consistency_note:
+          type: string
+        index_hits:
+          type: integer
+          format: int64
+        index_misses:
+          type: integer
+          format: int64
+        truncated:
+          type: boolean
+        truncated_reason:
+          type: string
+        summary:
+          $ref: "#/components/schemas/DiffSummary"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiffEntry"
+        next_cursor:
+          type: string
+
+
     CreateCheckpointRequest:
       type: object
       additionalProperties: false
@@ -3041,4 +3255,5 @@ components:
             $ref: "#/components/schemas/LogEntry"
         truncated:
           type: boolean
+
 

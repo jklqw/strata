@@ -22,6 +22,7 @@ import (
 	"github.com/jklqw/strata/internal/clone"
 	"github.com/jklqw/strata/internal/config"
 	"github.com/jklqw/strata/internal/crypto"
+	"github.com/jklqw/strata/internal/diff"
 	"github.com/jklqw/strata/internal/events"
 	strataexec "github.com/jklqw/strata/internal/exec"
 	"github.com/jklqw/strata/internal/gc"
@@ -413,6 +414,25 @@ func run(args []string) error {
 		return fmt.Errorf("init usage service: %w", err)
 	}
 
+	diffSvc, err := diff.NewService(diff.Options{
+		DB:              st,
+		BlobStore:       blobStore,
+		KeyProviderFunc: keyHolder.Get,
+		Sandboxes:       sbxMgr,
+		Images:          imageReg,
+		OwnerLocker:     ownerLocks,
+		Cipher:          cipherID,
+		ChunkConfig: chunker.Config{
+			MinSize: cfg.Chunk.Min,
+			AvgSize: cfg.Chunk.Avg,
+			MaxSize: cfg.Chunk.Max,
+		},
+		Logger: logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init diff service: %w", err)
+	}
+
 	if hostRep, hostErr := host.CheckHost(ctx, cfg); hostErr == nil {
 		for _, chk := range hostRep.Checks {
 			switch chk.Status {
@@ -516,6 +536,7 @@ func run(args []string) error {
 		Quota:      quotaMgr,
 		Checkpoint: ckptSvc,
 		Restore:    restoreSvc,
+		Diff:       diffSvc,
 		GC:         gcSvc,
 		Usage:      usageSvc,
 	})

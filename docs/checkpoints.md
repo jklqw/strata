@@ -1,0 +1,25 @@
+# Checkpoints, Restore, GC, Clone, and Diff
+
+Strata captures per-sandbox **System Diff** (`upper/`, separated into `scope=system`) and **Home** (`/home/<username>`, `scope=home`) as content-defined-chunked, `zstd`-compressed, AEAD-encrypted blobs (`XChaCha20-Poly1305` default or `AES-256-GCM`) with per-owner key isolation (`ADR-0007`) and lossless raw byte manifests (`ADR-0014`).
+
+## Encrypted Manifest & Snapshot Index
+
+- Streams strictly in canonical `bytes.Compare` byte-path order so manifests can be verified, restored, cloned, and diffed with bounded memory.
+- Uses five local SQLite trust anchors `(dev, ino, size, mtime_ns, ctime_ns)` in `snapshot_file_index` to avoid re-hashing unchanged files; modifying `ctime` or `ino` or `size` forces a re-hash (mtime alone is never trusted).
+- Root records authenticate `sandbox_id`, `owner_id`, `kind`, `seq`, `parent_manifest_hash`, `tree_summary_hash`, and `chunks`. Rollback protection prevents a hostile store from substituting stale/forged manifests while allowing explicit restore to any committed DB checkpoint (`--force` overrides fork/watermark rejections with an audit record).
+
+## Diff API (`GET /v1/sandboxes/{id}/diff`, `strata diff`)
+
+`diff` compares a sandbox's `system` diff or `home` directory across `(base, checkpoint:<id>, latest, now)` using a lock-free two-way streaming merge in canonical `bytes.Compare` order:
+
+- **Streaming memory bound:** Neither side materializes all paths into maps; only active directory/subtree stack frames, a bounded top-N change heap (`Summary.TopChanges`), and the requested page (`MaxPageLimit = 2000`) stay in memory.
+- **System Diff vs Base (`kind=system&against=base`):**
+  - Base layers `[base, ...toolchains]` are k-way merged in precedence order (highest toolchain layer wins, lower `.wh.*` whiteouts and `trusted.overlay.opaque="y"` dirs suppress shadowed lower paths, default checkpoint excludes applied consistently).
+  - An overlay `KindWhiteout` entry means the shadowed base entry is `deleted` (and if it shadows a base directory, its base descendants are emitted as `deleted` too; whiteouts compare by kind rather than host UID).
+  - An upper entry shadowing a base path at the same path compares content and metadata (`modified` if content/size/target/opaque changed, `type_changed` if node kind changed, `metadata` if only mode/UID/GID/mtime/xattrs changed). Base file payloads are opened (`openat2`) and hashed **only** when path, kind (`file`), and size collide with an upper file.
+  - Upper entries absent from base are `added`.
+  - Upper directories with `Opaque: true` (or directories replaced by a non-directory) replace the base directory subtree: base descendants under `dir/` are emitted as `deleted`, and upper children are `added` (or `modified` if an identical relative path exists inside both).
+- **Home vs Base (`kind=home&against=base`):** Base `/home` is empty, so all files in `home/` are `added`.
+- **Snapshot & Checkpoint comparisons (`against=checkpoint:<id>|latest` with `to=now|checkpoint:<id>|latest`):** Compares entries path-by-path using extent/chunk equality, logical size + hole ranges for sparse files, symlink/hardlink targets, and unmapped UIDs/GIDs (`uid_base` removed). Live `now` scans use `snapshot.Scan` with `SkipSealing: true` and the 5-anchor `snapshot_file_index`, never returning file contents.
+- **Cold sandboxes & consistency:** `to=checkpoint:<id>` works on `cold` sandboxes without hydrating; `to=now` requires a warm sandbox (`409` if cold) and works on live running/paused sandboxes (`consistent=false` with a `consistency_note`).
+- **Path encoding & tamper-proof cursors:** `raw_path_b64` is ALWAYS set in `EntryDiff`; `path` is populated iff raw path bytes are valid UTF-8 and omitted otherwise. `next_cursor` is HMAC-SHA256 authenticated and bound to `(sandbox_id, kind, against, to, prefix, change)` so tampering or cross-query cursor reuse fails with `400 Bad Request`.

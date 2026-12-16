@@ -6,6 +6,7 @@ import (
 	"github.com/jklqw/strata/internal/api"
 	"github.com/jklqw/strata/internal/checkpoint"
 	"github.com/jklqw/strata/internal/config"
+	"github.com/jklqw/strata/internal/diff"
 	"github.com/jklqw/strata/internal/events"
 	strataexec "github.com/jklqw/strata/internal/exec"
 	"github.com/jklqw/strata/internal/gc"
@@ -42,6 +43,7 @@ type routeDeps struct {
 	Quota      *quota.Manager
 	Checkpoint *checkpoint.Service
 	Restore    *restore.Service
+	Diff       *diff.Service
 	GC         *gc.Service
 	Usage      *usage.Service
 }
@@ -76,6 +78,7 @@ func registerDaemonRoutes(srv *api.Server, deps routeDeps) {
 			Service:        deps.Checkpoint,
 			RestoreHandler: restoreHandler,
 		})
+		diff.RegisterRoutes(mux, deps.Diff)
 		gc.RegisterRoutes(mux, gc.HandlerOptions{Service: deps.GC})
 		usage.RegisterRoutes(mux, usage.HandlerOptions{Service: deps.Usage})
 	})

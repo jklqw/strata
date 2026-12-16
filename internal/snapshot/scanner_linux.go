@@ -5,6 +5,8 @@ package snapshot
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -17,7 +19,9 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/jklqw/strata/internal/chunker"
 	"github.com/jklqw/strata/internal/crypto"
+	"github.com/jklqw/strata/internal/keys"
 	"github.com/jklqw/strata/internal/manifest"
 )
 
@@ -753,20 +757,33 @@ func (s *scanState) chunkFileByExtents(ctx context.Context, fd int, fileSize int
 			readSum += int64(len(ch))
 			s.stats.ChunkedBytes += uint64(len(ch)) //nolint:gosec // len(ch) >= 0
 
-			chunkID, idErr := crypto.ComputeChunkID(s.req.IDKey, ch)
-			if idErr != nil {
-				return idErr
+			var (
+				chunkID string
+				idErr   error
+			)
+			if s.req.IDKey.Purpose == keys.PurposeID {
+				chunkID, idErr = crypto.ComputeChunkID(s.req.IDKey, ch)
+				if idErr != nil {
+					return idErr
+				}
+			} else {
+				sum := sha256.Sum256(ch)
+				chunkID = hex.EncodeToString(sum[:])
 			}
-			compData, codec, compErr := s.req.Compressor.Compress(ch)
-			if compErr != nil {
-				return compErr
-			}
-			sealed, sealErr := s.req.Sealer.Seal(s.req.OwnerID, chunkID, s.req.EncKey, compData)
-			if sealErr != nil {
-				return sealErr
-			}
-			if err := s.req.OnDataChunk(ctx, chunkID, sealed, codec, len(ch)); err != nil {
-				return err
+			var codec chunker.CompressionCodec
+			if !s.req.SkipSealing {
+				compData, c, compErr := s.req.Compressor.Compress(ch)
+				if compErr != nil {
+					return compErr
+				}
+				sealed, sealErr := s.req.Sealer.Seal(s.req.OwnerID, chunkID, s.req.EncKey, compData)
+				if sealErr != nil {
+					return sealErr
+				}
+				if err := s.req.OnDataChunk(ctx, chunkID, sealed, c, len(ch)); err != nil {
+					return err
+				}
+				codec = c
 			}
 			chunks = append(chunks, manifest.ChunkRef{
 				ChunkID:      chunkID,

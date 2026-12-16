@@ -65,6 +65,7 @@ type ScanRequest struct {
 	Freezer                Freezer
 	ForceRehash            bool
 	FullVerify             bool
+	SkipSealing            bool
 	SyncBeforeScan         bool
 	Excludes               []string
 	DisableDefaultExcludes bool
@@ -145,17 +146,29 @@ func validateScanRequest(req *ScanRequest) ([]string, error) {
 	if req.MaxTotalBytes <= 0 {
 		req.MaxTotalBytes = defaultMaxTotalBytes
 	}
-	if req.Chunker == nil || req.Compressor == nil || req.Sealer == nil {
-		return nil, fmt.Errorf("%w: chunker, compressor, and sealer are required", ErrInvalidConfig)
+	if req.Chunker == nil {
+		return nil, fmt.Errorf("%w: chunker is required", ErrInvalidConfig)
 	}
-	if req.EncKey.Purpose != keys.PurposeEnc {
-		return nil, fmt.Errorf("%w: enc key must have purpose %q", ErrInvalidConfig, keys.PurposeEnc)
+	if req.OnEntry == nil {
+		return nil, fmt.Errorf("%w: OnEntry is required", ErrInvalidConfig)
 	}
-	if req.IDKey.Purpose != keys.PurposeID {
-		return nil, fmt.Errorf("%w: id key must have purpose %q", ErrInvalidConfig, keys.PurposeID)
-	}
-	if req.OnDataChunk == nil || req.OnEntry == nil {
-		return nil, fmt.Errorf("%w: OnDataChunk and OnEntry are required", ErrInvalidConfig)
+	if req.SkipSealing {
+		if req.IDKey.Purpose != "" && req.IDKey.Purpose != keys.PurposeID {
+			return nil, fmt.Errorf("%w: id key must have purpose %q", ErrInvalidConfig, keys.PurposeID)
+		}
+	} else {
+		if req.Compressor == nil || req.Sealer == nil {
+			return nil, fmt.Errorf("%w: chunker, compressor, and sealer are required", ErrInvalidConfig)
+		}
+		if req.EncKey.Purpose != keys.PurposeEnc {
+			return nil, fmt.Errorf("%w: enc key must have purpose %q", ErrInvalidConfig, keys.PurposeEnc)
+		}
+		if req.IDKey.Purpose != keys.PurposeID {
+			return nil, fmt.Errorf("%w: id key must have purpose %q", ErrInvalidConfig, keys.PurposeID)
+		}
+		if req.OnDataChunk == nil {
+			return nil, fmt.Errorf("%w: OnDataChunk and OnEntry are required", ErrInvalidConfig)
+		}
 	}
 
 	var patterns []string
