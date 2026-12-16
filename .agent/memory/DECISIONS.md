@@ -51,3 +51,11 @@ Append-only log of architectural and operational decisions. Major architecture d
 - **Consequences:** Restores at 60%+ disk budget succeed without double-space `EDQUOT`, failures leave live `upper/`/`home/` untouched, and startup `restore.Service.Reconcile` cleans interrupted staging or post-swap relabels cleanly.
 
 
+
+## 2026-12-13 — `S060` Lock-free signed webhooks & single-step SSRF validation
+- **Context:** Webhook `pre_start` / `post_stop` HTTP calls to untrusted caller URLs can stall or target localhost/cloud metadata/DNS-rebind; eviction must stay blocked while `post_stop` fails (`A.3`, `§13.2`).
+- **Choice:** Record durable intent in `hook_deliveries` (`0016_hooks.sql`), release `Controller.opMu`, `Controller.lockSandbox(id)`, and SQLite Tx before HTTP I/O (`activePreStarts` protects in-flight `StateStarting` from periodic `Reconcile`), resolve DNS + verify every IP (incl. IPv4-mapped, 6to4, NAT64, Teredo, bridge CIDRs, host interface IPs) atomically in `DialContext` + `net.Dialer.Control`, load `0600` `secret_ref` via `openat2(RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS)`. See `docs/hearth-contract.md`.
+
+## 2026-12-13 — `S061` Same-owner checkpoint clone via manifest re-seal (`ADR-0016`)
+- **Context:** `manifest.Root` binds `sandbox_id` and rollback watermarks are keyed per `(sandbox_id, kind)`.
+- **Choice:** Stream entries into a fresh `seq = 1`, empty `parent_manifest_hash`, `cloned_from` manifest bound to `<clone_id>` without copying CDC data chunks, holding `OwnerLocks.RLockOwner` + temporary `checkpoint_references` + `inflight_run_chunks` until single-Tx commit into `StateCold`; use fast side-effect-free `host.ProbeResources` for clone admission checks. See `docs/adr/0016-clone-checkpoint-reseal.md`.
