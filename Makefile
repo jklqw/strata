@@ -53,8 +53,9 @@ build: ## Build stratad, strata, and strata-init binaries
 vuln: ## Run govulncheck
 	$(GOVULNCHECK) ./...
 
-secrets: ## Run gitleaks secret scan
-	$(GITLEAKS) git --no-banner
+secrets: ## Run gitleaks secret scan and verify allowlist scoping
+	$(GITLEAKS) git --no-banner --config .gitleaks.toml
+	GITLEAKS="$(GITLEAKS)" ./scripts/verify-gitleaks.sh --negative-only
 
 hooks: ## Install repository git hooks
 	git config core.hooksPath .githooks

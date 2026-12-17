@@ -1,0 +1,14 @@
+title = "Strata gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Committed public test vectors in internal/crypto/testdata/vectors.json only"
+paths = [
+  '''^internal/crypto/testdata/vectors\.json$''',
+]
+regexTarget = "line"
+regexes = [
+  '''^\s*"(?:vector_material_hex|nonce_hex|plaintext_hex|aad_hex|blob_hex)":\s*"[0-9a-f]*"(?:,)?\s*$''',
+]
