@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -886,5 +887,451 @@ func TestGCUnknownProvenancePreservedAndExplicitPurge(t *testing.T) {
 	var auditCnt int
 	if err := db.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM audit WHERE owner_id = ? AND action = 'gc.purge_unknown' AND actor = 'admin'`, owner).Scan(&auditCnt); err != nil || auditCnt != 1 {
 		t.Fatalf("expected 1 gc.purge_unknown audit row, got %d err=%v", auditCnt, err)
+	}
+}
+
+type scaleBlobStore struct {
+	owner   string
+	ids     []string
+	refs    int
+	cands   int
+	mu      sync.Mutex
+	deleted map[string]struct{}
+}
+
+func newScaleBlobStore(owner string, refs, cands int) *scaleBlobStore {
+	total := refs + cands
+	ids := make([]string, total)
+	buf := [8]byte{'c', '0', '0', '0', '0', '0', '0', '0'}
+	putID := func(prefix byte, n int) string {
+		buf[0] = prefix
+		v := n
+		for i := 7; i >= 1; i-- {
+			buf[i] = byte('0' + v%10)
+			v /= 10
+		}
+		return string(buf[:])
+	}
+	idx := 0
+	for i := 1; i <= cands; i++ {
+		ids[idx] = putID('u', i)
+		idx++
+	}
+	for i := 1; i <= refs; i++ {
+		ids[idx] = putID('r', i)
+		idx++
+	}
+	return &scaleBlobStore{
+		owner:   owner,
+		ids:     ids,
+		refs:    refs,
+		cands:   cands,
+		deleted: make(map[string]struct{}, cands),
+	}
+}
+
+func (s *scaleBlobStore) containsLocked(id string) bool {
+	if _, del := s.deleted[id]; del {
+		return false
+	}
+	if len(id) != 8 {
+		return false
+	}
+	var n int
+	for i := 1; i < 8; i++ {
+		c := id[i]
+		if c < '0' || c > '9' {
+			return false
+		}
+		n = n*10 + int(c-'0')
+	}
+	switch id[0] {
+	case 'r':
+		return n >= 1 && n <= s.refs
+	case 'u':
+		return n >= 1 && n <= s.cands
+	default:
+		return false
+	}
+}
+
+func (s *scaleBlobStore) Check(_ context.Context, ownerID string, ids []string) ([]string, error) {
+	if ownerID != s.owner {
+		return ids, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var missing []string
+	for _, id := range ids {
+		if !s.containsLocked(id) {
+			missing = append(missing, id)
+		}
+	}
+	return missing, nil
+}
+func (s *scaleBlobStore) Get(context.Context, string, string) (io.ReadCloser, error) {
+	return nil, blobstore.ErrNotFound
+}
+func (s *scaleBlobStore) Put(context.Context, string, string, io.Reader, int64) error { return nil }
+func (s *scaleBlobStore) Delete(_ context.Context, ownerID, id string) error {
+	if ownerID != s.owner {
+		return blobstore.ErrNotFound
+	}
+	s.mu.Lock()
+	if !s.containsLocked(id) {
+		s.mu.Unlock()
+		return blobstore.ErrNotFound
+	}
+	s.deleted[id] = struct{}{}
+	s.mu.Unlock()
+	return nil
+}
+func (s *scaleBlobStore) List(_ context.Context, ownerID, prefix, cursor string) ([]string, string, error) {
+	if ownerID != s.owner {
+		return nil, "", nil
+	}
+	start := 0
+	if cursor != "" {
+		if _, err := fmt.Sscanf(cursor, "%d", &start); err != nil {
+			return nil, "", err
+		}
+	}
+	if start >= len(s.ids) {
+		return nil, "", nil
+	}
+	end := min(start+100000, len(s.ids))
+	var out []string
+	s.mu.Lock()
+	if len(s.deleted) == 0 {
+		out = s.ids[start:end]
+	} else {
+		out = make([]string, 0, end-start)
+		for _, id := range s.ids[start:end] {
+			if _, del := s.deleted[id]; !del {
+				out = append(out, id)
+			}
+		}
+	}
+	s.mu.Unlock()
+	next := ""
+	if end < len(s.ids) {
+		next = fmt.Sprintf("%d", end)
+	}
+	_ = prefix
+	return out, next, nil
+}
+func (s *scaleBlobStore) Usage(_ context.Context, ownerID string) (int64, error) {
+	if ownerID != s.owner {
+		return 0, nil
+	}
+	s.mu.Lock()
+	n := int64(len(s.ids) - len(s.deleted))
+	s.mu.Unlock()
+	return n * 64, nil
+}
+
+func seedScaleGCDB(t testing.TB, db *store.Store, owner string, refs, cands int, expiredNs int64) {
+	t.Helper()
+	ctx := context.Background()
+	nowNs := expiredNs + int64(48*time.Hour)
+	err := db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.ExecContext(ctx,
+			`INSERT INTO owners (id, next_uid, key_version, created_at, updated_at) VALUES (?, 10000, 1, ?, ?)`,
+			owner, nowNs, nowNs,
+		); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx,
+			`INSERT INTO owner_gc_state (owner_id, generation, updated_at) VALUES (?, 1, ?)`,
+			owner, nowNs,
+		); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx,
+			`INSERT INTO sandboxes (id, owner_id, name, username, uid, image, limits_json, idle_policy_json, state, created_at, updated_at)
+			 VALUES ('sbx_scale', ?, 'scale', 'alice', 10000, 'ubuntu-24.04@1.0.0', '{}', '{}', 'stopped', ?, ?)`,
+			owner, nowNs, nowNs,
+		); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx,
+			`INSERT INTO checkpoints (id, sandbox_id, owner_id, seq, scope, manifest_blob_id, manifest_sha256, bytes_raw, bytes_stored, status, created_at)
+			 VALUES ('ckpt_scale', 'sbx_scale', ?, 1, 'system', 'r0000001', 'abc', 100, 64, 'completed', ?)`,
+			owner, nowNs,
+		); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx,
+			`WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x < ?)
+			 INSERT INTO chunk_refs(owner_id, chunk_id, checkpoint_id, size_bytes, created_at)
+			 SELECT ?, printf('r%07d', x), 'ckpt_scale', 64, ? FROM cnt`,
+			refs, owner, nowNs,
+		); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx,
+			`WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x < ?)
+			 INSERT INTO chunks(owner_id, chunk_id, size_bytes, first_seen_at, last_seen_at, first_unreferenced_at)
+			 SELECT ?, printf('u%07d', x), 64, ?, ?, ? FROM cnt`,
+			cands, owner, expiredNs, expiredNs, expiredNs,
+		); e != nil {
+			return e
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seedScaleGCDB(refs=%d, cands=%d): %v", refs, cands, err)
+	}
+}
+
+func TestGCSweepTargetedBatchScaling(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	db, err := store.Open(ctx, filepath.Join(base, "strata.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	const (
+		owner = "o_scale"
+		refs  = gcScaleRefs
+		cands = gcScaleCands
+	)
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	expiredNs := now.Add(-48 * time.Hour).UnixNano()
+
+	seedScaleGCDB(t, db, owner, refs, cands, expiredNs)
+	storeMock := newScaleBlobStore(owner, refs, cands)
+	bus := events.NewBus(db, 64)
+	svc, err := gc.NewService(gc.Options{
+		DB:                       db,
+		BlobStore:                storeMock,
+		OwnerLocks:               gc.NewOwnerLocks(),
+		Bus:                      bus,
+		Grace:                    24 * time.Hour,
+		MinReferencedFraction:    0.05,
+		MinStoreForFractionBrake: 10,
+		BatchSize:                64,
+		MaxDeletesPerSec:         1_000_000_000,
+		Now:                      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	rep, err := svc.Run(ctx, gc.RunRequest{OwnerID: owner, Actor: "scale-test"})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("GC scale run failed: %v", err)
+	}
+	t.Logf("GC sweep with %d refs and %d candidates (%d batches) took %v", refs, cands, (cands+63)/64, elapsed)
+
+	if rep.TotalDeleted != cands {
+		t.Fatalf("expected %d deleted, got %d", cands, rep.TotalDeleted)
+	}
+	sampleMid := fmt.Sprintf("r%07d", refs/2)
+	sampleEnd := fmt.Sprintf("r%07d", refs)
+	if miss, err := storeMock.Check(ctx, owner, []string{"r0000001", sampleMid, sampleEnd}); err != nil || len(miss) != 0 {
+		t.Fatalf("expected referenced blobs preserved, missing=%v err=%v", miss, err)
+	}
+	if got := int64(len(storeMock.ids) - len(storeMock.deleted)); got != refs {
+		t.Fatalf("expected %d referenced blobs preserved, got %d", refs, got)
+	}
+	var rem int
+	if err := db.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM chunks WHERE owner_id = ?`, owner).Scan(&rem); err != nil || rem != 0 {
+		t.Fatalf("expected 0 unreferenced chunk rows remaining, got %d err=%v", rem, err)
+	}
+}
+
+func TestGCBatchRecheckCatchesAllSources(t *testing.T) {
+	ctx := context.Background()
+	db, spy, _, _, _, now := setupGCEnv(t, 24*time.Hour, 0.05, 10)
+	const owner = "o_recheck"
+	nowNs := now.UnixNano()
+	expiredNs := now.Add(-48 * time.Hour).UnixNano()
+
+	// Use ordered 64-char hex IDs so c0 sorts first and triggers FaultHook before c1, c2, c3..c9.
+	makeHex := func(prefix byte) string {
+		return strings.Repeat(string(prefix), 64)
+	}
+	c0 := makeHex('0')
+	c1 := makeHex('1') // protected mid-sweep via active inflight_run_chunks
+	c2 := makeHex('2') // protected mid-sweep via checkpoint_references -> chunk_refs
+	c3 := makeHex('3')
+	c4 := makeHex('4')
+	liveChunk := makeHex('a')
+	liveManifest := makeHex('b')
+	for _, id := range []string{liveChunk, liveManifest, c0, c1, c2, c3, c4} {
+		data := []byte("blob:" + id)
+		if err := spy.Put(ctx, owner, id, bytes.NewReader(data), int64(len(data))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.ExecContext(ctx,
+			`INSERT INTO owners (id, next_uid, key_version, created_at, updated_at) VALUES (?, 10000, 1, ?, ?)`,
+			owner, nowNs, nowNs,
+		); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx,
+			`INSERT INTO owner_gc_state (owner_id, generation, updated_at) VALUES (?, 1, ?)`,
+			owner, nowNs,
+		); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx,
+			`INSERT INTO sandboxes (id, owner_id, name, username, uid, image, limits_json, idle_policy_json, state, created_at, updated_at)
+			 VALUES ('sbx_rc', ?, 'rc', 'alice', 10000, 'ubuntu-24.04@1.0.0', '{}', '{}', 'stopped', ?, ?)`,
+			owner, nowNs, nowNs,
+		); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx,
+			`INSERT INTO checkpoints (id, sandbox_id, owner_id, seq, scope, manifest_blob_id, manifest_sha256, bytes_raw, bytes_stored, status, created_at)
+			 VALUES ('ckpt_rc_live', 'sbx_rc', ?, 1, 'system', ?, 'abc', 10, 10, 'completed', ?)`,
+			owner, liveManifest, nowNs,
+		); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx,
+			`INSERT INTO chunk_refs (owner_id, chunk_id, checkpoint_id, size_bytes, created_at) VALUES (?, ?, 'ckpt_rc_live', 10, ?)`,
+			owner, liveChunk, nowNs,
+		); e != nil {
+			return e
+		}
+		for _, pair := range []struct {
+			id   string
+			unrf any
+		}{
+			{liveChunk, nil},
+			{liveManifest, nil},
+			{c0, expiredNs},
+			{c1, expiredNs},
+			{c2, expiredNs},
+			{c3, expiredNs},
+			{c4, expiredNs},
+		} {
+			if _, e := tx.ExecContext(ctx,
+				`INSERT INTO chunks (owner_id, chunk_id, size_bytes, first_seen_at, last_seen_at, first_unreferenced_at)
+				 VALUES (?, ?, 10, ?, ?, ?)`,
+				owner, pair.id, expiredNs, expiredNs, pair.unrf,
+			); e != nil {
+				return e
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var hookOnce sync.Once
+	svcBatch1, err := gc.NewService(gc.Options{
+		DB:                       db,
+		BlobStore:                spy,
+		OwnerLocks:               gc.NewOwnerLocks(),
+		Bus:                      events.NewBus(db, 16),
+		Grace:                    24 * time.Hour,
+		MinReferencedFraction:    0.05,
+		MinStoreForFractionBrake: 10,
+		BatchSize:                1,
+		MaxDeletesPerSec:         1_000_000,
+		Now:                      func() time.Time { return *now },
+		FaultHook: func(point, _ string) error {
+			if point == "gc_sweep" {
+				hookOnce.Do(func() {
+					_, _ = db.DB().ExecContext(ctx,
+						`INSERT INTO jobs (id, kind, owner_id, sandbox_id, status, progress_pct, created_at, updated_at)
+						 VALUES ('job_inflight_rc', 'checkpoint.create', ?, 'sbx_rc', 'running', 10, ?, ?)`,
+						owner, nowNs, nowNs,
+					)
+					_, _ = db.DB().ExecContext(ctx,
+						`INSERT INTO inflight_run_chunks (job_id, owner_id, chunk_id, size_bytes, created_at)
+						 VALUES ('job_inflight_rc', ?, ?, 10, ?)`,
+						owner, c1, nowNs,
+					)
+					_, _ = db.DB().ExecContext(ctx,
+						`INSERT INTO checkpoints (id, sandbox_id, owner_id, seq, scope, manifest_blob_id, manifest_sha256, bytes_raw, bytes_stored, status, created_at)
+						 VALUES ('ckpt_rc_pinned', 'sbx_rc', ?, 2, 'home', 'm_pinned', 'def', 10, 10, 'completed', ?)`,
+						owner, nowNs,
+					)
+					_, _ = db.DB().ExecContext(ctx,
+						`INSERT INTO chunk_refs (owner_id, chunk_id, checkpoint_id, size_bytes, created_at) VALUES (?, ?, 'ckpt_rc_pinned', 10, ?)`,
+						owner, c2, nowNs,
+					)
+					_, _ = db.DB().ExecContext(ctx,
+						`INSERT INTO checkpoint_references (checkpoint_id, ref_kind, ref_id, created_at)
+						 VALUES ('ckpt_rc_pinned', 'clone', 'clone_rc', ?)`,
+						nowNs,
+					)
+				})
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := svcBatch1.Run(ctx, gc.RunRequest{OwnerID: owner, Actor: "test"})
+	if err != nil {
+		t.Fatalf("GC run failed: %v", err)
+	}
+	// c0, c3, c4 deleted (3); c1 protected by targeted inflight_run_chunks check, c2 by chunk_refs/checkpoint_references!
+	if rep.TotalDeleted != 3 {
+		t.Fatalf("expected 3 deleted (c0, c3, c4), got %d", rep.TotalDeleted)
+	}
+	if miss, err := spy.Check(ctx, owner, []string{c1, c2}); err != nil || len(miss) != 0 {
+		t.Fatalf("expected c1 and c2 preserved, missing=%v err=%v", miss, err)
+	}
+}
+
+func BenchmarkGCSweepTargetedBatch(b *testing.B) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		refs  int
+		cands int
+	}{
+		{refs: 10_000, cands: 2_000},
+		{refs: 100_000, cands: 2_000},
+		{refs: 1_000_000, cands: 100_000},
+	} {
+		b.Run(fmt.Sprintf("refs_%d_cands_%d", tc.refs, tc.cands), func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				b.StopTimer()
+				base := b.TempDir()
+				db, err := store.Open(ctx, filepath.Join(base, "strata.db"))
+				if err != nil {
+					b.Fatal(err)
+				}
+				now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+				seedScaleGCDB(b, db, "o_bench", tc.refs, tc.cands, now.Add(-48*time.Hour).UnixNano())
+				storeMock := newScaleBlobStore("o_bench", tc.refs, tc.cands)
+				svc, err := gc.NewService(gc.Options{
+					DB:                       db,
+					BlobStore:                storeMock,
+					OwnerLocks:               gc.NewOwnerLocks(),
+					Bus:                      events.NewBus(db, 16),
+					Grace:                    24 * time.Hour,
+					MinReferencedFraction:    0.05,
+					MinStoreForFractionBrake: 10,
+					BatchSize:                64,
+					MaxDeletesPerSec:         1_000_000_000,
+					Now:                      func() time.Time { return now },
+				})
+				if err != nil {
+					b.Fatal(err)
+				}
+				b.StartTimer()
+				if _, err := svc.Run(ctx, gc.RunRequest{OwnerID: "o_bench", Actor: "bench"}); err != nil {
+					b.Fatal(err)
+				}
+				b.StopTimer()
+				_ = db.Close()
+			}
+		})
 	}
 }

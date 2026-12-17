@@ -567,15 +567,24 @@ func (s *Service) runOwnerGC(ctx context.Context, runID, ownerID string, req Run
 		end := min(start+s.batchSize, len(candidates))
 		batch := candidates[start:end]
 
-		// Re-check DB referenced set immediately before deleting this batch.
-		liveRefs, _, rErr := s.loadReferencedSet(ctx, ownerID)
+		// Targeted per-batch re-check (O(batch * log refs) instead of reloading the full owner ref set).
+		liveRefs, rErr := s.loadBatchReferencedSet(ctx, ownerID, sweepCandidateIDs(batch))
 		if rErr != nil {
 			return s.abortOwner(ctx, runID, oRep, "recheck_refs_failed", rErr)
 		}
 
+		sweptIDs := make([]string, 0, len(batch))
+		reRefIDs := make([]string, 0)
+		flushKnown := func() {
+			if len(sweptIDs) == 0 && len(reRefIDs) == 0 {
+				return
+			}
+			_ = s.flushSweptChunkBatch(ctx, ownerID, sweptIDs, reRefIDs)
+		}
+
 		for _, cand := range batch {
 			if _, isRef := liveRefs[cand.id]; isRef {
-				_, _ = s.db.DB().ExecContext(ctx, `UPDATE chunks SET first_unreferenced_at = NULL WHERE owner_id = ? AND chunk_id = ?`, ownerID, cand.id)
+				reRefIDs = append(reRefIDs, cand.id)
 				continue
 			}
 
@@ -585,6 +594,7 @@ func (s *Service) runOwnerGC(ctx context.Context, runID, ownerID string, req Run
 					select {
 					case <-ctx.Done():
 						timer.Stop()
+						flushKnown()
 						return s.abortOwner(ctx, runID, oRep, "context_canceled", ctx.Err())
 					case <-timer.C:
 					}
@@ -592,22 +602,21 @@ func (s *Service) runOwnerGC(ctx context.Context, runID, ownerID string, req Run
 			}
 			if s.faultHook != nil {
 				if fErr := s.faultHook("gc_sweep", ownerID); fErr != nil {
+					flushKnown()
 					return s.abortOwner(ctx, runID, oRep, "fault_injected", fErr)
 				}
 			}
 
 			lastDelete = time.Now()
 			if dErr := s.blobs.Delete(ctx, ownerID, cand.id); dErr != nil && !errors.Is(dErr, blobstore.ErrNotFound) {
+				flushKnown()
 				return s.abortOwner(ctx, runID, oRep, "blobstore_delete_failed", dErr)
 			}
-			_, _ = s.db.DB().ExecContext(
-				ctx,
-				`DELETE FROM chunks WHERE owner_id = ? AND chunk_id = ? AND first_unreferenced_at IS NOT NULL`,
-				ownerID, cand.id,
-			)
+			sweptIDs = append(sweptIDs, cand.id)
 			oRep.DeletedCount++
 			oRep.FreedBytes += cand.sizeBytes
 		}
+		flushKnown()
 	}
 
 	// Explicit unknown-blob purge path (only when unknown_purge=true, force=true, age >= 7d).
@@ -629,19 +638,26 @@ func (s *Service) runOwnerGC(ctx context.Context, runID, ownerID string, req Run
 
 			end := min(start+s.batchSize, len(unknownCandidates))
 			batch := unknownCandidates[start:end]
-			liveRefs, _, rErr := s.loadReferencedSet(ctx, ownerID)
+			liveRefs, rErr := s.loadBatchReferencedSet(ctx, ownerID, sweepCandidateIDs(batch))
 			if rErr != nil {
 				return s.abortOwner(ctx, runID, oRep, "recheck_refs_failed", rErr)
 			}
+			sweptUnknown := make([]string, 0, len(batch))
+			flushUnknown := func() {
+				if len(sweptUnknown) == 0 {
+					return
+				}
+				_ = s.deleteUnknownBatch(ctx, ownerID, sweptUnknown)
+			}
 			for _, cand := range batch {
 				if _, isRef := liveRefs[cand.id]; isRef {
-					_, _ = s.db.DB().ExecContext(ctx, `DELETE FROM unknown_blobs WHERE owner_id = ? AND blob_id = ?`, ownerID, cand.id)
+					sweptUnknown = append(sweptUnknown, cand.id)
 					continue
 				}
 				// Also double-check no chunks row appeared before deleting.
 				var knownCnt int
 				if qErr := s.db.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM chunks WHERE owner_id = ? AND chunk_id = ?`, ownerID, cand.id).Scan(&knownCnt); qErr == nil && knownCnt > 0 {
-					_, _ = s.db.DB().ExecContext(ctx, `DELETE FROM unknown_blobs WHERE owner_id = ? AND blob_id = ?`, ownerID, cand.id)
+					sweptUnknown = append(sweptUnknown, cand.id)
 					continue
 				}
 				if !lastDelete.IsZero() && minInterval > 0 {
@@ -650,6 +666,7 @@ func (s *Service) runOwnerGC(ctx context.Context, runID, ownerID string, req Run
 						select {
 						case <-ctx.Done():
 							timer.Stop()
+							flushUnknown()
 							return s.abortOwner(ctx, runID, oRep, "context_canceled", ctx.Err())
 						case <-timer.C:
 						}
@@ -657,17 +674,20 @@ func (s *Service) runOwnerGC(ctx context.Context, runID, ownerID string, req Run
 				}
 				if s.faultHook != nil {
 					if fErr := s.faultHook("gc_sweep_unknown", ownerID); fErr != nil {
+						flushUnknown()
 						return s.abortOwner(ctx, runID, oRep, "fault_injected", fErr)
 					}
 				}
 				lastDelete = time.Now()
 				if dErr := s.blobs.Delete(ctx, ownerID, cand.id); dErr != nil && !errors.Is(dErr, blobstore.ErrNotFound) {
+					flushUnknown()
 					return s.abortOwner(ctx, runID, oRep, "blobstore_delete_failed", dErr)
 				}
-				_, _ = s.db.DB().ExecContext(ctx, `DELETE FROM unknown_blobs WHERE owner_id = ? AND blob_id = ?`, ownerID, cand.id)
+				sweptUnknown = append(sweptUnknown, cand.id)
 				oRep.DeletedCount++
 				oRep.FreedBytes += cand.sizeBytes
 			}
+			flushUnknown()
 		}
 	}
 
@@ -871,6 +891,169 @@ func (s *Service) loadReferencedSet(ctx context.Context, ownerID string) (map[st
 		return nil, 0, err
 	}
 	return refs, orphanCount, nil
+}
+
+const maxBatchInParams = 256
+
+func sweepCandidateIDs(batch []sweepCandidate) []string {
+	ids := make([]string, len(batch))
+	for i := range batch {
+		ids[i] = batch[i].id
+	}
+	return ids
+}
+
+func sqlPlaceholders(n int) string {
+	var b strings.Builder
+	b.Grow(max(0, 2*n-1))
+	for i := range n {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteByte('?')
+	}
+	return b.String()
+}
+
+// loadBatchReferencedSet checks only the candidate IDs in this batch against chunk_refs,
+// checkpoint manifest blobs, active inflight_run_chunks, and clone/rebase checkpoint_references.
+func (s *Service) loadBatchReferencedSet(ctx context.Context, ownerID string, candidateIDs []string) (map[string]struct{}, error) {
+	refs := make(map[string]struct{})
+	if len(candidateIDs) == 0 {
+		return refs, nil
+	}
+
+	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
+		collectIDs := func(query string, args []any) error {
+			rows, qErr := tx.QueryContext(ctx, query, args...)
+			if qErr != nil {
+				return qErr
+			}
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var id string
+				if sErr := rows.Scan(&id); sErr != nil {
+					return sErr
+				}
+				refs[id] = struct{}{}
+			}
+			return rows.Err()
+		}
+
+		for start := 0; start < len(candidateIDs); start += maxBatchInParams {
+			end := min(start+maxBatchInParams, len(candidateIDs))
+			sub := candidateIDs[start:end]
+			ph := sqlPlaceholders(len(sub))
+			args := make([]any, 0, 1+len(sub))
+			args = append(args, ownerID)
+			for _, id := range sub {
+				args = append(args, id)
+			}
+
+			// 1. Live or deleting checkpoints' chunk_refs.
+			if err := collectIDs(
+				`SELECT DISTINCT r.chunk_id FROM chunk_refs r JOIN checkpoints c ON c.id = r.checkpoint_id WHERE r.owner_id = ? AND r.chunk_id IN (`+ph+`)`,
+				args,
+			); err != nil {
+				return err
+			}
+
+			// 2. Checkpoint manifest root blobs.
+			if err := collectIDs(
+				`SELECT DISTINCT manifest_blob_id FROM checkpoints WHERE owner_id = ? AND manifest_blob_id IN (`+ph+`)`,
+				args,
+			); err != nil {
+				return err
+			}
+
+			// 3. Active in-flight run chunks (queued/running jobs or non-terminal checkpoint_runs).
+			if err := collectIDs(
+				`SELECT DISTINCT irc.chunk_id
+				 FROM inflight_run_chunks irc
+				 LEFT JOIN jobs j ON j.id = irc.job_id
+				 LEFT JOIN checkpoint_runs cr ON cr.job_id = irc.job_id
+				 WHERE irc.owner_id = ?
+				   AND irc.chunk_id IN (`+ph+`)
+				   AND (
+				     j.status IN ('queued', 'running')
+				     OR (j.id IS NULL AND cr.phase NOT IN ('completed', 'failed'))
+				   )`,
+				args,
+			); err != nil {
+				return err
+			}
+
+			// 4. Clone/rebase checkpoint_references protecting source checkpoint chunks and manifest roots.
+			if err := collectIDs(
+				`SELECT DISTINCT r.chunk_id FROM chunk_refs r JOIN checkpoint_references cref ON cref.checkpoint_id = r.checkpoint_id WHERE r.owner_id = ? AND r.chunk_id IN (`+ph+`)`,
+				args,
+			); err != nil {
+				return err
+			}
+			if err := collectIDs(
+				`SELECT DISTINCT c.manifest_blob_id FROM checkpoints c JOIN checkpoint_references cref ON cref.checkpoint_id = c.id WHERE c.owner_id = ? AND c.manifest_blob_id IN (`+ph+`)`,
+				args,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return refs, nil
+}
+
+func (s *Service) flushSweptChunkBatch(ctx context.Context, ownerID string, sweptIDs, reRefIDs []string) error {
+	return s.db.Tx(ctx, func(tx *sql.Tx) error {
+		for start := 0; start < len(sweptIDs); start += maxBatchInParams {
+			sub := sweptIDs[start:min(start+maxBatchInParams, len(sweptIDs))]
+			ph := sqlPlaceholders(len(sub))
+			args := make([]any, 0, 1+len(sub))
+			args = append(args, ownerID)
+			for _, id := range sub {
+				args = append(args, id)
+			}
+			delQ := `DELETE FROM chunks WHERE owner_id = ? AND first_unreferenced_at IS NOT NULL AND chunk_id IN (` + ph + `)` // #nosec G202 -- static '?' placeholders only
+			if _, err := tx.ExecContext(ctx, delQ, args...); err != nil {
+				return err
+			}
+		}
+		for start := 0; start < len(reRefIDs); start += maxBatchInParams {
+			sub := reRefIDs[start:min(start+maxBatchInParams, len(reRefIDs))]
+			ph := sqlPlaceholders(len(sub))
+			args := make([]any, 0, 1+len(sub))
+			args = append(args, ownerID)
+			for _, id := range sub {
+				args = append(args, id)
+			}
+			updQ := `UPDATE chunks SET first_unreferenced_at = NULL WHERE owner_id = ? AND chunk_id IN (` + ph + `)` // #nosec G202 -- static '?' placeholders only
+			if _, err := tx.ExecContext(ctx, updQ, args...); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Service) deleteUnknownBatch(ctx context.Context, ownerID string, ids []string) error {
+	return s.db.Tx(ctx, func(tx *sql.Tx) error {
+		for start := 0; start < len(ids); start += maxBatchInParams {
+			sub := ids[start:min(start+maxBatchInParams, len(ids))]
+			ph := sqlPlaceholders(len(sub))
+			args := make([]any, 0, 1+len(sub))
+			args = append(args, ownerID)
+			for _, id := range sub {
+				args = append(args, id)
+			}
+			delQ := `DELETE FROM unknown_blobs WHERE owner_id = ? AND blob_id IN (` + ph + `)` // #nosec G202 -- static '?' placeholders only
+			if _, err := tx.ExecContext(ctx, delQ, args...); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (s *Service) listOwnerStoreBlobs(ctx context.Context, ownerID string) (map[string]struct{}, error) {
