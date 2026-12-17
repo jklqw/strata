@@ -186,6 +186,36 @@ tls:
 			wantSub: "gc.grace must be >= 1h",
 		},
 		{
+			name:    "hooks allow_cidrs link-local rejected",
+			yaml:    "hooks:\n  allow_cidrs: [169.254.0.0/16]\n",
+			wantSub: "link-local",
+		},
+		{
+			name:    "hooks allow_cidrs ipv6 link-local rejected",
+			yaml:    "hooks:\n  allow_cidrs: [\"fe80::/10\"]\n",
+			wantSub: "link-local",
+		},
+		{
+			name:    "hooks allow_cidrs bridge overlap rejected",
+			yaml:    "net:\n  cidr: 10.88.0.0/16\nhooks:\n  allow_cidrs: [10.88.1.0/24]\n",
+			wantSub: "bridge CIDR",
+		},
+		{
+			name:    "hooks allow_cidrs broader than /8 rejected",
+			yaml:    "hooks:\n  allow_cidrs: [32.0.0.0/4]\n",
+			wantSub: "broader than /8",
+		},
+		{
+			name:    "hooks allow_cidrs ipv6 discard rejected",
+			yaml:    "hooks:\n  allow_cidrs: [\"100::/64\"]\n",
+			wantSub: "discard",
+		},
+		{
+			name:    "hooks allow_hosts metadata rejected",
+			yaml:    "hooks:\n  allow_hosts: [169.254.169.254]\n",
+			wantSub: "metadata",
+		},
+		{
 			name:    "bad env duration reported",
 			env:     map[string]string{"STRATA_GC_GRACE": "forever"},
 			wantSub: "STRATA_GC_GRACE",

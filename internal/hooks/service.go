@@ -90,6 +90,7 @@ type Service struct {
 	rateHits  map[string][]time.Time
 	rateLimit int
 
+	policyMu sync.RWMutex
 	loopMu   sync.Mutex
 	started  bool
 	closed   bool
@@ -154,7 +155,7 @@ func NewService(opts Options) (*Service, error) {
 	return &Service{
 		db:            opts.DB,
 		sandboxes:     opts.Sandboxes,
-		cfg:           cfg,
+		cfg:           normalizeHooksConfig(opts.Config),
 		policy:        pol,
 		client:        pol.NewHTTPClient(),
 		bus:           opts.Bus,
@@ -167,6 +168,59 @@ func NewService(opts Options) (*Service, error) {
 		rateLimit:     cfg.MaxPerSandboxPerMinute,
 		closedCh:      make(chan struct{}),
 	}, nil
+}
+
+func normalizeHooksConfig(cfg config.HooksConfig) config.HooksConfig {
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = config.Duration(120 * time.Second)
+	}
+	if cfg.MaxTimeout <= 0 {
+		cfg.MaxTimeout = config.Duration(300 * time.Second)
+	}
+	if cfg.MaxAttempts <= 0 {
+		cfg.MaxAttempts = 5
+	}
+	if cfg.BackoffBase <= 0 {
+		cfg.BackoffBase = config.Duration(2 * time.Second)
+	}
+	if cfg.MaxConcurrent <= 0 {
+		cfg.MaxConcurrent = 8
+	}
+	if cfg.MaxPerSandboxPerMinute <= 0 {
+		cfg.MaxPerSandboxPerMinute = 30
+	}
+	if cfg.MaxResponseBytes <= 0 {
+		cfg.MaxResponseBytes = 64 * 1024
+	}
+	return cfg
+}
+
+func (s *Service) currentRuntime() (config.HooksConfig, *Policy, *http.Client) {
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
+	return s.cfg, s.policy, s.client
+}
+
+// ReloadConfig validates and atomically swaps webhook SSRF policy and transport timeouts on config reload.
+func (s *Service) ReloadConfig(cfg config.HooksConfig, bridgeCIDR string) error {
+	cfg = normalizeHooksConfig(cfg)
+	newPol, err := NewPolicyFromConfig(cfg, bridgeCIDR)
+	if err != nil {
+		return fmt.Errorf("reload hooks SSRF policy: %w", err)
+	}
+	newClient := newPol.NewHTTPClient()
+
+	s.policyMu.Lock()
+	oldClient := s.client
+	s.cfg = cfg
+	s.policy = newPol
+	s.client = newClient
+	s.policyMu.Unlock()
+
+	if oldClient != nil {
+		oldClient.CloseIdleConnections()
+	}
+	return nil
 }
 
 // Start launches the background retry worker for pending/failed post_stop hook deliveries.
@@ -206,17 +260,20 @@ func (s *Service) Close() {
 	}
 	s.loopMu.Unlock()
 	s.wg.Wait()
-	if s.client != nil {
-		s.client.CloseIdleConnections()
+	_, pol, client := s.currentRuntime()
+	if client != nil {
+		client.CloseIdleConnections()
 	}
+	_ = pol
 }
 
 // ValidateSandboxHooks enforces URL/SSRF scheme policy and strict 0600 secret_ref validation
 // during sandbox Create/PATCH.
 func (s *Service) ValidateSandboxHooks(h sandbox.Hooks) error {
+	cfg, pol, _ := s.currentRuntime()
 	if h.PreStart == "" && h.PostStop == "" {
 		if h.SecretRef != "" {
-			return ValidateSecretFile(s.cfg.SecretsDir, h.SecretRef)
+			return ValidateSecretFile(cfg.SecretsDir, h.SecretRef)
 		}
 		return nil
 	}
@@ -227,11 +284,11 @@ func (s *Service) ValidateSandboxHooks(h sandbox.Hooks) error {
 		if raw == "" {
 			continue
 		}
-		if _, err := s.policy.ValidateURL(raw); err != nil {
+		if _, err := pol.ValidateURL(raw); err != nil {
 			return fmt.Errorf("%w: %w", sandbox.ErrInvalidSpec, err)
 		}
 	}
-	if err := ValidateSecretFile(s.cfg.SecretsDir, h.SecretRef); err != nil {
+	if err := ValidateSecretFile(cfg.SecretsDir, h.SecretRef); err != nil {
 		return fmt.Errorf("%w: %w", sandbox.ErrInvalidSpec, err)
 	}
 	return nil
@@ -256,7 +313,8 @@ func (s *Service) EnqueuePostStop(ctx context.Context, sb *sandbox.Sandbox) (str
 	if sb == nil || strings.TrimSpace(sb.Hooks.PostStop) == "" {
 		return "", nil
 	}
-	rec, err := s.enqueueDelivery(ctx, sb, EventPostStop, sb.Hooks.PostStop, s.cfg.MaxAttempts)
+	cfg, _, _ := s.currentRuntime()
+	rec, err := s.enqueueDelivery(ctx, sb, EventPostStop, sb.Hooks.PostStop, cfg.MaxAttempts)
 	if err != nil {
 		return "", err
 	}
@@ -547,7 +605,8 @@ func (s *Service) deliverAttempt(ctx context.Context, sb *sandbox.Sandbox, deliv
 }
 
 func (s *Service) performHTTP(ctx context.Context, sb *sandbox.Sandbox, event, hookURL, deliveryID string, attempt int) (int, error) {
-	if _, err := s.policy.ValidateURL(hookURL); err != nil {
+	cfg, pol, client := s.currentRuntime()
+	if _, err := pol.ValidateURL(hookURL); err != nil {
 		return 0, err
 	}
 	if !s.allowRate(sb.ID) {
@@ -562,7 +621,7 @@ func (s *Service) performHTTP(ctx context.Context, sb *sandbox.Sandbox, event, h
 		return 0, ctx.Err()
 	}
 
-	secret, err := LoadSecret(s.cfg.SecretsDir, sb.Hooks.SecretRef)
+	secret, err := LoadSecret(cfg.SecretsDir, sb.Hooks.SecretRef)
 	if err != nil {
 		return 0, fmt.Errorf("load hook secret: %w", err)
 	}
@@ -589,9 +648,9 @@ func (s *Service) performHTTP(ctx context.Context, sb *sandbox.Sandbox, event, h
 		}
 	}
 
-	timeout := s.cfg.Timeout.Std()
-	if timeout <= 0 || timeout > s.cfg.MaxTimeout.Std() {
-		timeout = s.cfg.MaxTimeout.Std()
+	timeout := cfg.Timeout.Std()
+	if timeout <= 0 || timeout > cfg.MaxTimeout.Std() {
+		timeout = cfg.MaxTimeout.Std()
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -607,13 +666,13 @@ func (s *Service) performHTTP(ctx context.Context, sb *sandbox.Sandbox, event, h
 	req.Header.Set(HeaderDeliveryID, deliveryID)
 	req.Header.Set(HeaderEvent, event)
 
-	resp, err := s.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("send hook %s: %w", event, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	maxBytes := s.policy.maxResponseBytes
+	maxBytes := pol.maxResponseBytes
 	limited := io.LimitReader(resp.Body, maxBytes+1)
 	body, rErr := io.ReadAll(limited)
 	if rErr != nil {
@@ -632,7 +691,8 @@ func (s *Service) backoffForAttempt(attempt int) time.Duration {
 	if attempt < 1 {
 		attempt = 1
 	}
-	base := s.cfg.BackoffBase.Std()
+	cfg, _, _ := s.currentRuntime()
+	base := cfg.BackoffBase.Std()
 	if base <= 0 {
 		base = 2 * time.Second
 	}

@@ -1036,3 +1036,169 @@ func TestHookRateLimitAndConcurrencyCapRace(t *testing.T) {
 		t.Fatalf("4th call in 1m expected ErrRateLimited, got %v", err)
 	}
 }
+
+func TestHooksAllowlistStartupAndReloadValidation(t *testing.T) {
+	// 127.0.0.1/32 and ::1/128 MUST stay allowed for co-located Hearth receivers.
+	polOK, err := hooks.NewPolicy(hooks.PolicyOptions{
+		AllowCIDRs:         []string{"127.0.0.1/32", "::1/128"},
+		AllowHosts:         []string{"localhost", "127.0.0.1", "::1"},
+		BlockedBridgeCIDRs: []string{"10.88.0.0/16"},
+	})
+	if err != nil {
+		t.Fatalf("expected 127.0.0.1/32 and ::1/128 allowed, got %v", err)
+	}
+	if _, err := polOK.ValidateURL("http://127.0.0.1:8080/hook"); err != nil {
+		t.Fatalf("expected allow-listed loopback v4 allowed: %v", err)
+	}
+	if _, err := polOK.ValidateURL("http://[::1]:8080/hook"); err != nil {
+		t.Fatalf("expected allow-listed loopback v6 allowed: %v", err)
+	}
+
+	// All prohibited CIDR overlaps MUST be refused at startup (NewPolicy) and on reload.
+	badCIDRs := []string{
+		"169.254.0.0/16",
+		"169.254.169.254/32",
+		"fe80::/10",
+		"fe80::1/128",
+		"100.100.100.200/32",
+		"fd00:ec2::254/128",
+		"224.0.0.0/4",
+		"ff02::/16",
+		"0.0.0.0/8",
+		"0.0.0.0/1",
+		"10.0.0.0/4",
+		"::/16",
+		"::/128",
+		"100::/64",
+		"10.88.0.0/16",
+		"10.88.5.0/24",
+		"::ffff:169.254.0.0/112",
+	}
+	svc, _, _, _, _, _, _ := setupHookTestEnv(t, []string{"127.0.0.1/32"}, []string{"localhost"}, nil)
+	for _, bad := range badCIDRs {
+		if _, pErr := hooks.NewPolicy(hooks.PolicyOptions{
+			AllowCIDRs:         []string{bad},
+			BlockedBridgeCIDRs: []string{"10.88.0.0/16"},
+		}); pErr == nil {
+			t.Errorf("NewPolicy unexpectedly accepted AllowCIDRs=%q", bad)
+		}
+		if rErr := svc.ReloadConfig(config.HooksConfig{AllowCIDRs: []string{bad}}, "10.88.0.0/16"); rErr == nil {
+			t.Errorf("ReloadConfig unexpectedly accepted AllowCIDRs=%q", bad)
+		}
+	}
+
+	for _, badHost := range []string{
+		"169.254.169.254",
+		"metadata.google.internal",
+		"10.88.0.5",
+		"fe80::1",
+		"2130706433",
+		"0177.0.0.1",
+		"0x7f000001",
+	} {
+		if _, pErr := hooks.NewPolicy(hooks.PolicyOptions{
+			AllowHosts:         []string{badHost},
+			BlockedBridgeCIDRs: []string{"10.88.0.0/16"},
+		}); pErr == nil {
+			t.Errorf("NewPolicy unexpectedly accepted AllowHosts=%q", badHost)
+		}
+		if rErr := svc.ReloadConfig(config.HooksConfig{AllowHosts: []string{badHost}}, "10.88.0.0/16"); rErr == nil {
+			t.Errorf("ReloadConfig unexpectedly accepted AllowHosts=%q", badHost)
+		}
+	}
+
+	// Failed ReloadConfig must leave the prior valid policy intact; valid reload swaps it cleanly.
+	if err := svc.ValidateSandboxHooks(sandbox.Hooks{PreStart: "http://127.0.0.1:8080/ok", SecretRef: "missing-ok.key"}); !errors.Is(err, sandbox.ErrInvalidSpec) {
+		t.Fatalf("expected missing secret error after rejected URL check passes, got %v", err)
+	}
+	if err := svc.ReloadConfig(config.HooksConfig{AllowCIDRs: []string{"::1/128"}}, "10.88.0.0/16"); err != nil {
+		t.Fatalf("valid ReloadConfig failed: %v", err)
+	}
+}
+
+func TestHooksNonCanonicalIPSpellingsMixedAnswersAndResolverFlip(t *testing.T) {
+	// 1. Decimal, octal, hex, and shorthand IPv4 spellings MUST be rejected even if allow_cidrs has 127.0.0.1/32.
+	pol, err := hooks.NewPolicy(hooks.PolicyOptions{
+		AllowCIDRs: []string{"127.0.0.1/32"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rawURL := range []string{
+		"http://2130706433/hook",
+		"https://2852039166/hook",
+		"http://0177.0.0.1/hook",
+		"https://0251.0376.0251.0376/hook",
+		"http://0x7f000001/hook",
+		"https://0xa9fea9fe/hook",
+		"https://0x7f.0.0.1/hook",
+		"http://127.1/hook",
+		"https://10.1/hook",
+	} {
+		if _, vErr := pol.ValidateURL(rawURL); !errors.Is(vErr, hooks.ErrSSRFBlocked) {
+			t.Errorf("ValidateURL(%q) = %v, want ErrSSRFBlocked", rawURL, vErr)
+		}
+	}
+
+	// 2. Mixed A/AAAA DNS response where ANY returned address is blocked MUST fail before dialing.
+	mixedCases := []struct {
+		name string
+		ips  []netip.Addr
+	}{
+		{"public_then_loopback", []netip.Addr{netip.MustParseAddr("93.184.216.34"), netip.MustParseAddr("127.0.0.1")}},
+		{"loopback_then_public", []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("93.184.216.34")}},
+		{"public_then_v6_linklocal", []netip.Addr{netip.MustParseAddr("93.184.216.34"), netip.MustParseAddr("fe80::1")}},
+		{"public_then_metadata", []netip.Addr{netip.MustParseAddr("93.184.216.34"), netip.MustParseAddr("169.254.169.254")}},
+	}
+	for _, tc := range mixedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			pMixed, pErr := hooks.NewPolicy(hooks.PolicyOptions{
+				Resolver: &flippingResolver{answers: [][]netip.Addr{tc.ips}},
+				HostAddrsFunc: func() ([]netip.Addr, error) {
+					return nil, nil
+				},
+				OverallTimeout: 2 * time.Second,
+			})
+			if pErr != nil {
+				t.Fatal(pErr)
+			}
+			req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://mixed.example/hook", strings.NewReader(`{}`))
+			if resp, dErr := pMixed.NewHTTPClient().Do(req); !errors.Is(dErr, hooks.ErrSSRFBlocked) {
+				if resp != nil {
+					_ = resp.Body.Close()
+				}
+				t.Fatalf("%s: expected ErrSSRFBlocked, got %v", tc.name, dErr)
+			}
+		})
+	}
+
+	// 3. Validation-vs-dial DNS flip: initial check sees public IP, dial resolution flips to private/v6 link-local.
+	flipRes := &flippingResolver{
+		answers: [][]netip.Addr{
+			{netip.MustParseAddr("93.184.216.34")},
+			{netip.MustParseAddr("fe80::1")},
+		},
+	}
+	polFlip, err := hooks.NewPolicy(hooks.PolicyOptions{
+		Resolver:       flipRes,
+		HostAddrsFunc:  func() ([]netip.Addr, error) { return nil, nil },
+		OverallTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, vErr := polFlip.ValidateURL("https://flip.example/hook"); vErr != nil {
+		t.Fatalf("ValidateURL unexpected fail: %v", vErr)
+	}
+	firstIPs, _ := flipRes.LookupNetIP(context.Background(), "ip", "flip.example")
+	if cErr := polFlip.CheckIP("flip.example", firstIPs[0]); cErr != nil {
+		t.Fatalf("validation lookup failed unexpectedly: %v", cErr)
+	}
+	reqFlip, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://flip.example/hook", strings.NewReader(`{}`))
+	if resp, dErr := polFlip.NewHTTPClient().Do(reqFlip); !errors.Is(dErr, hooks.ErrSSRFBlocked) {
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		t.Fatalf("dial-time flip to fe80::1 expected ErrSSRFBlocked, got %v", dErr)
+	}
+}

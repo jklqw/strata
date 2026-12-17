@@ -29,17 +29,21 @@ var (
 	// ErrResponseTooLarge indicates the webhook response exceeded hooks.max_response_bytes.
 	ErrResponseTooLarge = errors.New("hooks: response body exceeded maximum allowed bytes")
 
-	cgnatPrefix     = netip.MustParsePrefix("100.64.0.0/10")
-	thisNetPrefix   = netip.MustParsePrefix("0.0.0.0/8")
-	ietfProtoPrefix = netip.MustParsePrefix("192.0.0.0/24")
-	benchPrefix     = netip.MustParsePrefix("198.18.0.0/15")
-	reservedPrefix  = netip.MustParsePrefix("240.0.0.0/4")
-	teredoPrefix    = netip.MustParsePrefix("2001::/32")
-	sixToFourPrefix = netip.MustParsePrefix("2002::/16")
-	nat64WellKnown  = netip.MustParsePrefix("64:ff9b::/96")
-	nat64Local      = netip.MustParsePrefix("64:ff9b:1::/48")
-	siteLocalV6     = netip.MustParsePrefix("fec0::/10")
-	discardV6       = netip.MustParsePrefix("100::/64")
+	cgnatPrefix       = netip.MustParsePrefix("100.64.0.0/10")
+	thisNetPrefix     = netip.MustParsePrefix("0.0.0.0/8")
+	ietfProtoPrefix   = netip.MustParsePrefix("192.0.0.0/24")
+	benchPrefix       = netip.MustParsePrefix("198.18.0.0/15")
+	reservedPrefix    = netip.MustParsePrefix("240.0.0.0/4")
+	teredoPrefix      = netip.MustParsePrefix("2001::/32")
+	sixToFourPrefix   = netip.MustParsePrefix("2002::/16")
+	nat64WellKnown    = netip.MustParsePrefix("64:ff9b::/96")
+	nat64Local        = netip.MustParsePrefix("64:ff9b:1::/48")
+	siteLocalV6       = netip.MustParsePrefix("fec0::/10")
+	discardV6         = netip.MustParsePrefix("100::/64")
+	linkLocalV4       = netip.MustParsePrefix("169.254.0.0/16")
+	linkLocalV6       = netip.MustParsePrefix("fe80::/10")
+	alibabaMetaV4     = netip.MustParseAddr("100.100.100.200")
+	awsIMDSv2IPv6Meta = netip.MustParseAddr("fd00:ec2::254")
 )
 
 // IPResolver abstracts DNS lookups for deterministic rebinding and negative SSRF tests.
@@ -127,26 +131,25 @@ func NewPolicy(opts PolicyOptions) (*Policy, error) {
 		p.responseHeaderTimeout = minDuration(15*time.Second, p.overallTimeout)
 	}
 
-	for _, raw := range opts.AllowCIDRs {
-		pfx, err := netip.ParsePrefix(strings.TrimSpace(raw))
-		if err != nil {
-			return nil, fmt.Errorf("invalid allow_cidrs entry %q: %w", raw, err)
-		}
-		p.allowCIDRs = append(p.allowCIDRs, pfx.Masked())
-	}
-	for _, raw := range opts.AllowHosts {
-		h := normalizeHost(raw)
-		if h == "" || strings.ContainsAny(h, " /\t\r\n\x00@") {
-			return nil, fmt.Errorf("invalid allow_hosts entry %q", raw)
-		}
-		p.allowHosts[h] = struct{}{}
-	}
 	for _, raw := range opts.BlockedBridgeCIDRs {
 		pfx, err := netip.ParsePrefix(strings.TrimSpace(raw))
 		if err != nil {
 			return nil, fmt.Errorf("invalid bridge CIDR %q: %w", raw, err)
 		}
 		p.blockedBridgeCIDRs = append(p.blockedBridgeCIDRs, pfx.Masked())
+	}
+	if errs := config.ValidateHooksAllowlist(opts.AllowCIDRs, opts.AllowHosts, opts.BlockedBridgeCIDRs...); len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	for _, raw := range opts.AllowCIDRs {
+		pfx, _ := netip.ParsePrefix(strings.TrimSpace(raw))
+		if pfx.Addr().Is4In6() && pfx.Bits() >= 96 {
+			pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
+		}
+		p.allowCIDRs = append(p.allowCIDRs, pfx.Masked())
+	}
+	for _, raw := range opts.AllowHosts {
+		p.allowHosts[normalizeHost(raw)] = struct{}{}
 	}
 
 	tlsCfg := &tls.Config{
@@ -189,6 +192,9 @@ func (p *Policy) ValidateURL(rawURL string) (*url.URL, error) {
 	host := normalizeHost(u.Hostname())
 	if host == "" {
 		return nil, fmt.Errorf("%w: missing host", ErrSSRFBlocked)
+	}
+	if config.IsNonCanonicalIPLiteral(host) {
+		return nil, fmt.Errorf("%w: non-canonical IP address spelling %q", ErrSSRFBlocked, host)
 	}
 	if portStr := u.Port(); portStr != "" {
 		port, pErr := strconv.Atoi(portStr)
@@ -281,22 +287,23 @@ func (p *Policy) checkIPDirect(host string, ip netip.Addr) error {
 	if ip.IsUnspecified() || ip.IsMulticast() || thisNetPrefix.Contains(ip) {
 		return fmt.Errorf("%w: %s is non-routable", ErrSSRFBlocked, ip)
 	}
-	if p.inAllowCIDRs(ip) {
-		return nil
-	}
-
-	// Strata bridge ranges and link-local metadata remain denied even for allow_hosts unless
-	// explicitly exempted via hooks.allow_cidrs.
+	// Never allow Strata bridge ranges, link-local, metadata, or site-local/discard ranges,
+	// even if allow_cidrs / allow_hosts are configured.
 	for _, bPfx := range p.blockedBridgeCIDRs {
 		if bPfx.Contains(ip) {
 			return fmt.Errorf("%w: %s falls inside Strata sandbox bridge %s", ErrSSRFBlocked, ip, bPfx)
 		}
 	}
-	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || siteLocalV6.Contains(ip) || discardV6.Contains(ip) {
-		return fmt.Errorf("%w: %s is link-local or site-local/discard", ErrSSRFBlocked, ip)
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || linkLocalV4.Contains(ip) || linkLocalV6.Contains(ip) ||
+		ip == alibabaMetaV4 || ip == awsIMDSv2IPv6Meta || siteLocalV6.Contains(ip) || discardV6.Contains(ip) {
+		return fmt.Errorf("%w: %s is link-local, metadata, or site-local/discard", ErrSSRFBlocked, ip)
 	}
 	if ietfProtoPrefix.Contains(ip) || benchPrefix.Contains(ip) || reservedPrefix.Contains(ip) {
 		return fmt.Errorf("%w: %s is reserved", ErrSSRFBlocked, ip)
+	}
+
+	if p.inAllowCIDRs(ip) {
+		return nil
 	}
 
 	if p.isHostAllowListed(host) {
@@ -357,6 +364,9 @@ func (p *Policy) dialContext(ctx context.Context, network, addr string) (net.Con
 		return nil, fmt.Errorf("%w: invalid target address %q", ErrSSRFBlocked, addr)
 	}
 	host = normalizeHost(host)
+	if config.IsNonCanonicalIPLiteral(host) {
+		return nil, fmt.Errorf("%w: non-canonical IP address spelling %q", ErrSSRFBlocked, host)
+	}
 
 	var ips []netip.Addr
 	if literal, lErr := netip.ParseAddr(host); lErr == nil {
