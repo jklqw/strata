@@ -193,3 +193,21 @@ jobs:
 
       - name: Validate OpenAPI specification offline
         run: go test -v -run TestOpenAPISpec ./internal/api
+
+  crypto-vectors:
+    name: Independent Crypto Test Vector Verification
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install cryptography
+        run: pip install cryptography==49.0.0
+
+      - name: Verify STRB v2 vectors independently
+        run: python3 ./scripts/verify-crypto-vectors.py

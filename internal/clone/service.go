@@ -565,9 +565,15 @@ func (s *Service) executeClone(ctx context.Context, p clonePayload, rep jobs.Rep
 		ckpt       sourceCheckpoint
 		root       manifest.Root
 		rootSHA256 string
+		srcManKey  keys.DerivedKey
 		chunkSizes map[string]int64
 	}
 	var loaded []loadedSource
+	defer func() {
+		for i := range loaded {
+			loaded[i].srcManKey.Zeroize()
+		}
+	}()
 	for _, sc := range []struct {
 		ok bool
 		cp sourceCheckpoint
@@ -588,17 +594,28 @@ func (s *Service) executeClone(ctx context.Context, p clonePayload, rep jobs.Rep
 			}
 			return Result{}, fmt.Errorf("%w: fetch manifest root %s: %w", ErrCheckpointMissing, sc.cp.ManifestBlobID, rErr)
 		}
-		root, actualSHA, oErr := manifest.OpenRoot(s.sealer, manKey, src.OwnerID, src.ID, sc.cp.Scope, sc.cp.ManifestBlobID, sc.cp.ManifestSHA256, sealedRoot)
+		rootKeyID, kErr := crypto.ExtractKeyID(sealedRoot)
+		if kErr != nil {
+			return Result{}, fmt.Errorf("%w: inspect source manifest %s: %w", ErrCheckpointMissing, sc.cp.ID, kErr)
+		}
+		srcManKey, kErr := keys.ResolveKeyByID(ctx, kp, src.OwnerID, keys.PurposeManifest, rootKeyID)
+		if kErr != nil {
+			return Result{}, fmt.Errorf("%w: resolve manifest key for %s: %w", ErrCheckpointMissing, sc.cp.ID, kErr)
+		}
+		root, actualSHA, oErr := manifest.OpenRoot(s.sealer, srcManKey, src.OwnerID, src.ID, sc.cp.Scope, sc.cp.ManifestBlobID, sc.cp.ManifestSHA256, sealedRoot)
 		if oErr != nil {
+			srcManKey.Zeroize()
 			return Result{}, fmt.Errorf("%w: verify source manifest %s: %w", ErrCheckpointMissing, sc.cp.ID, oErr)
 		}
 		if root.Seq != sc.cp.Seq || root.ParentManifestHash != sc.cp.ParentManifestHash {
+			srcManKey.Zeroize()
 			return Result{}, fmt.Errorf("%w: source manifest chain mismatch on %s", ErrCheckpointMissing, sc.cp.ID)
 		}
 
 		// Load recorded chunk sizes from DB chunk_refs and verify all manifest + data chunks exist in BlobStore.
 		sizes, dErr := s.loadCheckpointChunkSizes(ctx, src.OwnerID, sc.cp.ID)
 		if dErr != nil {
+			srcManKey.Zeroize()
 			return Result{}, dErr
 		}
 		toCheck := make([]string, 0, len(sizes)+len(root.Chunks)+1)
@@ -614,9 +631,11 @@ func (s *Service) executeClone(ctx context.Context, p clonePayload, rep jobs.Rep
 			}
 		}
 		if err := s.verifyChunksExistInStore(ctx, src.OwnerID, toCheck); err != nil {
+			srcManKey.Zeroize()
 			return Result{}, err
 		}
 		if err := s.pinInflightChunks(ctx, jobID, src.OwnerID, sizes); err != nil {
+			srcManKey.Zeroize()
 			return Result{}, err
 		}
 
@@ -624,6 +643,7 @@ func (s *Service) executeClone(ctx context.Context, p clonePayload, rep jobs.Rep
 			ckpt:       sc.cp,
 			root:       root,
 			rootSHA256: actualSHA,
+			srcManKey:  srcManKey,
 			chunkSizes: sizes,
 		})
 	}
@@ -662,7 +682,7 @@ func (s *Service) executeClone(ctx context.Context, p clonePayload, rep jobs.Rep
 		totalNewBytes int64
 	)
 	for i, ls := range loaded {
-		pScope, pErr := s.resealScope(ctx, jobID, src.OwnerID, targetID, ls.ckpt, ls.root, ls.rootSHA256, ls.chunkSizes, idKey, manKey)
+		pScope, pErr := s.resealScope(ctx, jobID, src.OwnerID, targetID, ls.ckpt, ls.root, ls.rootSHA256, ls.chunkSizes, ls.srcManKey, idKey, manKey)
 		if pErr != nil {
 			return Result{}, pErr
 		}
@@ -856,7 +876,7 @@ func (s *Service) resealScope(
 	srcRoot manifest.Root,
 	srcRootSHA256 string,
 	srcChunkSizes map[string]int64,
-	idKey, manKey keys.DerivedKey,
+	srcManKey, idKey, manKey keys.DerivedKey,
 ) (preparedScopeClone, error) {
 	newCkptID := newCheckpointID()
 	referenced := make(map[string]int64)
@@ -909,7 +929,7 @@ func (s *Service) resealScope(
 		ctx,
 		srcRoot,
 		s.sealer,
-		manKey,
+		srcManKey,
 		nsSize,
 		func(ctx context.Context, chunkID string) ([]byte, error) {
 			return readBlobBounded(ctx, s.blobs, ownerID, chunkID, manifest.MaxManifestChunkPlaintext+4096)

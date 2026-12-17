@@ -407,11 +407,6 @@ func (s *Service) loadPackageManifest(ctx context.Context, cp Checkpoint) (*mani
 	if err != nil {
 		return nil, err
 	}
-	manKey, err := kp.GetOwnerKey(ctx, cp.OwnerID, keys.PurposeManifest, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer manKey.Zeroize()
 
 	unlock := s.rlockOwner(cp.OwnerID)
 	defer unlock()
@@ -419,6 +414,15 @@ func (s *Service) loadPackageManifest(ctx context.Context, cp Checkpoint) (*mani
 	if err != nil {
 		return nil, err
 	}
+	rootKeyID, err := crypto.ExtractKeyID(sealedRoot)
+	if err != nil {
+		return nil, err
+	}
+	manKey, err := keys.ResolveKeyByID(ctx, kp, cp.OwnerID, keys.PurposeManifest, rootKeyID)
+	if err != nil {
+		return nil, err
+	}
+	defer manKey.Zeroize()
 	root, _, err := manifest.OpenRoot(s.sealer, manKey, cp.OwnerID, cp.SandboxID, cp.Scope, cp.ManifestBlobID, cp.ManifestSHA256, sealedRoot)
 	if err != nil {
 		return nil, err

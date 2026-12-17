@@ -274,6 +274,77 @@ func (p *HTTPProvider) GetOwnerKey(ctx context.Context, ownerID string, purpose 
 	}, nil
 }
 
+// ResolveKeyByID resolves a historical or active derived key matching keyID for (ownerID, purpose).
+func (p *HTTPProvider) ResolveKeyByID(ctx context.Context, ownerID string, purpose Purpose, keyID string) (DerivedKey, error) {
+	if err := ctx.Err(); err != nil {
+		return DerivedKey{}, err
+	}
+	if err := ValidateOwnerID(ownerID); err != nil {
+		return DerivedKey{}, err
+	}
+	if err := ValidatePurpose(purpose); err != nil {
+		return DerivedKey{}, err
+	}
+	if err := ValidateKeyID(keyID); err != nil {
+		return DerivedKey{}, err
+	}
+	if cached, ok := p.lookupCacheByKeyID(ownerID, keyID); ok {
+		defer clear(cached.ownerBytes[:])
+		subKey, err := DerivePurposeKey(cached.ownerBytes[:], ownerID, purpose, cached.keyVersion)
+		if err != nil {
+			return DerivedKey{}, err
+		}
+		return DerivedKey{
+			Key:        subKey,
+			KeyID:      cached.keyID,
+			KeyVersion: cached.keyVersion,
+			OwnerID:    ownerID,
+			Purpose:    purpose,
+		}, nil
+	}
+	ver, ok := ResolveKeyVersionFromID(keyID)
+	if !ok {
+		return DerivedKey{}, fmt.Errorf("%w: %q", ErrKeyNotFound, keyID)
+	}
+	dk, err := p.GetOwnerKey(ctx, ownerID, purpose, ver)
+	if err != nil {
+		return DerivedKey{}, err
+	}
+	if dk.KeyID != keyID {
+		gotID := dk.KeyID
+		dk.Zeroize()
+		return DerivedKey{}, fmt.Errorf("%w: resolved key_id %q does not match %q", ErrKeyNotFound, gotID, keyID)
+	}
+	return dk, nil
+}
+
+func (p *HTTPProvider) lookupCacheByKeyID(ownerID, keyID string) (cachedLookup, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.disableCache {
+		return cachedLookup{}, false
+	}
+	now := p.now()
+	for k, e := range p.cache {
+		if k.ownerID != ownerID {
+			continue
+		}
+		if !now.Before(e.expiresAt) {
+			e.ownerKey.Zeroize()
+			delete(p.cache, k)
+			continue
+		}
+		if e.keyID == keyID {
+			return cachedLookup{
+				ownerBytes: e.ownerKey.CopyBytes(),
+				keyID:      e.keyID,
+				keyVersion: e.keyVersion,
+			}, true
+		}
+	}
+	return cachedLookup{}, false
+}
+
 // Close zeroizes all cached owner keys, wipes the bearer token buffer, and
 // closes idle HTTP connections.
 func (p *HTTPProvider) Close() error {
@@ -477,31 +548,39 @@ func (p *HTTPProvider) doDeriveOnce(ctx context.Context, reqBody, token []byte, 
 		return SecretKey{}, "", 0, retryable, fmt.Errorf("%w: server returned status %d", ErrRemoteKey, resp.StatusCode)
 	}
 
+	sk, keyID, keyVersion, err := parseHTTPDeriveResponse(rawBody, requestedVersion)
+	return sk, keyID, keyVersion, false, err
+}
+
+func parseHTTPDeriveResponse(rawBody []byte, requestedVersion uint32) (SecretKey, string, uint32, error) {
+	if int64(len(rawBody)) > maxKeyResponseBytes {
+		return SecretKey{}, "", 0, fmt.Errorf("%w: response exceeded %d bytes", ErrRemoteKey, maxKeyResponseBytes)
+	}
 	var decoded deriveResponse
 	if err := json.Unmarshal(rawBody, &decoded); err != nil {
 		clear(decoded.Key)
-		return SecretKey{}, "", 0, false, fmt.Errorf("%w: malformed JSON response", ErrRemoteKey)
+		return SecretKey{}, "", 0, fmt.Errorf("%w: malformed JSON response", ErrRemoteKey)
 	}
 	defer clear(decoded.Key)
 
 	if err := ValidateKeyID(decoded.KeyID); err != nil {
-		return SecretKey{}, "", 0, false, err
+		return SecretKey{}, "", 0, err
 	}
 	if decoded.KeyVersion == 0 {
-		return SecretKey{}, "", 0, false, fmt.Errorf("%w: response key_version must be >= 1", ErrInvalidKeyVersion)
+		return SecretKey{}, "", 0, fmt.Errorf("%w: response key_version must be >= 1", ErrInvalidKeyVersion)
 	}
 	if requestedVersion > 0 && decoded.KeyVersion != requestedVersion {
-		return SecretKey{}, "", 0, false, fmt.Errorf("%w: requested key_version %d, got %d", ErrInvalidKeyVersion, requestedVersion, decoded.KeyVersion)
+		return SecretKey{}, "", 0, fmt.Errorf("%w: requested key_version %d, got %d", ErrInvalidKeyVersion, requestedVersion, decoded.KeyVersion)
 	}
 	if len(decoded.Key) != KeySize {
-		return SecretKey{}, "", 0, false, fmt.Errorf("%w: expected %d key bytes, got %d", ErrInvalidKeyMaterial, KeySize, len(decoded.Key))
+		return SecretKey{}, "", 0, fmt.Errorf("%w: expected %d key bytes, got %d", ErrInvalidKeyMaterial, KeySize, len(decoded.Key))
 	}
 
 	sk, err := SecretKeyFromBytes(decoded.Key)
 	if err != nil {
-		return SecretKey{}, "", 0, false, err
+		return SecretKey{}, "", 0, err
 	}
-	return sk, decoded.KeyID, decoded.KeyVersion, false, nil
+	return sk, decoded.KeyID, decoded.KeyVersion, nil
 }
 
 func isRetryableStatus(status int) bool {

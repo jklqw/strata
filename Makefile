@@ -12,7 +12,7 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 
 CMDS := stratad strata strata-init
 
-.PHONY: help fmt lint lint-integration test itest build clean vuln secrets hooks vm-up vm-test vm-shell vm-down
+.PHONY: help fmt lint lint-integration test itest build clean vuln secrets verify-vectors hooks vm-up vm-test vm-shell vm-down
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} /^[a-zA-Z0-9_-]+:.*?##/ { printf "  %-14s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -56,6 +56,9 @@ vuln: ## Run govulncheck
 secrets: ## Run gitleaks secret scan and verify allowlist scoping
 	$(GITLEAKS) git --no-banner --config .gitleaks.toml
 	GITLEAKS="$(GITLEAKS)" ./scripts/verify-gitleaks.sh --negative-only
+
+verify-vectors: ## Verify crypto test vectors with independent Python cryptography implementation
+	python3 ./scripts/verify-crypto-vectors.py
 
 hooks: ## Install repository git hooks
 	git config core.hooksPath .githooks

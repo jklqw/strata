@@ -663,16 +663,20 @@ func (s *Service) verifyCheckpointRestorable(ctx context.Context, sb *sandbox.Sa
 	if err != nil {
 		return err
 	}
-	manKey, err := kp.GetOwnerKey(ctx, sb.OwnerID, keys.PurposeManifest, 0)
-	if err != nil {
-		return fmt.Errorf("derive manifest key: %w", err)
-	}
-	defer manKey.Zeroize()
 
 	sealedRoot, err := s.fetchBlobWithRetry(ctx, sb.OwnerID, cp.ManifestBlobID)
 	if err != nil {
 		return fmt.Errorf("fetch manifest root %s: %w", cp.ManifestBlobID, err)
 	}
+	rootKeyID, err := crypto.ExtractKeyID(sealedRoot)
+	if err != nil {
+		return fmt.Errorf("inspect manifest root %s header: %w", cp.ManifestBlobID, err)
+	}
+	manKey, err := keys.ResolveKeyByID(ctx, kp, sb.OwnerID, keys.PurposeManifest, rootKeyID)
+	if err != nil {
+		return fmt.Errorf("derive manifest key: %w", err)
+	}
+	defer manKey.Zeroize()
 	root, _, err := manifest.OpenRoot(s.sealer, manKey, sb.OwnerID, sb.ID, cp.Scope, cp.ManifestBlobID, cp.ManifestSHA256, sealedRoot)
 	if err != nil {
 		return fmt.Errorf("verify manifest root %s: %w", cp.ManifestBlobID, err)

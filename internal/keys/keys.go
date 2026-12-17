@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"golang.org/x/crypto/hkdf"
@@ -49,6 +50,8 @@ var (
 	ErrProviderClosed = errors.New("keys: key provider closed")
 	// ErrRemoteKey indicates a failure communicating with or validating a remote key provider.
 	ErrRemoteKey = errors.New("keys: remote key derivation failed")
+	// ErrKeyNotFound indicates a historical key_id could not be resolved or did not match.
+	ErrKeyNotFound = errors.New("keys: key id not found or version mismatch")
 )
 
 const redactedString = "[REDACTED]"
@@ -188,6 +191,77 @@ type KeyProvider interface {
 	GetOwnerKey(ctx context.Context, ownerID string, purpose Purpose, keyVersion uint32) (DerivedKey, error)
 	// Close releases resources and zeroizes any cached or master key material.
 	Close() error
+}
+
+// KeyByIDResolver is an optional KeyProvider extension supporting direct lookup by key_id.
+type KeyByIDResolver interface {
+	ResolveKeyByID(ctx context.Context, ownerID string, purpose Purpose, keyID string) (DerivedKey, error)
+}
+
+// ResolveKeyVersionFromID parses an embedded version token (such as "loc-v2-..." or
+// "hearth-k-v1") from keyID without exposing key material.
+func ResolveKeyVersionFromID(keyID string) (uint32, bool) {
+	for i := 0; i < len(keyID); i++ {
+		if keyID[i] != 'v' {
+			continue
+		}
+		if i > 0 && keyID[i-1] != '-' && keyID[i-1] != '_' {
+			continue
+		}
+		j := i + 1
+		for j < len(keyID) && keyID[j] >= '0' && keyID[j] <= '9' {
+			j++
+		}
+		if j == i+1 {
+			continue
+		}
+		if j < len(keyID) && keyID[j] != '-' && keyID[j] != '_' {
+			continue
+		}
+		v, err := strconv.ParseUint(keyID[i+1:j], 10, 32)
+		if err == nil && v >= 1 {
+			return uint32(v), true
+		}
+	}
+	return 0, false
+}
+
+// ResolveKeyByID resolves a key matching keyID for (ownerID, purpose). It checks the active
+// key version first (zero overhead in the normal unrotated path), then resolves older key
+// versions via KeyByIDResolver or the version embedded in keyID.
+func ResolveKeyByID(ctx context.Context, kp KeyProvider, ownerID string, purpose Purpose, keyID string) (DerivedKey, error) {
+	if kp == nil {
+		return DerivedKey{}, fmt.Errorf("%w: nil KeyProvider", ErrKeyNotFound)
+	}
+	if err := ValidateKeyID(keyID); err != nil {
+		return DerivedKey{}, err
+	}
+	active, err := kp.GetOwnerKey(ctx, ownerID, purpose, 0)
+	if err != nil {
+		return DerivedKey{}, err
+	}
+	if subtle.ConstantTimeCompare([]byte(active.KeyID), []byte(keyID)) == 1 {
+		return active, nil
+	}
+	active.Zeroize()
+
+	if resolver, ok := kp.(KeyByIDResolver); ok {
+		return resolver.ResolveKeyByID(ctx, ownerID, purpose, keyID)
+	}
+	ver, ok := ResolveKeyVersionFromID(keyID)
+	if !ok {
+		return DerivedKey{}, fmt.Errorf("%w: %q", ErrKeyNotFound, keyID)
+	}
+	dk, err := kp.GetOwnerKey(ctx, ownerID, purpose, ver)
+	if err != nil {
+		return DerivedKey{}, err
+	}
+	if subtle.ConstantTimeCompare([]byte(dk.KeyID), []byte(keyID)) != 1 {
+		gotID := dk.KeyID
+		dk.Zeroize()
+		return DerivedKey{}, fmt.Errorf("%w: resolved key_id %q does not match %q", ErrKeyNotFound, gotID, keyID)
+	}
+	return dk, nil
 }
 
 // ValidateOwnerID enforces strict charset and length rules for untrusted owner IDs

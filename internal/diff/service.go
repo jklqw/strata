@@ -205,7 +205,6 @@ func (s *Service) Diff(ctx context.Context, sandboxID string, req Request) (Resp
 	var (
 		unlockOwner func()
 		kp          keys.KeyProvider
-		manKey      keys.DerivedKey
 		idKey       keys.DerivedKey
 		haveKeys    bool
 	)
@@ -221,17 +220,6 @@ func (s *Service) Diff(ctx context.Context, sandboxID string, req Request) (Resp
 			unlockOwner = s.ownerLocker.RLockOwner(sb.OwnerID)
 			defer unlockOwner()
 		}
-		manKey, err = kp.GetOwnerKey(ctx, sb.OwnerID, keys.PurposeManifest, 0)
-		if err != nil {
-			return Response{}, fmt.Errorf("%w: derive manifest key: %w", ErrUnavailable, err)
-		}
-		defer manKey.Zeroize()
-		idKey, err = kp.GetOwnerKey(ctx, sb.OwnerID, keys.PurposeID, 0)
-		if err != nil {
-			return Response{}, fmt.Errorf("%w: derive id key: %w", ErrUnavailable, err)
-		}
-		defer idKey.Zeroize()
-		haveKeys = true
 	} else if kpTry, kpErr := s.resolveKeyProviderOptional(); kpErr == nil && kpTry != nil {
 		if k, kErr := kpTry.GetOwnerKey(ctx, sb.OwnerID, keys.PurposeID, 0); kErr == nil {
 			idKey = k
@@ -246,6 +234,14 @@ func (s *Service) Diff(ctx context.Context, sandboxID string, req Request) (Resp
 	var (
 		leftSrc          EntrySource
 		rightSrc         EntrySource
+		leftCP           cpRecord
+		leftRoot         manifest.Root
+		leftManKey       keys.DerivedKey
+		haveLeftCP       bool
+		rightCP          cpRecord
+		rightRoot        manifest.Root
+		rightManKey      keys.DerivedKey
+		haveRightCP      bool
 		compareBaseFn    func(context.Context, *manifest.Entry, *manifest.Entry) (bool, error)
 		liveStatsFn      func() liveStats
 		againstCpID      string
@@ -255,7 +251,48 @@ func (s *Service) Diff(ctx context.Context, sandboxID string, req Request) (Resp
 		consistencyNotes []string
 	)
 
-	// 1. Build left ("against") streaming source.
+	// 1. Pre-load any checkpoint roots first so we can derive idKey matching the checkpoint's
+	// key_version when comparing against base layers or live disk after key rotation.
+	if norm.Against != RefBase {
+		cp, root, mk, cErr := s.loadCheckpointAndRoot(scanCtx, sb, scope, norm.Against, kp)
+		if cErr != nil {
+			return Response{}, cErr
+		}
+		defer mk.Zeroize()
+		leftCP, leftRoot, leftManKey, haveLeftCP = cp, root, mk, true
+		againstCpID = cp.id
+	}
+	if norm.To != RefNow {
+		cp, root, mk, cErr := s.loadCheckpointAndRoot(scanCtx, sb, scope, norm.To, kp)
+		if cErr != nil {
+			return Response{}, cErr
+		}
+		defer mk.Zeroize()
+		rightCP, rightRoot, rightManKey, haveRightCP = cp, root, mk, true
+		toCpID = cp.id
+	}
+
+	if needsCheckpoint {
+		var idVer uint32
+		switch {
+		case haveLeftCP && norm.To == RefNow:
+			idVer = leftManKey.KeyVersion
+		case norm.Against == RefBase && haveRightCP:
+			idVer = rightManKey.KeyVersion
+		case haveLeftCP:
+			idVer = leftManKey.KeyVersion
+		case haveRightCP:
+			idVer = rightManKey.KeyVersion
+		}
+		idKey, err = kp.GetOwnerKey(ctx, sb.OwnerID, keys.PurposeID, idVer)
+		if err != nil {
+			return Response{}, fmt.Errorf("%w: derive id key: %w", ErrUnavailable, err)
+		}
+		defer idKey.Zeroize()
+		haveKeys = true
+	}
+
+	// 2. Build left ("against") streaming source.
 	if norm.Against == RefBase {
 		if scope == manifest.ScopeHome {
 			leftSrc = EmptySource{}
@@ -284,22 +321,17 @@ func (s *Service) Diff(ctx context.Context, sandboxID string, req Request) (Resp
 			againstBaseOvl = true
 		}
 	} else {
-		cp, root, cErr := s.loadCheckpointAndRoot(scanCtx, sb, norm.Against, scope, manKey)
-		if cErr != nil {
-			return Response{}, cErr
-		}
-		againstCpID = cp.id
-		if cp.volatileFiles > 0 {
+		if leftCP.volatileFiles > 0 {
 			consistent = false
-			consistencyNotes = append(consistencyNotes, fmt.Sprintf("source checkpoint %s contains volatile files", cp.id))
+			consistencyNotes = append(consistencyNotes, fmt.Sprintf("source checkpoint %s contains volatile files", leftCP.id))
 		}
-		leftSrc = newManifestSource(scanCtx, root, s.sealer, manKey, s.usernsSize, func(fCtx context.Context, chunkID string) ([]byte, error) {
+		leftSrc = newManifestSource(scanCtx, leftRoot, s.sealer, leftManKey, s.usernsSize, func(fCtx context.Context, chunkID string) ([]byte, error) {
 			return s.fetchBlobWithRetry(fCtx, sb.OwnerID, chunkID)
 		})
 	}
 	defer func() { _ = leftSrc.Close() }()
 
-	// 2. Build right ("to") streaming source.
+	// 3. Build right ("to") streaming source.
 	if norm.To == RefNow {
 		sbDir, dErr := s.sandboxes.SandboxDir(sb.ID)
 		if dErr != nil {
@@ -333,16 +365,11 @@ func (s *Service) Diff(ctx context.Context, sandboxID string, req Request) (Resp
 			return Response{}, err
 		}
 	} else {
-		cp, root, cErr := s.loadCheckpointAndRoot(scanCtx, sb, norm.To, scope, manKey)
-		if cErr != nil {
-			return Response{}, cErr
-		}
-		toCpID = cp.id
-		if cp.volatileFiles > 0 {
+		if rightCP.volatileFiles > 0 {
 			consistent = false
-			consistencyNotes = append(consistencyNotes, fmt.Sprintf("target checkpoint %s contains volatile files", cp.id))
+			consistencyNotes = append(consistencyNotes, fmt.Sprintf("target checkpoint %s contains volatile files", rightCP.id))
 		}
-		rightSrc = newManifestSource(scanCtx, root, s.sealer, manKey, s.usernsSize, func(fCtx context.Context, chunkID string) ([]byte, error) {
+		rightSrc = newManifestSource(scanCtx, rightRoot, s.sealer, rightManKey, s.usernsSize, func(fCtx context.Context, chunkID string) ([]byte, error) {
 			return s.fetchBlobWithRetry(fCtx, sb.OwnerID, chunkID)
 		})
 	}
@@ -426,10 +453,10 @@ type cpRecord struct {
 func (s *Service) loadCheckpointAndRoot(
 	ctx context.Context,
 	sb *sandbox.Sandbox,
-	ref string,
 	scope manifest.ScopeKind,
-	manKey keys.DerivedKey,
-) (cpRecord, manifest.Root, error) {
+	ref string,
+	kp keys.KeyProvider,
+) (cpRecord, manifest.Root, keys.DerivedKey, error) {
 	var rec cpRecord
 	var row *sql.Row
 	if ref == RefLatest {
@@ -457,32 +484,42 @@ func (s *Service) loadCheckpointAndRoot(
 	var seqI int64
 	err := row.Scan(&rec.id, &cpScope, &seqI, &rec.manifestBlobID, &rec.manifestSHA256, &rec.treeSummaryHash)
 	if errors.Is(err, sql.ErrNoRows) {
-		return cpRecord{}, manifest.Root{}, fmt.Errorf("%w: checkpoint %s not found for sandbox %s", ErrNotFound, ref, sb.ID)
+		return cpRecord{}, manifest.Root{}, keys.DerivedKey{}, fmt.Errorf("%w: checkpoint %s not found for sandbox %s", ErrNotFound, ref, sb.ID)
 	}
 	if err != nil {
-		return cpRecord{}, manifest.Root{}, fmt.Errorf("diff: query checkpoint %s: %w", ref, err)
+		return cpRecord{}, manifest.Root{}, keys.DerivedKey{}, fmt.Errorf("diff: query checkpoint %s: %w", ref, err)
 	}
 	if seqI <= 0 {
-		return cpRecord{}, manifest.Root{}, fmt.Errorf("%w: invalid checkpoint seq %d", ErrConflict, seqI)
+		return cpRecord{}, manifest.Root{}, keys.DerivedKey{}, fmt.Errorf("%w: invalid checkpoint seq %d", ErrConflict, seqI)
 	}
 	rec.seq = uint64(seqI)
 	rec.scope = manifest.ScopeKind(cpScope)
 	if rec.scope != scope {
-		return cpRecord{}, manifest.Root{}, fmt.Errorf("%w: checkpoint %s has scope %q, expected %q", ErrConflict, rec.id, rec.scope, scope)
+		return cpRecord{}, manifest.Root{}, keys.DerivedKey{}, fmt.Errorf("%w: checkpoint %s has scope %q, expected %q", ErrConflict, rec.id, rec.scope, scope)
 	}
 
 	sealedRoot, err := s.fetchBlobWithRetry(ctx, sb.OwnerID, rec.manifestBlobID)
 	if err != nil {
-		return cpRecord{}, manifest.Root{}, fmt.Errorf("%w: fetch manifest root %s: %w", ErrUnavailable, rec.manifestBlobID, err)
+		return cpRecord{}, manifest.Root{}, keys.DerivedKey{}, fmt.Errorf("%w: fetch manifest root %s: %w", ErrUnavailable, rec.manifestBlobID, err)
+	}
+	rootKeyID, err := crypto.ExtractKeyID(sealedRoot)
+	if err != nil {
+		return cpRecord{}, manifest.Root{}, keys.DerivedKey{}, fmt.Errorf("%w: inspect manifest root %s header: %w", ErrConflict, rec.id, err)
+	}
+	manKey, err := keys.ResolveKeyByID(ctx, kp, sb.OwnerID, keys.PurposeManifest, rootKeyID)
+	if err != nil {
+		return cpRecord{}, manifest.Root{}, keys.DerivedKey{}, fmt.Errorf("%w: resolve manifest key for %s: %w", ErrUnavailable, rec.id, err)
 	}
 	root, _, err := manifest.OpenRoot(s.sealer, manKey, sb.OwnerID, sb.ID, rec.scope, rec.manifestBlobID, rec.manifestSHA256, sealedRoot)
 	if err != nil {
-		return cpRecord{}, manifest.Root{}, fmt.Errorf("%w: verify manifest root %s: %w", ErrConflict, rec.id, err)
+		manKey.Zeroize()
+		return cpRecord{}, manifest.Root{}, keys.DerivedKey{}, fmt.Errorf("%w: verify manifest root %s: %w", ErrConflict, rec.id, err)
 	}
 	if root.Seq != rec.seq || root.TreeSummaryHash != rec.treeSummaryHash {
-		return cpRecord{}, manifest.Root{}, fmt.Errorf("%w: checkpoint %s root metadata mismatch", ErrConflict, rec.id)
+		manKey.Zeroize()
+		return cpRecord{}, manifest.Root{}, keys.DerivedKey{}, fmt.Errorf("%w: checkpoint %s root metadata mismatch", ErrConflict, rec.id)
 	}
-	return rec, root, nil
+	return rec, root, manKey, nil
 }
 
 func (s *Service) resolveKeyProvider() (keys.KeyProvider, error) {

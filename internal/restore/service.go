@@ -552,21 +552,6 @@ func (s *Service) executeRestore(ctx context.Context, payload restorePayload, re
 	if err != nil {
 		return failRun(err, false)
 	}
-	encKey, err := kp.GetOwnerKey(ctx, sb.OwnerID, keys.PurposeEnc, 0)
-	if err != nil {
-		return failRun(err, false)
-	}
-	defer encKey.Zeroize()
-	idKey, err := kp.GetOwnerKey(ctx, sb.OwnerID, keys.PurposeID, 0)
-	if err != nil {
-		return failRun(err, false)
-	}
-	defer idKey.Zeroize()
-	manKey, err := kp.GetOwnerKey(ctx, sb.OwnerID, keys.PurposeManifest, 0)
-	if err != nil {
-		return failRun(err, false)
-	}
-	defer manKey.Zeroize()
 
 	_ = rep.Progress(ctx, 10, fmt.Sprintf("verifying %s manifest", scope))
 	_ = s.updateRunPhase(ctx, jobID, PhaseVerify, "")
@@ -574,12 +559,85 @@ func (s *Service) executeRestore(ctx context.Context, payload restorePayload, re
 		return failRun(err, false)
 	}
 
-	// Fetch and open manifest root strictly against sb.OwnerID + sb.ID + scope + sha256.
-	// Any auth, sha256, owner, or sandbox mismatch emits checkpoint.corrupt without oracle info.
+	// Fetch and open manifest root strictly against sb.OwnerID + sb.ID + scope + sha256,
+	// resolving the exact historical key_version matching the sealed blob's header KeyID.
 	sealedRoot, err := s.fetchBlobWithRetry(ctx, sb.OwnerID, cp.manifestBlobID)
 	if err != nil {
 		return failRun(err, false)
 	}
+	rootKeyID, err := crypto.ExtractKeyID(sealedRoot)
+	if err != nil {
+		s.logger.Error("restore manifest root header invalid",
+			slog.String("sandbox_id", sb.ID),
+			slog.String("checkpoint_id", cp.id),
+			slog.String("detail", err.Error()),
+		)
+		return failRun(ErrCorrupt, true)
+	}
+	manKey, err := keys.ResolveKeyByID(ctx, kp, sb.OwnerID, keys.PurposeManifest, rootKeyID)
+	if err != nil {
+		s.logger.Error("restore manifest root key resolution failed",
+			slog.String("sandbox_id", sb.ID),
+			slog.String("checkpoint_id", cp.id),
+			slog.String("key_id", rootKeyID),
+			slog.String("detail", err.Error()),
+		)
+		return failRun(ErrCorrupt, true)
+	}
+	defer manKey.Zeroize()
+
+	encKey, err := kp.GetOwnerKey(ctx, sb.OwnerID, keys.PurposeEnc, manKey.KeyVersion)
+	if err != nil {
+		return failRun(err, false)
+	}
+	defer encKey.Zeroize()
+	idKey, err := kp.GetOwnerKey(ctx, sb.OwnerID, keys.PurposeID, manKey.KeyVersion)
+	if err != nil {
+		return failRun(err, false)
+	}
+	defer idKey.Zeroize()
+
+	var chunkKeyMu sync.Mutex
+	encKeyCache := map[string]keys.DerivedKey{encKey.KeyID: encKey}
+	idKeyCache := map[uint32]keys.DerivedKey{manKey.KeyVersion: idKey}
+	defer func() {
+		chunkKeyMu.Lock()
+		for k, dk := range encKeyCache {
+			if k != encKey.KeyID {
+				dk.Zeroize()
+			}
+		}
+		for ver, dk := range idKeyCache {
+			if ver != manKey.KeyVersion {
+				dk.Zeroize()
+			}
+		}
+		chunkKeyMu.Unlock()
+	}()
+	resolveChunkKeys := func(kCtx context.Context, chunkKeyID string) (keys.DerivedKey, keys.DerivedKey, error) {
+		chunkKeyMu.Lock()
+		defer chunkKeyMu.Unlock()
+		eKey, okEnc := encKeyCache[chunkKeyID]
+		if !okEnc {
+			var rErr error
+			eKey, rErr = keys.ResolveKeyByID(kCtx, kp, sb.OwnerID, keys.PurposeEnc, chunkKeyID)
+			if rErr != nil {
+				return keys.DerivedKey{}, keys.DerivedKey{}, rErr
+			}
+			encKeyCache[chunkKeyID] = eKey
+		}
+		iKey, okID := idKeyCache[eKey.KeyVersion]
+		if !okID {
+			var rErr error
+			iKey, rErr = kp.GetOwnerKey(kCtx, sb.OwnerID, keys.PurposeID, eKey.KeyVersion)
+			if rErr != nil {
+				return keys.DerivedKey{}, keys.DerivedKey{}, rErr
+			}
+			idKeyCache[eKey.KeyVersion] = iKey
+		}
+		return eKey, iKey, nil
+	}
+
 	root, rootSHA256, err := manifest.OpenRoot(s.sealer, manKey, sb.OwnerID, sb.ID, scope, cp.manifestBlobID, cp.manifestSHA256, sealedRoot)
 	if err != nil {
 		s.logger.Error("restore manifest root verification failed",
@@ -656,23 +714,24 @@ func (s *Service) executeRestore(ctx context.Context, payload restorePayload, re
 	}()
 
 	stats, corruptDetected, err := materializeAndSwap(ctx, materializeRequest{
-		sandboxDir:   sbDir,
-		sandboxID:    sb.ID,
-		ownerID:      sb.OwnerID,
-		scope:        scope,
-		stageName:    stageName,
-		oldStageName: oldStageName,
-		targetName:   targetName,
-		uidBase:      sb.UsernsUIDBase,
-		homeUID:      sb.UID,
-		usernsSize:   s.usernsSize,
-		maxBytes:     maxBytes,
-		parallelism:  s.parallelism,
-		root:         root,
-		sealer:       s.sealer,
-		encKey:       encKey,
-		idKey:        idKey,
-		manKey:       manKey,
+		sandboxDir:       sbDir,
+		sandboxID:        sb.ID,
+		ownerID:          sb.OwnerID,
+		scope:            scope,
+		stageName:        stageName,
+		oldStageName:     oldStageName,
+		targetName:       targetName,
+		uidBase:          sb.UsernsUIDBase,
+		homeUID:          sb.UID,
+		usernsSize:       s.usernsSize,
+		maxBytes:         maxBytes,
+		parallelism:      s.parallelism,
+		root:             root,
+		sealer:           s.sealer,
+		encKey:           encKey,
+		idKey:            idKey,
+		manKey:           manKey,
+		resolveChunkKeys: resolveChunkKeys,
 		fetchChunk: func(fCtx context.Context, chunkID string) ([]byte, error) {
 			return s.fetchBlobWithRetry(fCtx, sb.OwnerID, chunkID)
 		},

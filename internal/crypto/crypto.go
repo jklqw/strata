@@ -269,6 +269,16 @@ func BuildAAD(ownerID, chunkID string, hdr Header) ([]byte, error) {
 	), nil
 }
 
+// ExtractKeyID strictly validates the blob envelope prefix and returns the Header.KeyID
+// without allocating payload slices, enabling callers to resolve historical key versions.
+func ExtractKeyID(blob []byte) (string, error) {
+	parsed, err := ParseBlob(blob, HardMaxPlaintextSize)
+	if err != nil {
+		return "", err
+	}
+	return parsed.Header.KeyID, nil
+}
+
 // ParseBlob strictly validates a v2 encrypted blob envelope without allocating
 // based on unvalidated lengths.
 func ParseBlob(blob []byte, maxPlaintext int) (ParsedBlob, error) {

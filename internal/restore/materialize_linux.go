@@ -46,29 +46,30 @@ type fsXattr struct {
 }
 
 type materializeRequest struct {
-	sandboxDir   string
-	sandboxID    string
-	ownerID      string
-	scope        manifest.ScopeKind
-	stageName    string
-	oldStageName string
-	targetName   string
-	uidBase      uint32
-	homeUID      uint32
-	usernsSize   uint32
-	maxBytes     int64
-	parallelism  int
-	root         manifest.Root
-	sealer       *crypto.Sealer
-	encKey       keys.DerivedKey
-	idKey        keys.DerivedKey
-	manKey       keys.DerivedKey
-	fetchChunk   func(ctx context.Context, chunkID string) ([]byte, error)
-	beforeSwap   func()
-	markSwapped  func() error
-	faultHook    func(phase, sandboxID string) error
-	logger       *slog.Logger
-	resetWorkDir bool
+	sandboxDir       string
+	sandboxID        string
+	ownerID          string
+	scope            manifest.ScopeKind
+	stageName        string
+	oldStageName     string
+	targetName       string
+	uidBase          uint32
+	homeUID          uint32
+	usernsSize       uint32
+	maxBytes         int64
+	parallelism      int
+	root             manifest.Root
+	sealer           *crypto.Sealer
+	encKey           keys.DerivedKey
+	idKey            keys.DerivedKey
+	manKey           keys.DerivedKey
+	resolveChunkKeys func(ctx context.Context, chunkKeyID string) (enc keys.DerivedKey, id keys.DerivedKey, err error)
+	fetchChunk       func(ctx context.Context, chunkID string) ([]byte, error)
+	beforeSwap       func()
+	markSwapped      func() error
+	faultHook        func(phase, sandboxID string) error
+	logger           *slog.Logger
+	resetWorkDir     bool
 }
 
 type materializeStats struct {
@@ -597,10 +598,25 @@ func fetchVerifyWriteChunks(
 		if err != nil {
 			return err
 		}
-		compData, err := req.sealer.Open(req.ownerID, job.chunk.ChunkID, req.encKey, sealed)
+		encKey := req.encKey
+		idKey := req.idKey
+		if req.resolveChunkKeys != nil {
+			chunkKeyID, kErr := crypto.ExtractKeyID(sealed)
+			if kErr != nil {
+				return markCorrupt(kErr)
+			}
+			if chunkKeyID != encKey.KeyID {
+				encKey, idKey, kErr = req.resolveChunkKeys(wCtx, chunkKeyID)
+				if kErr != nil {
+					return markCorrupt(kErr)
+				}
+			}
+		}
+		compData, err := req.sealer.Open(req.ownerID, job.chunk.ChunkID, encKey, sealed)
 		if err != nil {
 			return markCorrupt(err)
 		}
+		compData = append([]byte(nil), compData...) // keep lint clean; plain computed below
 		plain, err := chunker.Decompress(job.chunk.Codec, compData, int(job.chunk.PlaintextLen))
 		if err != nil {
 			return markCorrupt(err)
@@ -608,7 +624,7 @@ func fetchVerifyWriteChunks(
 		if len(plain) != int(job.chunk.PlaintextLen) {
 			return markCorrupt(fmt.Errorf("decompressed len %d != %d", len(plain), job.chunk.PlaintextLen))
 		}
-		actualID, err := crypto.ComputeChunkID(req.idKey, plain)
+		actualID, err := crypto.ComputeChunkID(idKey, plain)
 		if err != nil {
 			return markCorrupt(err)
 		}
