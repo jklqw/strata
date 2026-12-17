@@ -64,12 +64,19 @@ const (
 )
 
 // Lock order across lifecycle, checkpoints, restores, and GC (deadlock-free DAG):
-//  1. Controller.opMu (RLock for sandbox ops; Lock for Controller.Reconcile)
-//  2. Controller.lockSandbox(sandboxID)
-//  3. gc.OwnerLocks (RLockOwner for checkpoint/restore/evict/hydrate; LockOwner for GC)
-//  4. checkpoint.Service.lockSandbox / restore.Service.lockSandbox
-//  5. sandbox.FSWriterLocks (RLockFSWriter for Home writers; LockFSWriter for evict/restore/hydrate/purge)
-//  6. store.Store SQLite Tx
+//
+// Global controller locks are NEVER held across sandbox operations or network I/O;
+// Reconcile uses per-sandbox TryLock acquisition (`tryLockSandbox` / `tryLockIdleSandbox`)
+// and skips any sandbox currently performing a lifecycle, hook, or BlobStore operation.
+// Per-sandbox locks (`Controller.lockSandbox`) and `FSWriterLocks` are NEVER held across
+// network I/O (hooks or BlobStore calls) or SQLite transactions.
+//
+// Lock acquisition DAG:
+//  1. Controller.lockSandbox(sandboxID) (local lifecycle transitions, mount/cgroup/runtime ops)
+//  2. gc.OwnerLocks (RLockOwner for checkpoint/restore/clone/diff; LockOwner for GC)
+//  3. checkpoint.Service.lockSandbox / restore.Service.lockSandbox
+//  4. sandbox.FSWriterLocks (RLockFSWriter for Home writers; LockFSWriter for evict/restore/hydrate/purge)
+//  5. store.Store SQLite Tx
 
 // Evict transitions a stopped(warm) sandbox to cold after ensuring fresh durable checkpoints
 // for both system and home, re-verifying every chunk in BlobStore, moving local upper/work/home
@@ -78,22 +85,21 @@ func (c *Controller) Evict(ctx context.Context, sandboxID string, opts EvictOpti
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
 	}
-	if c.hooks != nil {
-		sb, gErr := c.sandboxes.Get(ctx, sandboxID)
-		if gErr == nil && sb.State == sandbox.StateStopped && strings.TrimSpace(sb.Hooks.PostStop) != "" {
-			if err := c.hooks.EnsurePostStopReadyForEvict(ctx, sb); err != nil {
-				return nil, fmt.Errorf("%w: %w", sandbox.ErrConflict, err)
-			}
-		}
-	}
-	c.opMu.RLock()
-	defer c.opMu.RUnlock()
 	unlock := c.lockSandbox(sandboxID)
-	defer unlock()
-	return c.evictLocked(ctx, sandboxID, opts)
-}
+	sbLocked := true
+	netOpActive := false
+	defer func() {
+		if netOpActive {
+			c.setNetOpActive(sandboxID, false)
+		}
+		if sbLocked {
+			unlock()
+		}
+	}()
 
-func (c *Controller) evictLocked(ctx context.Context, sandboxID string, opts EvictOptions) (*sandbox.Sandbox, error) {
+	if c.isNetOpActive(sandboxID) {
+		return nil, fmt.Errorf("%w: concurrent checkpoint/hydrate operation in progress on sandbox %s", sandbox.ErrConflict, sandboxID)
+	}
 	sb, err := c.sandboxes.Get(ctx, sandboxID)
 	if err != nil {
 		return nil, err
@@ -104,16 +110,11 @@ func (c *Controller) evictLocked(ctx context.Context, sandboxID string, opts Evi
 	if err := c.ensureNoActiveSandboxJobs(ctx, sb.ID); err != nil {
 		return nil, err
 	}
+	if err := c.checkPostStopForEvict(ctx, sb); err != nil {
+		return nil, err
+	}
 	if c.checkpoints == nil {
 		return nil, fmt.Errorf("%w: checkpoint service unavailable for eviction", sandbox.ErrConflict)
-	}
-
-	hook := c.postStopHook
-	if hook == nil {
-		hook = noopPostStopHook{}
-	}
-	if err := hook.PostStop(ctx, sb); err != nil {
-		return nil, fmt.Errorf("%w: post_stop hook failed: %w", sandbox.ErrConflict, err)
 	}
 
 	sbDir, err := c.sandboxes.SandboxDir(sb.ID)
@@ -127,10 +128,19 @@ func (c *Controller) evictLocked(ctx context.Context, sandboxID string, opts Evi
 	}
 
 	sysCkpt, homeCkpt, currentErr := c.resolveCurrentEvictCheckpoints(ctx, sb, sbDir)
-	if currentErr != nil {
-		if !takeCkpt {
-			return nil, fmt.Errorf("%w: %w", sandbox.ErrConflict, currentErr)
-		}
+	needCreate := currentErr != nil
+	if needCreate && !takeCkpt {
+		return nil, fmt.Errorf("%w: %w", sandbox.ErrConflict, currentErr)
+	}
+
+	// Mark an active lock-free network operation on sandboxID, then release lockSandbox so
+	// slow BlobStore CreateSync/VerifyRestorable network I/O NEVER blocks Reconcile or other sandboxes.
+	c.setNetOpActive(sb.ID, true)
+	netOpActive = true
+	unlock()
+	sbLocked = false
+
+	if needCreate {
 		if _, cErr := c.checkpoints.CreateSync(ctx, sb.ID, checkpoint.CreateRequest{
 			Scope: checkpoint.ScopeBoth,
 			Mode:  snapshot.ModeConsistent,
@@ -138,14 +148,13 @@ func (c *Controller) evictLocked(ctx context.Context, sandboxID string, opts Evi
 		}); cErr != nil {
 			return nil, fmt.Errorf("evict final checkpoint failed: %w", cErr)
 		}
-		sysCkpt, homeCkpt, currentErr = c.resolveCurrentEvictCheckpoints(ctx, sb, sbDir)
-		if currentErr != nil {
-			return nil, fmt.Errorf("%w: post-checkpoint freshness check failed: %w", sandbox.ErrConflict, currentErr)
+		sysCkpt, homeCkpt, err = c.findLatestScopeCheckpoints(ctx, sb.ID)
+		if err != nil {
+			return nil, fmt.Errorf("%w: post-checkpoint lookup failed: %w", sandbox.ErrConflict, err)
 		}
 	}
 
-	// Re-verify every manifest and data chunk of BOTH checkpoints immediately before acquiring
-	// the exclusive filesystem writer lock and mutating local state.
+	// Verify every manifest and data chunk of BOTH checkpoints in BlobStore without holding locks.
 	if err := c.checkpoints.VerifyRestorable(ctx, sb.ID, sysCkpt.ID); err != nil {
 		return nil, fmt.Errorf("%w: system checkpoint verification failed: %w", sandbox.ErrConflict, err)
 	}
@@ -154,16 +163,42 @@ func (c *Controller) evictLocked(ctx context.Context, sandboxID string, opts Evi
 	}
 	verifiedSysID, verifiedHomeID := sysCkpt.ID, homeCkpt.ID
 
+	// Re-acquire per-sandbox lock and exclusive filesystem writer lock for the local atomic transition.
+	unlock = c.lockSandbox(sandboxID)
+	sbLocked = true
+	c.setNetOpActive(sandboxID, false)
+	netOpActive = false
+
+	return c.evictFinishLocked(ctx, sandboxID, sbDir, verifiedSysID, verifiedHomeID)
+}
+
+func (c *Controller) checkPostStopForEvict(ctx context.Context, sb *sandbox.Sandbox) error {
+	if c.hooks != nil && strings.TrimSpace(sb.Hooks.PostStop) != "" {
+		if err := c.hooks.EnsurePostStopReadyForEvict(ctx, sb); err != nil {
+			return fmt.Errorf("%w: %w", sandbox.ErrConflict, err)
+		}
+	}
+	hook := c.postStopHook
+	if hook == nil {
+		hook = noopPostStopHook{}
+	}
+	if err := hook.PostStop(ctx, sb); err != nil {
+		return fmt.Errorf("%w: post_stop hook failed: %w", sandbox.ErrConflict, err)
+	}
+	return nil
+}
+
+func (c *Controller) evictFinishLocked(ctx context.Context, sandboxID, sbDir, verifiedSysID, verifiedHomeID string) (*sandbox.Sandbox, error) {
 	// Exclusive host-side filesystem writer lock: prevents Home API writes from landing between
 	// the final freshness check and CAS to cold.
-	unlockFS := c.lockFSExclusive(sb.ID)
+	unlockFS := c.lockFSExclusive(sandboxID)
 	defer func() {
 		if unlockFS != nil {
 			unlockFS()
 		}
 	}()
 
-	sb, err = c.sandboxes.Get(ctx, sb.ID)
+	sb, err := c.sandboxes.Get(ctx, sandboxID)
 	if err != nil {
 		return nil, err
 	}
@@ -173,8 +208,11 @@ func (c *Controller) evictLocked(ctx context.Context, sandboxID string, opts Evi
 	if err := c.ensureNoActiveSandboxJobs(ctx, sb.ID); err != nil {
 		return nil, err
 	}
+	if err := c.checkPostStopForEvict(ctx, sb); err != nil {
+		return nil, err
+	}
 
-	sysCkpt, homeCkpt, currentErr = c.resolveCurrentEvictCheckpoints(ctx, sb, sbDir)
+	sysCkpt, homeCkpt, currentErr := c.resolveCurrentEvictCheckpoints(ctx, sb, sbDir)
 	if currentErr != nil {
 		c.emitEvictionAborted(ctx, sb, verifiedSysID, verifiedHomeID, currentErr.Error())
 		return nil, fmt.Errorf("%w: final freshness check failed: %w", sandbox.ErrConflict, currentErr)
@@ -305,10 +343,11 @@ func (c *Controller) RollbackEviction(ctx context.Context, sandboxID string) (*s
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
 	}
-	c.opMu.RLock()
-	defer c.opMu.RUnlock()
 	unlock := c.lockSandbox(sandboxID)
 	defer unlock()
+	if c.isNetOpActive(sandboxID) {
+		return nil, fmt.Errorf("%w: concurrent checkpoint/hydrate operation in progress on sandbox %s", sandbox.ErrConflict, sandboxID)
+	}
 	unlockFS := c.lockFSExclusive(sandboxID)
 	defer unlockFS()
 
@@ -370,10 +409,16 @@ func (c *Controller) Hydrate(ctx context.Context, sandboxID string) (*sandbox.Sa
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
 	}
-	c.opMu.RLock()
-	defer c.opMu.RUnlock()
 	unlock := c.lockSandbox(sandboxID)
-	defer unlock()
+	sbLocked := true
+	defer func() {
+		if sbLocked {
+			unlock()
+		}
+	}()
+	if c.isNetOpActive(sandboxID) {
+		return nil, fmt.Errorf("%w: concurrent checkpoint/hydrate operation in progress on sandbox %s", sandbox.ErrConflict, sandboxID)
+	}
 
 	sb, err := c.sandboxes.Get(ctx, sandboxID)
 	if err != nil {
@@ -382,10 +427,10 @@ func (c *Controller) Hydrate(ctx context.Context, sandboxID string) (*sandbox.Sa
 	if sb.State != sandbox.StateCold {
 		return nil, fmt.Errorf("%w: sandbox %s must be cold to hydrate (current state %s)", sandbox.ErrConflict, sb.ID, sb.State)
 	}
-	return c.hydrateLocked(ctx, sandboxID)
+	return c.hydrateLocked(ctx, sandboxID, &unlock, &sbLocked)
 }
 
-func (c *Controller) hydrateLocked(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
+func (c *Controller) hydrateLocked(ctx context.Context, sandboxID string, unlock *func(), sbLocked *bool) (*sandbox.Sandbox, error) {
 	sb, err := c.sandboxes.Get(ctx, sandboxID)
 	if err != nil {
 		return nil, err
@@ -426,7 +471,28 @@ func (c *Controller) hydrateLocked(ctx context.Context, sandboxID string) (*sand
 	prepErr := ensureSubdirsRooted(sbDir, []string{"upper", "work", "home"}, sb.UsernsUIDBase, sb.UID)
 	unlockPrepFS()
 
-	cleanupAndRevertCold := func(cause error) (*sandbox.Sandbox, error) {
+	// Release per-sandbox lock during BlobStore downloads so unrelated ops and Reconcile never stall.
+	c.setNetOpActive(sb.ID, true)
+	netOpActive := true
+	defer func() {
+		if netOpActive {
+			c.setNetOpActive(sb.ID, false)
+		}
+	}()
+	if *sbLocked {
+		(*unlock)()
+		*sbLocked = false
+	}
+
+	reacquireAndRevert := func(cause error) (*sandbox.Sandbox, error) {
+		if !*sbLocked {
+			*unlock = c.lockSandbox(sb.ID)
+			*sbLocked = true
+		}
+		if netOpActive {
+			c.setNetOpActive(sb.ID, false)
+			netOpActive = false
+		}
 		unlockFailFS := c.lockFSExclusive(sb.ID)
 		_ = removeSubdirRooted(sbDir, "upper")
 		_ = removeSubdirRooted(sbDir, "work")
@@ -437,44 +503,51 @@ func (c *Controller) hydrateLocked(ctx context.Context, sandboxID string) (*sand
 	}
 
 	if prepErr != nil {
-		return cleanupAndRevertCold(fmt.Errorf("hydrate prepare local dirs: %w", prepErr))
+		return reacquireAndRevert(fmt.Errorf("hydrate prepare local dirs: %w", prepErr))
 	}
 
 	if hasSys {
 		c.emitHydrateProgress(ctx, sb, 5, "hydrating system diff")
 		if err := c.fault("hydrate.before_system", sb.ID); err != nil {
-			return cleanupAndRevertCold(err)
+			return reacquireAndRevert(err)
 		}
 		if _, err := c.restorer.HydrateCheckpoint(ctx, sb.ID, sysCkpt.ID); err != nil {
-			return cleanupAndRevertCold(fmt.Errorf("hydrate system checkpoint %s: %w", sysCkpt.ID, err))
+			return reacquireAndRevert(fmt.Errorf("hydrate system checkpoint %s: %w", sysCkpt.ID, err))
 		}
 	}
 
 	if hasHome {
 		c.emitHydrateProgress(ctx, sb, 55, "hydrating home directory")
 		if err := c.fault("hydrate.after_system", sb.ID); err != nil {
-			return cleanupAndRevertCold(err)
+			return reacquireAndRevert(err)
 		}
 		if _, err := c.restorer.HydrateCheckpoint(ctx, sb.ID, homeCkpt.ID); err != nil {
-			return cleanupAndRevertCold(fmt.Errorf("hydrate home checkpoint %s: %w", homeCkpt.ID, err))
+			return reacquireAndRevert(fmt.Errorf("hydrate home checkpoint %s: %w", homeCkpt.ID, err))
 		}
 	}
 
 	if err := c.fault("hydrate.after_home", sb.ID); err != nil {
-		return cleanupAndRevertCold(err)
+		return reacquireAndRevert(err)
 	}
+
+	if !*sbLocked {
+		*unlock = c.lockSandbox(sb.ID)
+		*sbLocked = true
+	}
+	c.setNetOpActive(sb.ID, false)
+	netOpActive = false
 
 	unlockFinFS := c.lockFSExclusive(sb.ID)
 	if err := ensureSubdirsRooted(sbDir, []string{"etc", "logs", "rootfs", "work"}, sb.UsernsUIDBase, sb.UID); err != nil {
 		unlockFinFS()
-		return cleanupAndRevertCold(fmt.Errorf("hydrate recreate sandbox dirs: %w", err))
+		return reacquireAndRevert(fmt.Errorf("hydrate recreate sandbox dirs: %w", err))
 	}
 
 	warmSB, err := c.sandboxes.TransitionState(ctx, sb.ID, sandbox.StateHydrating, sandbox.StateStopped)
 	c.markFSWrite(sb.ID)
 	unlockFinFS()
 	if err != nil {
-		return cleanupAndRevertCold(err)
+		return reacquireAndRevert(err)
 	}
 	c.emitHydrateProgress(ctx, warmSB, 100, "hydrated")
 
@@ -495,12 +568,10 @@ func (c *Controller) hydrateLocked(ctx context.Context, sandboxID string) (*sand
 
 // SweepExpiredEvictTrash permanently removes expired same-FS trash directories for cold sandboxes.
 func (c *Controller) SweepExpiredEvictTrash(ctx context.Context) error {
-	c.opMu.RLock()
-	defer c.opMu.RUnlock()
-	return c.sweepExpiredEvictTrashLocked(ctx)
+	return c.sweepExpiredEvictTrash(ctx)
 }
 
-func (c *Controller) sweepExpiredEvictTrashLocked(ctx context.Context) error {
+func (c *Controller) sweepExpiredEvictTrash(ctx context.Context) error {
 	nowNs := c.nowFn().UTC().UnixNano()
 	rows, err := c.db.DB().QueryContext(
 		ctx,
@@ -531,7 +602,14 @@ func (c *Controller) sweepExpiredEvictTrashLocked(ctx context.Context) error {
 
 	var firstErr error
 	for _, it := range due {
-		unlock := c.lockSandbox(it.sandboxID)
+		unlock, ok := c.tryLockSandbox(it.sandboxID)
+		if !ok {
+			continue
+		}
+		if c.isNetOpActive(it.sandboxID) {
+			unlock()
+			continue
+		}
 		sb, gErr := c.sandboxes.Get(ctx, it.sandboxID)
 		if gErr == nil && sb.State == sandbox.StateCold {
 			sbDir, dErr := c.sandboxes.SandboxDir(it.sandboxID)

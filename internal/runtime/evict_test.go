@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +24,7 @@ import (
 	"github.com/jklqw/strata/internal/events"
 	"github.com/jklqw/strata/internal/gc"
 	stratahome "github.com/jklqw/strata/internal/home"
+	"github.com/jklqw/strata/internal/hooks"
 	"github.com/jklqw/strata/internal/images"
 	"github.com/jklqw/strata/internal/jobs"
 	"github.com/jklqw/strata/internal/keys"
@@ -877,4 +880,329 @@ func TestEvictRaceWithConcurrentHomePuts(t *testing.T) {
 		}
 	}
 	t.Logf("TestEvictRaceWithConcurrentHomePuts: acked_writes=%d evicted_rounds=%d aborted_rounds=%d", len(acked), evictedCount, abortedCount)
+}
+
+type slowOwnerBlobStore struct {
+	blobstore.BlobStore
+	slowOwner string
+	entered   chan struct{}
+	once      sync.Once
+	release   <-chan struct{}
+}
+
+func (s *slowOwnerBlobStore) Put(ctx context.Context, owner, id string, r io.Reader, size int64) error {
+	if owner == s.slowOwner {
+		s.once.Do(func() { close(s.entered) })
+		t := time.NewTimer(30 * time.Second)
+		defer t.Stop()
+		select {
+		case <-s.release:
+		case <-t.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return s.BlobStore.Put(ctx, owner, id, r, size)
+}
+
+func TestSlowStoreCheckpointAndHookDoNotStallOtherSandboxesOrReconcile(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	h := newEvictHarness(t, 10, nil, nil)
+	const slowOwner = "u_slow_a"
+	sbA, err := h.sbxMgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID:  slowOwner,
+		Name:     "slow-a",
+		Username: "alice",
+		Image:    "ubuntu-24.04@1.0.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sbB, err := h.sbxMgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID:  "u_fast_b",
+		Name:     "fast-b",
+		Username: "bob",
+		Image:    "ubuntu-24.04@1.0.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sbD, err := h.sbxMgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID:  "u_orphan_d",
+		Name:     "orphan-d",
+		Username: "carol",
+		Image:    "ubuntu-24.04@1.0.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() != 0 && os.Getuid() > 0 {
+		for _, id := range []string{sbA.ID, sbB.ID, sbD.ID} {
+			if _, err := h.st.DB().ExecContext(ctx, `UPDATE sandboxes SET userns_uid_base = ? WHERE id = ?`, os.Getuid(), id); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, id := range []string{sbA.ID, sbB.ID, sbD.ID} {
+		dir, dErr := h.sbxMgr.SandboxDir(id)
+		if dErr != nil {
+			t.Fatal(dErr)
+		}
+		for _, sub := range []string{"upper/etc", "work", "home", "rootfs", "etc", "logs", "bundle"} {
+			if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, "home", "data.txt"), []byte("data-"+id+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Simulate an orphaned mount left by sbD that Reconcile should sweep cleanly even while sbA stalls.
+	sbDDir, _ := h.sbxMgr.SandboxDir(sbD.ID)
+	orphanMount := filepath.Join(sbDDir, "rootfs")
+	if _, err := h.st.DB().ExecContext(ctx, `INSERT INTO sandbox_mounts (sandbox_id, mount_point, mount_kind, source_path, layer_digest, uid_base, seq, state, created_at) VALUES (?, ?, 'overlay', '', '', 0, 0, 'mounted', ?)`,
+		sbD.ID, orphanMount, time.Now().UTC().UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wire slow BlobStore + slow HTTP hook server.
+	enteredSlowPut := make(chan struct{})
+	releaseSlowPut := make(chan struct{})
+	slowStore := &slowOwnerBlobStore{
+		BlobStore: h.blobs,
+		slowOwner: slowOwner,
+		entered:   enteredSlowPut,
+		release:   releaseSlowPut,
+	}
+	kp, err := keys.NewLocalProvider(filepath.Join(h.tmp, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerLocks := gc.NewOwnerLocks()
+	ls, err := layers.NewStore(layers.Options{LayersDir: filepath.Join(h.tmp, "layers"), TmpDir: filepath.Join(h.tmp, "tmp"), DB: h.st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	imgReg, err := images.NewRegistry(images.Options{ImagesDir: filepath.Join(h.tmp, "images"), DB: h.st, LayerStore: ls})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ckptSvc, err := checkpoint.NewService(checkpoint.Options{
+		DB:          h.st,
+		BlobStore:   slowStore,
+		Keys:        kp,
+		Sandboxes:   h.sbxMgr,
+		Images:      imgReg,
+		OwnerLocker: ownerLocks,
+		Bus:         h.bus,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ckptSvc.Close() })
+	rstSvc, err := restore.NewService(restore.Options{
+		DB:          h.st,
+		BlobStore:   slowStore,
+		Keys:        kp,
+		Sandboxes:   h.sbxMgr,
+		OwnerLocker: ownerLocks,
+		Bus:         h.bus,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	secretsDir := filepath.Join(h.tmp, "hook-secrets")
+	if err := os.MkdirAll(secretsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secretsDir, "hearth.key"), []byte("super-secret-hook-key-123456"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var postStopHits atomic.Int32
+	slowHookEntered := make(chan struct{})
+	releaseSlowHook := make(chan struct{})
+	var preOnce sync.Once
+	hookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/pre_start":
+			preOnce.Do(func() { close(slowHookEntered) })
+			<-releaseSlowHook
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/post_stop":
+			postStopHits.Add(1)
+			<-releaseSlowHook
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer hookSrv.Close()
+
+	hooksCfg := config.HooksConfig{
+		Timeout:          config.Duration(5 * time.Second),
+		MaxTimeout:       config.Duration(10 * time.Second),
+		MaxAttempts:      3,
+		BackoffBase:      config.Duration(time.Second),
+		SecretsDir:       secretsDir,
+		MaxConcurrent:    4,
+		MaxResponseBytes: 4096,
+		AllowCIDRs:       []string{"127.0.0.1/32"},
+	}
+	hooksSvc, err := hooks.NewService(hooks.Options{
+		DB:                h.st,
+		Sandboxes:         h.sbxMgr,
+		Config:            hooksCfg,
+		Bus:               h.bus,
+		RetryPollInterval: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { hooksSvc.Close() })
+
+	ctrl, err := runtime.NewController(runtime.ControllerOptions{
+		DB:                h.st,
+		Sandboxes:         h.sbxMgr,
+		Overlays:          h.ovMgr,
+		Driver:            h.drv,
+		Bus:               h.bus,
+		SandboxesDir:      filepath.Join(h.tmp, "sandboxes"),
+		Hooks:             hooksSvc,
+		Checkpoints:       ckptSvc,
+		Restorer:          rstSvc,
+		EvictTrashMinutes: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ctrl.Close() })
+
+	// Create sandbox C with failing pending post_stop DB record + slow pre_start hook URL.
+	sbC, err := h.sbxMgr.Create(ctx, sandbox.CreateRequest{
+		OwnerID:  "u_hooks_c",
+		Name:     "hooks-c",
+		Username: "dave",
+		Image:    "ubuntu-24.04@1.0.0",
+		Hooks: &sandbox.Hooks{
+			PreStart:  hookSrv.URL + "/pre_start",
+			PostStop:  hookSrv.URL + "/post_stop",
+			SecretRef: "hearth.key",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hooksSvc.EnqueuePostStop(ctx, sbC); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify EnsurePostStopReadyForEvict and Evict NEVER issue network HTTP calls (0 HTTP hits to slow hook server).
+	evHookErrCh := make(chan error, 1)
+	go func() {
+		_, e := ctrl.Evict(ctx, sbC.ID, runtime.EvictOptions{})
+		evHookErrCh <- e
+	}()
+	select {
+	case e := <-evHookErrCh:
+		if !errors.Is(e, hooks.ErrPostStopPending) {
+			t.Fatalf("expected ErrPostStopPending without hitting hook server, got %v", e)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("Evict blocked waiting on hook network I/O instead of reading DB state!")
+	}
+	if postStopHits.Load() != 0 {
+		t.Fatalf("EnsurePostStopReadyForEvict must never perform network I/O; got %d HTTP calls", postStopHits.Load())
+	}
+
+	// Start Evict on sandbox A (enters 30s fake slow BlobStore.Put) and pre_start on sandbox C (enters slow hook server).
+	evictAErr := make(chan error, 1)
+	go func() {
+		_, e := ctrl.Evict(ctx, sbA.ID, runtime.EvictOptions{})
+		evictAErr <- e
+	}()
+	select {
+	case <-enteredSlowPut:
+	case <-time.After(3 * time.Second):
+		t.Fatal("sandbox A Evict never reached slow BlobStore.Put")
+	}
+
+	startCErr := make(chan error, 1)
+	go func() {
+		_, e := ctrl.Start(ctx, sbC.ID)
+		startCErr <- e
+	}()
+	select {
+	case <-slowHookEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("sandbox C Start never reached slow hook server")
+	}
+
+	// While sbA is blocked in 30s BlobStore.Put AND sbC is blocked in slow webhook:
+	// 1. Get on sbA returns immediately.
+	// 2. Start -> Exec -> Stop on sbB complete promptly without delay.
+	// 3. Reconcile completes promptly without blocking on sbA or sbC.
+	fastDone := make(chan error, 1)
+	go func() {
+		if _, gErr := h.sbxMgr.Get(ctx, sbA.ID); gErr != nil {
+			fastDone <- fmt.Errorf("Get(sbA): %w", gErr)
+			return
+		}
+		if _, sErr := ctrl.Start(ctx, sbB.ID); sErr != nil {
+			fastDone <- fmt.Errorf("Start(sbB): %w", sErr)
+			return
+		}
+		// Mark sbB ready so Exec runs via driver without waiting 5s for strata-init console line.
+		sbBDir, _ := h.sbxMgr.SandboxDir(sbB.ID)
+		stB, _ := h.drv.State(ctx, sbB.ID)
+		_ = os.WriteFile(filepath.Join(sbBDir, "logs", ".strata-init-ready"), []byte(fmt.Sprintf("%d\n", stB.PID)), 0o600)
+		if _, exErr := ctrl.Exec(ctx, sbB.ID, runtime.ExecOptions{Args: []string{"/bin/true"}}); exErr != nil {
+			fastDone <- fmt.Errorf("Exec(sbB): %w", exErr)
+			return
+		}
+		if rErr := ctrl.Reconcile(ctx); rErr != nil {
+			fastDone <- fmt.Errorf("Reconcile: %w", rErr)
+			return
+		}
+		var orphanCnt int
+		if qErr := h.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM sandbox_mounts WHERE sandbox_id = ?`, sbD.ID).Scan(&orphanCnt); qErr != nil || orphanCnt != 0 {
+			fastDone <- fmt.Errorf("expected Reconcile to sweep sbD orphan mount, got count=%d err=%w", orphanCnt, qErr)
+			return
+		}
+		if _, stErr := ctrl.Stop(ctx, sbB.ID); stErr != nil {
+			fastDone <- fmt.Errorf("Stop(sbB): %w", stErr)
+			return
+		}
+		fastDone <- nil
+	}()
+
+	select {
+	case err := <-fastDone:
+		if err != nil {
+			close(releaseSlowHook)
+			close(releaseSlowPut)
+			t.Fatalf("unrelated sandbox ops or Reconcile failed while sbA/sbC stalled: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		close(releaseSlowHook)
+		close(releaseSlowPut)
+		t.Fatal("STARVATION: 30s slow BlobStore on sbA or slow hook on sbC delayed sbB Start/Exec/Stop or Reconcile!")
+	}
+
+	close(releaseSlowHook)
+	close(releaseSlowPut)
+	if err := <-evictAErr; err != nil {
+		t.Fatalf("Evict(sbA) after releasing slow store: %v", err)
+	}
+	if err := <-startCErr; err == nil {
+		t.Fatal("expected Start(sbC) with failing pre_start hook to return error")
+	}
+	gotA, _ := h.sbxMgr.Get(ctx, sbA.ID)
+	if gotA.State != sandbox.StateCold {
+		t.Fatalf("expected sbA state cold after Evict, got %q", gotA.State)
+	}
 }

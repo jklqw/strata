@@ -480,6 +480,7 @@ func TestControllerStartFailureRollsBackOverlayAndContainer(t *testing.T) {
 }
 
 type stubCgroupManager struct {
+	mu        sync.Mutex
 	prepared  []string
 	applied   []string
 	watched   []string
@@ -497,17 +498,23 @@ func (s *stubCgroupManager) RelativePath(sandboxID string) string {
 }
 
 func (s *stubCgroupManager) Prepare(_ context.Context, sandboxID string, _ sandbox.Limits) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.prepared = append(s.prepared, sandboxID)
 	s.scopes = append(s.scopes, sandboxID)
 	return nil
 }
 
 func (s *stubCgroupManager) ApplyLimits(_ context.Context, sandboxID string, _ sandbox.Limits) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.applied = append(s.applied, sandboxID)
 	return nil
 }
 
 func (s *stubCgroupManager) Freeze(_ context.Context, sandboxID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.freezeErr != nil {
 		return s.freezeErr
 	}
@@ -516,6 +523,8 @@ func (s *stubCgroupManager) Freeze(_ context.Context, sandboxID string) error {
 }
 
 func (s *stubCgroupManager) Thaw(_ context.Context, sandboxID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.thawErr != nil {
 		return s.thawErr
 	}
@@ -524,15 +533,21 @@ func (s *stubCgroupManager) Thaw(_ context.Context, sandboxID string) error {
 }
 
 func (s *stubCgroupManager) WatchOOM(_, sandboxID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.watched = append(s.watched, sandboxID)
 	return nil
 }
 
 func (s *stubCgroupManager) UnwatchOOM(sandboxID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.unwatched = append(s.unwatched, sandboxID)
 }
 
 func (s *stubCgroupManager) Destroy(_ context.Context, sandboxID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.destroyed = append(s.destroyed, sandboxID)
 	var kept []string
 	for _, sc := range s.scopes {
@@ -545,6 +560,8 @@ func (s *stubCgroupManager) Destroy(_ context.Context, sandboxID string) error {
 }
 
 func (s *stubCgroupManager) ListScopes(_ context.Context) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return append([]string(nil), s.scopes...), nil
 }
 
@@ -1600,7 +1617,7 @@ func TestControllerReconcileDoesNotRaceConcurrentStart(t *testing.T) {
 		recErrCh <- h.ctrl.Reconcile(ctx)
 	}()
 
-	// Give Reconcile a brief window to contend if opMu serialization were missing.
+	// Give Reconcile time to run concurrently while Start holds sb's per-sandbox lock.
 	time.Sleep(25 * time.Millisecond)
 	close(releaseStart)
 

@@ -475,6 +475,16 @@ func (m *Manager) ApplyLimits(ctx context.Context, sandboxID string, limits sand
 // Reconcile cleans up leaked sandbox_net DB rows, orphan strata-* netns files, and orphan st-* veths,
 // and ensures host firewall policy matches active sandboxes.
 func (m *Manager) Reconcile(ctx context.Context, activeIDs map[string]bool) error {
+	return m.ReconcileWithGuard(ctx, activeIDs, nil)
+}
+
+// ReconcileWithGuard reconciles sandbox network resources using acquireSweep per sandbox
+// so concurrently starting/stopping sandboxes are skipped cleanly without global locking.
+func (m *Manager) ReconcileWithGuard(
+	ctx context.Context,
+	activeIDs map[string]bool,
+	acquireSweep func(sandboxID string) (unlock func(), ok bool),
+) error {
 	if err := m.ensureBinariesLocked(); err != nil {
 		return err
 	}
@@ -487,21 +497,41 @@ func (m *Manager) Reconcile(ctx context.Context, activeIDs map[string]bool) erro
 
 	activeVeths := make(map[string]bool)
 	activeNetns := make(map[string]bool)
+	activeBySB := make(map[string]bool)
 	var activeNets []SandboxNet
+	recordActiveNet := func(rec SandboxNet) {
+		if activeBySB[rec.SandboxID] {
+			return
+		}
+		activeBySB[rec.SandboxID] = true
+		activeNets = append(activeNets, rec)
+		if rec.HostVeth != "" {
+			activeVeths[rec.HostVeth] = true
+		}
+		if rec.NetnsName != "" {
+			activeNetns[rec.NetnsName] = true
+		}
+	}
 
 	for _, rec := range rows {
 		if activeIDs[rec.SandboxID] {
-			activeNets = append(activeNets, rec)
-			if rec.HostVeth != "" {
-				activeVeths[rec.HostVeth] = true
-			}
-			if rec.NetnsName != "" {
-				activeNetns[rec.NetnsName] = true
-			}
+			recordActiveNet(rec)
 			continue
+		}
+		var unlock func()
+		if acquireSweep != nil {
+			var ok bool
+			unlock, ok = acquireSweep(rec.SandboxID)
+			if !ok {
+				recordActiveNet(rec)
+				continue
+			}
 		}
 		if tErr := m.TeardownSandbox(ctx, rec.SandboxID); tErr != nil {
 			errs = append(errs, fmt.Errorf("teardown stale net %s: %w", rec.SandboxID, tErr))
+		}
+		if unlock != nil {
+			unlock()
 		}
 	}
 
@@ -513,12 +543,32 @@ func (m *Manager) Reconcile(ctx context.Context, activeIDs map[string]bool) erro
 		}
 	}
 
-	// Sweep orphan strata-* netns entries in /run/netns.
+	// Sweep orphan strata-* netns entries in /run/netns (re-checking DB/guard first against concurrent Start).
 	if entries, rErr := os.ReadDir("/run/netns"); rErr == nil {
 		for _, ent := range entries {
 			name := ent.Name()
 			if !strings.HasPrefix(name, DefaultNetnsPrefix) || activeNetns[name] {
 				continue
+			}
+			var sbID string
+			if m.ipam != nil && m.ipam.db != nil {
+				if qErr := m.ipam.db.DB().QueryRowContext(ctx, `SELECT sandbox_id FROM sandbox_net WHERE netns_name = ? LIMIT 1`, name).Scan(&sbID); qErr == nil && sbID != "" {
+					if activeIDs[sbID] {
+						continue
+					}
+					if acquireSweep != nil {
+						unlock, ok := acquireSweep(sbID)
+						if !ok {
+							continue
+						}
+						dErr := m.deleteNetnsIfExists(ctx, name)
+						unlock()
+						if dErr != nil {
+							errs = append(errs, fmt.Errorf("delete orphan netns %s: %w", name, dErr))
+						}
+						continue
+					}
+				}
 			}
 			if dErr := m.deleteNetnsIfExists(ctx, name); dErr != nil {
 				errs = append(errs, fmt.Errorf("delete orphan netns %s: %w", name, dErr))
@@ -526,14 +576,50 @@ func (m *Manager) Reconcile(ctx context.Context, activeIDs map[string]bool) erro
 		}
 	}
 
-	// Sweep orphan st-* host veth links.
+	// Sweep orphan st-* host veth links (re-checking DB/guard first against concurrent Start).
 	if out, lErr := m.runTool(ctx, m.ipBin, "-o", "link", "show"); lErr == nil {
 		for _, ifName := range parseLinkNames(out) {
 			if !strings.HasPrefix(ifName, DefaultVethPrefix) || activeVeths[ifName] {
 				continue
 			}
+			var sbID string
+			if m.ipam != nil && m.ipam.db != nil {
+				if qErr := m.ipam.db.DB().QueryRowContext(ctx, `SELECT sandbox_id FROM sandbox_net WHERE host_veth = ? LIMIT 1`, ifName).Scan(&sbID); qErr == nil && sbID != "" {
+					if activeIDs[sbID] {
+						continue
+					}
+					if acquireSweep != nil {
+						unlock, ok := acquireSweep(sbID)
+						if !ok {
+							continue
+						}
+						dErr := m.deleteLinkIfExists(ctx, ifName)
+						unlock()
+						if dErr != nil {
+							errs = append(errs, fmt.Errorf("delete orphan veth %s: %w", ifName, dErr))
+						}
+						continue
+					}
+				}
+			}
 			if dErr := m.deleteLinkIfExists(ctx, ifName); dErr != nil {
 				errs = append(errs, fmt.Errorf("delete orphan veth %s: %w", ifName, dErr))
+			}
+		}
+	}
+
+	// Include any new sandbox_net rows started concurrently before rewriting table inet strata.
+	if acquireSweep != nil {
+		if latestRows, lErr := m.listNetRecords(ctx); lErr == nil {
+			for _, rec := range latestRows {
+				if activeIDs[rec.SandboxID] || activeBySB[rec.SandboxID] {
+					continue
+				}
+				if unlock, ok := acquireSweep(rec.SandboxID); ok {
+					unlock()
+				} else {
+					recordActiveNet(rec)
+				}
 			}
 		}
 	}

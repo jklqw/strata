@@ -291,8 +291,9 @@ func (s *Service) PostStop(ctx context.Context, sb *sandbox.Sandbox) error {
 		ErrPostStopPending, latest.Status, latest.Attempt, latest.MaxAttempts, latest.LastError)
 }
 
-// EnsurePostStopReadyForEvict runs BEFORE Controller acquires lockSandbox for Evict so that
-// any missing or retry-due post_stop hook executes lock-free before eviction is allowed.
+// EnsurePostStopReadyForEvict reads DB delivery state ONLY (zero network I/O) to verify that
+// the out-of-band post_stop hook runner succeeded before eviction is allowed. If no delivery row
+// exists yet for the current post_stop URL, it records pending DB intent and returns ErrPostStopPending.
 func (s *Service) EnsurePostStopReadyForEvict(ctx context.Context, sb *sandbox.Sandbox) error {
 	if sb == nil || strings.TrimSpace(sb.Hooks.PostStop) == "" {
 		return nil
@@ -301,27 +302,13 @@ func (s *Service) EnsurePostStopReadyForEvict(ctx context.Context, sb *sandbox.S
 	if err != nil {
 		return fmt.Errorf("%w: check post_stop status: %w", ErrPostStopPending, err)
 	}
-	now := s.now()
 	if !found || latest.HookURL != sb.Hooks.PostStop {
-		id, eErr := s.EnqueuePostStop(ctx, sb)
-		if eErr != nil {
+		if _, eErr := s.EnqueuePostStop(ctx, sb); eErr != nil {
 			return fmt.Errorf("%w: %w", ErrPostStopPending, eErr)
 		}
-		if dErr := s.deliverAttempt(ctx, sb, id); dErr != nil {
-			return fmt.Errorf("%w: %w", ErrPostStopPending, dErr)
-		}
-		return nil
+		return fmt.Errorf("%w: no completed post_stop hook delivery for %s", ErrPostStopPending, sb.Hooks.PostStop)
 	}
 	if latest.Status == statusSucceeded {
-		return nil
-	}
-	// Trigger due retry immediately if backoff already elapsed; otherwise fail fast while backoff retries proceed.
-	if (latest.Status == statusPending || latest.Status == statusFailed) &&
-		latest.Attempt < latest.MaxAttempts &&
-		(latest.NextRetryAt == nil || !latest.NextRetryAt.After(now)) {
-		if dErr := s.deliverAttempt(ctx, sb, latest.DeliveryID); dErr != nil {
-			return fmt.Errorf("%w: %w", ErrPostStopPending, dErr)
-		}
 		return nil
 	}
 	return fmt.Errorf("%w: status=%s attempt=%d/%d (%s)",

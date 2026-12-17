@@ -69,6 +69,9 @@ func (m *Manager) TeardownSandbox(context.Context, string) error {
 func (m *Manager) Reconcile(context.Context, map[string]bool) error {
 	return nil
 }
+func (m *Manager) ReconcileWithGuard(context.Context, map[string]bool, func(string) (func(), bool)) error {
+	return nil
+}
 func (m *Manager) ApplyLimits(context.Context, string, sandbox.Limits) error {
 	return nil
 }

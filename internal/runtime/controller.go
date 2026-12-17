@@ -48,6 +48,10 @@ type NetworkManager interface {
 	Reconcile(ctx context.Context, activeIDs map[string]bool) error
 }
 
+type guardedNetReconciler interface {
+	ReconcileWithGuard(ctx context.Context, activeIDs map[string]bool, acquireSweep func(sandboxID string) (func(), bool)) error
+}
+
 // QuotaManager ensures per-sandbox project ID inheritance and XFS/ext4/soft-du limits (S042).
 type QuotaManager interface {
 	EnsureSandbox(ctx context.Context, sb *sandbox.Sandbox) error
@@ -126,7 +130,7 @@ type Controller struct {
 	locks           map[string]*sync.Mutex
 	preStartMu      sync.Mutex
 	activePreStarts map[string]int
-	opMu            sync.RWMutex
+	activeNetOps    map[string]int
 	reconcileMu     sync.Mutex
 
 	stopHooksMu sync.Mutex
@@ -181,6 +185,7 @@ func NewController(opts ControllerOptions) (*Controller, error) {
 		faultHook:         opts.FaultHook,
 		locks:             make(map[string]*sync.Mutex),
 		activePreStarts:   make(map[string]int),
+		activeNetOps:      make(map[string]int),
 		closedCh:          make(chan struct{}),
 	}, nil
 }
@@ -206,6 +211,20 @@ func (c *Controller) Close() error {
 }
 
 func (c *Controller) lockSandbox(id string) func() {
+	l := c.sandboxMutex(id)
+	l.Lock()
+	return l.Unlock
+}
+
+func (c *Controller) tryLockSandbox(id string) (func(), bool) {
+	l := c.sandboxMutex(id)
+	if !l.TryLock() {
+		return nil, false
+	}
+	return l.Unlock, true
+}
+
+func (c *Controller) sandboxMutex(id string) *sync.Mutex {
 	c.mu.Lock()
 	l, ok := c.locks[id]
 	if !ok {
@@ -213,8 +232,7 @@ func (c *Controller) lockSandbox(id string) func() {
 		c.locks[id] = l
 	}
 	c.mu.Unlock()
-	l.Lock()
-	return l.Unlock
+	return l
 }
 
 func (c *Controller) fault(step, sandboxID string) error {
@@ -244,6 +262,52 @@ func (c *Controller) isPreStartActive(sandboxID string) bool {
 	return c.activePreStarts[sandboxID] > 0
 }
 
+func (c *Controller) setNetOpActive(sandboxID string, active bool) {
+	c.preStartMu.Lock()
+	defer c.preStartMu.Unlock()
+	if active {
+		c.activeNetOps[sandboxID]++
+		return
+	}
+	if n := c.activeNetOps[sandboxID]; n <= 1 {
+		delete(c.activeNetOps, sandboxID)
+	} else {
+		c.activeNetOps[sandboxID] = n - 1
+	}
+}
+
+func (c *Controller) isNetOpActive(sandboxID string) bool {
+	c.preStartMu.Lock()
+	defer c.preStartMu.Unlock()
+	return c.activeNetOps[sandboxID] > 0
+}
+
+// tryLockIdleSandbox acquires the per-sandbox mutex without blocking and verifies that no
+// concurrent lifecycle/hook/network operation or active DB state owns sandboxID.
+func (c *Controller) tryLockIdleSandbox(ctx context.Context, sandboxID string) (func(), bool) {
+	unlock, ok := c.tryLockSandbox(sandboxID)
+	if !ok {
+		return nil, false
+	}
+	if c.isPreStartActive(sandboxID) || c.isNetOpActive(sandboxID) {
+		unlock()
+		return nil, false
+	}
+	fresh, err := c.sandboxes.Get(ctx, sandboxID)
+	if err == nil {
+		switch fresh.State {
+		case sandbox.StateRunning, sandbox.StatePaused, sandbox.StateStarting,
+			sandbox.StatePausing, sandbox.StateStopping, sandbox.StateEvicting, sandbox.StateHydrating:
+			unlock()
+			return nil, false
+		}
+	} else if !errors.Is(err, sandbox.ErrNotFound) {
+		unlock()
+		return nil, false
+	}
+	return unlock, true
+}
+
 // Start runs any pre_start hook lock-free, hydrates cold sandboxes, mounts verified overlay layers,
 // prepares cgroups v2, renders the hardened OCI bundle, creates & starts the container, starts OOM
 // watching, and rolls back all resources on any failure (R10).
@@ -251,19 +315,17 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
 	}
-	c.opMu.RLock()
-	opHeld := true
 	unlock := c.lockSandbox(sandboxID)
 	sbLocked := true
 	defer func() {
 		if sbLocked {
 			unlock()
 		}
-		if opHeld {
-			c.opMu.RUnlock()
-		}
 	}()
 
+	if c.isNetOpActive(sandboxID) {
+		return nil, fmt.Errorf("%w: concurrent checkpoint/hydrate operation in progress on sandbox %s", sandbox.ErrConflict, sandboxID)
+	}
 	sb, err := c.sandboxes.Get(ctx, sandboxID)
 	if err != nil {
 		return nil, err
@@ -292,12 +354,10 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 		}
 		c.setPreStartActive(sandboxID, true)
 
-		// Release sandbox mutex and opMu before network hook I/O so slow endpoints never stall
-		// unrelated sandboxes, GET status reads on this sandbox, or periodic reconcile.
+		// Release sandbox mutex before network hook I/O so slow endpoints never stall status reads,
+		// unrelated sandboxes, or periodic reconcile.
 		unlock()
 		sbLocked = false
-		c.opMu.RUnlock()
-		opHeld = false
 
 		var hookErr error
 		if c.hooks != nil && strings.TrimSpace(sb.Hooks.PreStart) != "" {
@@ -307,8 +367,6 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 			hookErr = c.preStartHook(ctx, sb)
 		}
 
-		c.opMu.RLock()
-		opHeld = true
 		unlock = c.lockSandbox(sandboxID)
 		sbLocked = true
 		c.setPreStartActive(sandboxID, false)
@@ -327,7 +385,7 @@ func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sand
 	}
 
 	if sb.State == sandbox.StateCold {
-		sb, err = c.hydrateLocked(ctx, sandboxID)
+		sb, err = c.hydrateLocked(ctx, sandboxID, &unlock, &sbLocked)
 		if err != nil {
 			return nil, err
 		}
@@ -521,19 +579,17 @@ func (c *Controller) Stop(ctx context.Context, sandboxID string) (*sandbox.Sandb
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
 	}
-	c.opMu.RLock()
-	opHeld := true
 	unlock := c.lockSandbox(sandboxID)
 	sbLocked := true
 	defer func() {
 		if sbLocked {
 			unlock()
 		}
-		if opHeld {
-			c.opMu.RUnlock()
-		}
 	}()
 
+	if c.isNetOpActive(sandboxID) {
+		return nil, fmt.Errorf("%w: concurrent checkpoint/hydrate operation in progress on sandbox %s", sandbox.ErrConflict, sandboxID)
+	}
 	stoppedSb, err := c.stopLocked(ctx, sandboxID)
 	if err != nil {
 		return nil, err
@@ -546,11 +602,9 @@ func (c *Controller) Stop(ctx context.Context, sandboxID string) (*sandbox.Sandb
 		}
 	}
 
-	// Release all runtime/sandbox locks before webhook network I/O.
+	// Release per-sandbox lock before webhook network I/O.
 	unlock()
 	sbLocked = false
-	c.opMu.RUnlock()
-	opHeld = false
 
 	if deliveryID != "" {
 		if dErr := c.hooks.DeliverOnce(ctx, stoppedSb, deliveryID); dErr != nil && c.logger != nil {
@@ -648,10 +702,11 @@ func (c *Controller) Pause(ctx context.Context, sandboxID string) (*sandbox.Sand
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
 	}
-	c.opMu.RLock()
-	defer c.opMu.RUnlock()
 	unlock := c.lockSandbox(sandboxID)
 	defer unlock()
+	if c.isNetOpActive(sandboxID) {
+		return nil, fmt.Errorf("%w: concurrent checkpoint/hydrate operation in progress on sandbox %s", sandbox.ErrConflict, sandboxID)
+	}
 
 	sb, err := c.sandboxes.Get(ctx, sandboxID)
 	if err != nil {
@@ -710,10 +765,11 @@ func (c *Controller) Resume(ctx context.Context, sandboxID string) (*sandbox.San
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
 	}
-	c.opMu.RLock()
-	defer c.opMu.RUnlock()
 	unlock := c.lockSandbox(sandboxID)
 	defer unlock()
+	if c.isNetOpActive(sandboxID) {
+		return nil, fmt.Errorf("%w: concurrent checkpoint/hydrate operation in progress on sandbox %s", sandbox.ErrConflict, sandboxID)
+	}
 
 	sb, err := c.sandboxes.Get(ctx, sandboxID)
 	if err != nil {
@@ -767,8 +823,6 @@ func (c *Controller) Restart(ctx context.Context, sandboxID string) (*sandbox.Sa
 func (c *Controller) Reconcile(ctx context.Context) error {
 	c.reconcileMu.Lock()
 	defer c.reconcileMu.Unlock()
-	c.opMu.Lock()
-	defer c.opMu.Unlock()
 
 	allSandboxes, err := c.sandboxes.ListAll(ctx)
 	if err != nil {
@@ -779,9 +833,16 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 	var errs []error
 
 	for _, sb := range allSandboxes {
-		if recErr := c.reconcileOne(ctx, sb, activeIDs); recErr != nil {
+		unlock, ok := c.tryLockSandbox(sb.ID)
+		if !ok {
+			// Operation in progress on sb.ID: never block other sandboxes or sweep its resources.
+			activeIDs[sb.ID] = true
+			continue
+		}
+		if recErr := c.reconcileOneLocked(ctx, sb, activeIDs); recErr != nil {
 			errs = append(errs, recErr)
 		}
+		unlock()
 	}
 
 	// Clean up stray runtime_containers DB rows whose sandbox is not actively surviving.
@@ -792,7 +853,11 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 			if activeIDs[id] {
 				continue
 			}
-			unlock := c.lockSandbox(id)
+			unlock, ok := c.tryLockIdleSandbox(ctx, id)
+			if !ok {
+				activeIDs[id] = true
+				continue
+			}
 			_ = c.driver.Kill(ctx, id, syscall.SIGKILL)
 			_ = c.driver.Delete(ctx, id, true)
 			if err := c.deleteRuntimeRecord(ctx, id); err != nil {
@@ -810,7 +875,11 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 			if activeIDs[st.ID] {
 				continue
 			}
-			unlock := c.lockSandbox(st.ID)
+			unlock, ok := c.tryLockIdleSandbox(ctx, st.ID)
+			if !ok {
+				activeIDs[st.ID] = true
+				continue
+			}
 			_ = c.driver.Kill(ctx, st.ID, syscall.SIGKILL)
 			if err := c.driver.Delete(ctx, st.ID, true); err != nil {
 				errs = append(errs, fmt.Errorf("delete orphan container %s: %w", st.ID, err))
@@ -829,7 +898,11 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 				if activeIDs[scopeID] {
 					continue
 				}
-				unlock := c.lockSandbox(scopeID)
+				unlock, ok := c.tryLockIdleSandbox(ctx, scopeID)
+				if !ok {
+					activeIDs[scopeID] = true
+					continue
+				}
 				if err := c.cgroups.Destroy(ctx, scopeID); err != nil {
 					errs = append(errs, fmt.Errorf("destroy orphan cgroup scope %s: %w", scopeID, err))
 				}
@@ -838,29 +911,37 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 		}
 	}
 
-	// Sweep tracked & untracked network namespaces, veths, and firewall/tc policy for non-active sandboxes.
+	sweepGuard := func(sandboxID string) (func(), bool) {
+		return c.tryLockIdleSandbox(ctx, sandboxID)
+	}
+
+	// Sweep tracked & untracked network namespaces, veths, and firewall/tc policy for idle sandboxes.
 	if c.net != nil {
-		if err := c.net.Reconcile(ctx, activeIDs); err != nil {
-			errs = append(errs, fmt.Errorf("reconcile net: %w", err))
+		var netErr error
+		if gr, ok := c.net.(guardedNetReconciler); ok {
+			netErr = gr.ReconcileWithGuard(ctx, activeIDs, sweepGuard)
+		} else {
+			netErr = c.net.Reconcile(ctx, activeIDs)
+		}
+		if netErr != nil {
+			errs = append(errs, fmt.Errorf("reconcile net: %w", netErr))
 		}
 	}
 
-	// Sweep tracked & untracked mounts under sandboxesDir for non-active sandboxes.
+	// Sweep tracked & untracked mounts under sandboxesDir for idle sandboxes.
 	sandboxesDir := c.resolveSandboxesDir(allSandboxes)
-	if err := c.overlays.Reconcile(ctx, sandboxesDir, activeIDs); err != nil {
+	if err := c.overlays.ReconcileWithGuard(ctx, sandboxesDir, activeIDs, sweepGuard); err != nil {
 		errs = append(errs, fmt.Errorf("reconcile overlays: %w", err))
 	}
 
-	if err := c.sweepExpiredEvictTrashLocked(ctx); err != nil {
+	if err := c.sweepExpiredEvictTrash(ctx); err != nil {
 		errs = append(errs, fmt.Errorf("sweep expired evict trash: %w", err))
 	}
 
 	return errors.Join(errs...)
 }
 
-func (c *Controller) reconcileOne(ctx context.Context, sb *sandbox.Sandbox, activeIDs map[string]bool) error {
-	unlock := c.lockSandbox(sb.ID)
-	defer unlock()
+func (c *Controller) reconcileOneLocked(ctx context.Context, sb *sandbox.Sandbox, activeIDs map[string]bool) error {
 
 	fresh, gErr := c.sandboxes.Get(ctx, sb.ID)
 	if gErr != nil {
@@ -870,6 +951,10 @@ func (c *Controller) reconcileOne(ctx context.Context, sb *sandbox.Sandbox, acti
 		return gErr
 	}
 	sb = fresh
+	if c.isNetOpActive(sb.ID) {
+		activeIDs[sb.ID] = true
+		return nil
+	}
 
 	sbDir, _ := c.sandboxes.SandboxDir(sb.ID)
 	st, stErr := c.driver.State(ctx, sb.ID)
