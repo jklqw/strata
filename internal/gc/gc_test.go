@@ -178,10 +178,10 @@ func insertCheckpointWithChunks(t *testing.T, ctx context.Context, db *store.Sto
 
 func TestGCGracePeriodFloorAndTwoPassTombstone(t *testing.T) {
 	ctx := context.Background()
-	// Configure an unsafe 1s grace -> must enforce MinGraceFloor (10m).
+	// Configure an unsafe 1s grace -> must enforce MinGraceFloor (1h).
 	db, spy, _, _, svc, now := setupGCEnv(t, 1*time.Second, 0.10, 100)
-	if svc.EffectiveGrace() < gc.MinGraceFloor {
-		t.Fatalf("expected enforced grace >= %v, got %v", gc.MinGraceFloor, svc.EffectiveGrace())
+	if svc.EffectiveGrace() != gc.MinGraceFloor || gc.MinGraceFloor != time.Hour {
+		t.Fatalf("expected enforced grace = 1h (%v), got %v", gc.MinGraceFloor, svc.EffectiveGrace())
 	}
 
 	cKeep := testID("keep-1")
@@ -201,8 +201,8 @@ func TestGCGracePeriodFloorAndTwoPassTombstone(t *testing.T) {
 		t.Fatalf("unexpected pass 1 report: %+v", rep1)
 	}
 
-	// Re-reference cReref before grace expires; advance 5m (still inside 10m floor).
-	*now = now.Add(5 * time.Minute)
+	// Re-reference cReref before grace expires; advance 30m (still inside 1h floor).
+	*now = now.Add(30 * time.Minute)
 	insertCheckpointWithChunks(t, ctx, db, "u_a", "sbx_1", "ckpt_2", 2, []string{cKeep, cReref}, 1024, *now)
 	repMid, err := svc.Run(ctx, gc.RunRequest{OwnerID: "u_a"})
 	if err != nil {
@@ -212,8 +212,8 @@ func TestGCGracePeriodFloorAndTwoPassTombstone(t *testing.T) {
 		t.Fatalf("expected 0 deleted and 1 pending grace inside floor, got %+v", repMid)
 	}
 
-	// Advance past floor -> dry-run reports cUnref only, deletes nothing.
-	*now = now.Add(6 * time.Minute)
+	// Advance past floor (61m total) -> dry-run reports cUnref only, deletes nothing.
+	*now = now.Add(31 * time.Minute)
 	repDry, err := svc.Run(ctx, gc.RunRequest{OwnerID: "u_a", DryRun: true})
 	if err != nil {
 		t.Fatal(err)

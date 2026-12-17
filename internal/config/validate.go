@@ -237,8 +237,8 @@ func (c *Config) validateStorageAndCrypto(add func(string, ...any)) {
 }
 
 func (c *Config) validateOps(add func(string, ...any)) {
-	if c.GC.Grace.Std() < 0 {
-		add("gc.grace must be >= 0 (got %s)", c.GC.Grace.Std())
+	if c.GC.Grace.Std() < time.Hour {
+		add("gc.grace must be >= 1h (got %s)", c.GC.Grace.Std())
 	}
 	if c.GC.MinReferencedFraction < 0 || c.GC.MinReferencedFraction > 1 {
 		add("gc.min_referenced_fraction must be in [0, 1] (got %v)", c.GC.MinReferencedFraction)

@@ -181,6 +181,11 @@ tls:
 			wantSub: "STRATA_EVENTS_RING",
 		},
 		{
+			name:    "gc grace below 1h floor rejected",
+			yaml:    "gc:\n  grace: 30m\n",
+			wantSub: "gc.grace must be >= 1h",
+		},
+		{
 			name:    "bad env duration reported",
 			env:     map[string]string{"STRATA_GC_GRACE": "forever"},
 			wantSub: "STRATA_GC_GRACE",

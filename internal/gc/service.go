@@ -23,8 +23,8 @@ import (
 const (
 	// DefaultGrace is the default unreferenced tombstone retention period (§10.5).
 	DefaultGrace = 24 * time.Hour
-	// MinGraceFloor enforces a hard non-zero safety window so misconfiguration cannot drop to 0.
-	MinGraceFloor = 10 * time.Minute
+	// MinGraceFloor enforces a hard non-zero safety window so misconfiguration cannot drop below 1 hour.
+	MinGraceFloor = time.Hour
 	// DefaultMinReferencedFraction is the default sanity-brake minimum referenced ratio.
 	DefaultMinReferencedFraction = 0.10
 	// DefaultMinStoreForFractionBrake avoids tripping the fraction brake on tiny stores (< 10 blobs).
@@ -51,19 +51,18 @@ var (
 
 // Options configures the mark-and-sweep chunk GC Service.
 type Options struct {
-	DB                        *store.Store
-	BlobStore                 blobstore.BlobStore
-	OwnerLocks                *OwnerLocks
-	Bus                       *events.Bus
-	Grace                     time.Duration
-	MinReferencedFraction     float64
-	MinStoreForFractionBrake  int
-	BatchSize                 int
-	MaxDeletesPerSec          int
-	Logger                    *slog.Logger
-	Now                       func() time.Time
-	FaultHook                 func(phase, ownerID string) error
-	DisableGraceFloorForTests bool // unused; kept false in production
+	DB                       *store.Store
+	BlobStore                blobstore.BlobStore
+	OwnerLocks               *OwnerLocks
+	Bus                      *events.Bus
+	Grace                    time.Duration
+	MinReferencedFraction    float64
+	MinStoreForFractionBrake int
+	BatchSize                int
+	MaxDeletesPerSec         int
+	Logger                   *slog.Logger
+	Now                      func() time.Time
+	FaultHook                func(phase, ownerID string) error
 }
 
 // RunRequest configures POST /v1/gc.
