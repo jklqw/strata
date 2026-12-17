@@ -146,8 +146,7 @@ func materializeAndSwap(ctx context.Context, req materializeRequest) (materializ
 		prevPath       []byte
 		hasPrev        bool
 		tmpSeq         atomic.Uint64
-		filesSeen      = make(map[uint64][]byte)
-		nonDirPrefixes = make(map[uint64]struct{})
+		nonDirStack    [][]byte
 		createdDirs    = make(map[uint64]struct{})
 		implicitDirs   uint64
 		dirs           []pendingDirMeta
@@ -183,7 +182,9 @@ func materializeAndSwap(ctx context.Context, req materializeRequest) (materializ
 		}
 
 		// Reject any entry nested beneath an already-declared non-directory (e.g. symlink/file/whiteout).
-		if hasForbiddenPrefix(e.Path, nonDirPrefixes) {
+		var badNonDir bool
+		nonDirStack, badNonDir = pruneAndCheckNonDir(e.Path, nonDirStack)
+		if badNonDir {
 			return markCorrupt(fmt.Errorf("entry traverses non-directory ancestor"))
 		}
 
@@ -254,19 +255,19 @@ func materializeAndSwap(ctx context.Context, req materializeRequest) (materializ
 				return mErr
 			}
 			closeFn()
-			filesSeen[pathDigest64(e.Path)] = append([]byte(nil), e.Path...)
-			nonDirPrefixes[pathDigest64(e.Path)] = struct{}{}
+			nonDirStack = pushNonDirPrefix(nonDirStack, e.Path)
 			allocatedBytes += fileAlloc
 			stats.bytesRestored += e.Size
 
 		case manifest.KindHardlink:
-			targetPath, ok := filesSeen[pathDigest64(e.LinkTarget)]
-			if !ok {
-				return markCorrupt(fmt.Errorf("hardlink references nonexistent target"))
-			}
-			srcParentFD, srcBase, srcClose, sErr := openExistingParent(stageFD, targetPath)
+			srcParentFD, srcBase, srcClose, sErr := openExistingParent(stageFD, e.LinkTarget)
 			if sErr != nil {
-				return markCorrupt(sErr)
+				return markCorrupt(fmt.Errorf("hardlink references nonexistent target: %w", sErr))
+			}
+			var tgtSt unix.Stat_t
+			if fErr := unix.Fstatat(srcParentFD, srcBase, &tgtSt, unix.AT_SYMLINK_NOFOLLOW); fErr != nil || (tgtSt.Mode&unix.S_IFMT) != unix.S_IFREG {
+				srcClose()
+				return markCorrupt(fmt.Errorf("hardlink target is not an existing regular file"))
 			}
 			dstParentFD, dstBase, dstClose, dErr := ensureEntryParent(stageFD, e.Path, req.uidBase, createdDirs, &implicitDirs)
 			if dErr != nil {
@@ -279,7 +280,7 @@ func materializeAndSwap(ctx context.Context, req materializeRequest) (materializ
 			if lErr != nil {
 				return fmt.Errorf("restore: linkat: %w", lErr)
 			}
-			nonDirPrefixes[pathDigest64(e.Path)] = struct{}{}
+			nonDirStack = pushNonDirPrefix(nonDirStack, e.Path)
 
 		case manifest.KindWhiteout:
 			parentFD, baseName, closeFn, pErr := ensureEntryParent(stageFD, e.Path, req.uidBase, createdDirs, &implicitDirs)
@@ -298,7 +299,7 @@ func materializeAndSwap(ctx context.Context, req materializeRequest) (materializ
 			if mErr != nil {
 				return fmt.Errorf("restore: whiteout %q: %w", string(e.Path), mErr)
 			}
-			nonDirPrefixes[pathDigest64(e.Path)] = struct{}{}
+			nonDirStack = pushNonDirPrefix(nonDirStack, e.Path)
 
 		case manifest.KindSymlink:
 			symlinks = append(symlinks, pendingSymlink{
@@ -308,7 +309,7 @@ func materializeAndSwap(ctx context.Context, req materializeRequest) (materializ
 				hostGID: hostGID,
 				mtimeNs: e.MtimeNs,
 			})
-			nonDirPrefixes[pathDigest64(e.Path)] = struct{}{}
+			nonDirStack = pushNonDirPrefix(nonDirStack, e.Path)
 
 		default:
 			return markCorrupt(fmt.Errorf("unknown manifest entry kind %d", e.Kind))
@@ -567,9 +568,6 @@ func materializeRegularFile(
 	}
 	if err := unix.Fchmod(tmpFD, manifest.SanitizeModeForIDs(e.Mode, e.UID, e.GID, req.usernsSize)); err != nil {
 		return fmt.Errorf("restore: chmod %q: %w", string(e.Path), err)
-	}
-	if err := unix.Fsync(tmpFD); err != nil {
-		return fmt.Errorf("restore: fsync %q: %w", string(e.Path), err)
 	}
 	if err := unix.Close(tmpFD); err != nil {
 		tmpFD = -1
@@ -988,16 +986,23 @@ func pathDigest64(p []byte) uint64 {
 	return binary.BigEndian.Uint64(sum[:8])
 }
 
-func hasForbiddenPrefix(relPath []byte, nonDir map[uint64]struct{}) bool {
-	if len(nonDir) == 0 {
-		return false
-	}
-	for i := 0; i < len(relPath); i++ {
-		if relPath[i] == '/' {
-			if _, ok := nonDir[pathDigest64(relPath[:i])]; ok {
-				return true
-			}
+func pushNonDirPrefix(stack [][]byte, p []byte) [][]byte {
+	pref := make([]byte, len(p)+1)
+	copy(pref, p)
+	pref[len(p)] = '/'
+	return append(stack, pref)
+}
+
+func pruneAndCheckNonDir(relPath []byte, stack [][]byte) ([][]byte, bool) {
+	kept := stack[:0]
+	for _, pref := range stack {
+		if bytes.HasPrefix(relPath, pref) {
+			kept = append(kept, pref)
+			return kept, true
+		}
+		if bytes.Compare(relPath, pref) < 0 {
+			kept = append(kept, pref)
 		}
 	}
-	return false
+	return kept, false
 }
