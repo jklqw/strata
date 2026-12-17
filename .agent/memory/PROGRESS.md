@@ -72,8 +72,8 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S059** `feat(evict): add warm-to-cold eviction and cold-to-warm hydrate on start` (2026-12-13, `4ee1fd0`)
 - [x] **S060** `feat(hooks): add signed pre_start and post_stop hooks with timeouts and SSRF guards` (2026-12-13, `d279f34`)
 - [x] **S061** `feat(clone): add clone from checkpoint` (2026-12-13, `a36f271`)
-- [x] **S062** `feat(diff): add diff API against base, checkpoint and current state` (2026-12-16)
-- [ ] **S063** `feat(rebase): record package manifest at checkpoint and add experimental rebase`
+- [x] **S062** `feat(diff): add diff API against base, checkpoint and current state` (2026-12-16, `df8a72d`)
+- [x] **S063** `feat(rebase): record package manifest at checkpoint and add experimental rebase` (2026-12-17)
 - [ ] **S064** `test(checkpoint): add round-trip fuzz, crash-point and tamper tests`
 - [ ] **S065** `test(crypto): add nonce uniqueness, AAD mismatch, rollback and cross-owner isolation tests`
 - [ ] **S066** `docs(checkpoint): document checkpoint format and encryption threat model`

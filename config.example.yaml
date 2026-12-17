@@ -128,3 +128,6 @@ log:
 
 hooks:
   timeout: 120s
+
+experimental:
+  rebase: false

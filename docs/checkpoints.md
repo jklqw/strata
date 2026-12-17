@@ -23,3 +23,20 @@ Strata captures per-sandbox **System Diff** (`upper/`, separated into `scope=sys
 - **Snapshot & Checkpoint comparisons (`against=checkpoint:<id>|latest` with `to=now|checkpoint:<id>|latest`):** Compares entries path-by-path using extent/chunk equality, logical size + hole ranges for sparse files, symlink/hardlink targets, and unmapped UIDs/GIDs (`uid_base` removed). Live `now` scans use `snapshot.Scan` with `SkipSealing: true` and the 5-anchor `snapshot_file_index`, never returning file contents.
 - **Cold sandboxes & consistency:** `to=checkpoint:<id>` works on `cold` sandboxes without hydrating; `to=now` requires a warm sandbox (`409` if cold) and works on live running/paused sandboxes (`consistent=false` with a `consistency_note`).
 - **Path encoding & tamper-proof cursors:** `raw_path_b64` is ALWAYS set in `EntryDiff`; `path` is populated iff raw path bytes are valid UTF-8 and omitted otherwise. `next_cursor` is HMAC-SHA256 authenticated and bound to `(sandbox_id, kind, against, to, prefix, change)` so tampering or cross-query cursor reuse fails with `400 Bad Request`.
+
+## Package Manifest & Rebase (Experimental)
+
+### Checkpoint Package Manifest
+`system` checkpoints extract an untrusted-safe package inventory strictly inside the encrypted `manifest.Root` (`no plaintext side channel`), read via rooted `openat2(RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS)` + `O_NONBLOCK|O_NOFOLLOW|O_NOCTTY` from `upper/` merged over the base image layers (without spawning guest shells):
+- `packages`: validated installed packages (`dpkg/status`) with versions & arch.
+- `manual_packages`: packages not marked `Auto-Installed: 1` in `var/lib/apt/extended_states` (matching `apt-mark showmanual`).
+- `apt_sources` and `apt_keyrings`: relative names and SHA-256 hashes only (never file contents or credentials).
+- `image`, `image_name`, `image_version`, `base_image_digest`, `layer_digests`, `toolchains`, and `base_sbom_digest`.
+- Exposed through `GET /v1/sandboxes/{id}/checkpoints/{cid}` and `strata checkpoint inspect`.
+
+### Experimental Rebase (`experimental.rebase`, `POST /v1/sandboxes/{id}:rebase`, `strata rebase`)
+Rebase is **EXPERIMENTAL** and **disabled by default** (`experimental.rebase: false`). It **never** mutates the original sandbox or swaps base layers underneath a live `upper/`:
+1. **Always creates a new sandbox** from verified checkpoints (dry-run by default; `--apply` executes).
+2. **Dpkg database isolation:** Because OverlayFS `upper/var/lib/dpkg/status` shadows the new base image's dpkg database, rebase **excludes** `var/lib/dpkg/*`, `var/lib/apt/*`, and `var/cache/apt/*` from the re-sealed system upper manifest so the new sandbox inherits the target image's package database, then replays missing `manual_packages` via non-interactive `apt-get install` (`argv`-only, timeout-capped).
+3. **Explicit `/etc` allow-list:** User changes under `/etc` are **not** carried over automatically (`etc_allow_list` defaults to empty; security-sensitive paths like `/etc/passwd`, `/etc/shadow`, `/etc/sudoers`, `/etc/apt` cannot be allow-listed). Every omitted `/etc` path is listed explicitly in `etc_not_carried_over` — never silently dropped.
+4. **Honest limits & verification:** Custom third-party APT repositories/keys are not re-enabled automatically, non-packaged binaries modified in `/usr` or library ABI shifts can fail replay, and held packages are reported. The new sandbox is marked `ready` only if `dpkg --audit` is empty and `apt-get check` passes; otherwise it is flagged `rebase_failed` with the captured report and `snapshot_file_index` invalidated, leaving the source sandbox completely untouched.

@@ -62,6 +62,7 @@ See [`config.example.yaml`](../config.example.yaml) for a complete, validated te
 | `hooks.allow_cidrs` / `hooks.allow_hosts` | `STRATA_HOOKS_ALLOW_{CIDRS,HOSTS}` | `[]` / `[]` | Explicit SSRF/HTTP exceptions (for example `127.0.0.1/32` or `localhost` for a co-located Hearth). Link-local metadata (`169.254.0.0/16`) and sandbox bridge CIDRs remain blocked unless in `allow_cidrs`. |
 | `hooks.max_concurrent` / `hooks.max_per_sandbox_per_minute` | `STRATA_HOOKS_{MAX_CONCURRENT,MAX_PER_SANDBOX_PER_MINUTE}` | `8` / `30` | Bounded concurrent outbound webhook calls and per-sandbox delivery rate cap. |
 | `hooks.max_response_bytes` | `STRATA_HOOKS_MAX_RESPONSE_BYTES` | `65536` | Upper bound on webhook HTTP response body size before aborting delivery. |
+| `experimental.rebase` | `STRATA_EXPERIMENTAL_REBASE` | `false` | Enables `POST /v1/sandboxes/{id}:rebase` (`strata rebase`). Off by default; best-effort experimental rebase onto a newer base image. |
 
 ## Related Documentation
 

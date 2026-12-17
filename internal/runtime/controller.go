@@ -88,6 +88,7 @@ type ControllerOptions struct {
 	Restorer          RestoreManager
 	PostStopHook      PostStopHook
 	CloneHandler      func(w http.ResponseWriter, r *http.Request, sandboxID string)
+	RebaseHandler     func(w http.ResponseWriter, r *http.Request, sandboxID string)
 	EvictTrashMinutes int
 	Now               func() time.Time
 
@@ -115,6 +116,7 @@ type Controller struct {
 	restorer          RestoreManager
 	postStopHook      PostStopHook
 	cloneHandler      func(w http.ResponseWriter, r *http.Request, sandboxID string)
+	rebaseHandler     func(w http.ResponseWriter, r *http.Request, sandboxID string)
 	fileIndex         *snapshot.FileIndexStore
 	evictTrashMinutes int
 	now               func() time.Time
@@ -172,6 +174,7 @@ func NewController(opts ControllerOptions) (*Controller, error) {
 		restorer:          opts.Restorer,
 		postStopHook:      postStopHook,
 		cloneHandler:      opts.CloneHandler,
+		rebaseHandler:     opts.RebaseHandler,
 		fileIndex:         fi,
 		evictTrashMinutes: trashMin,
 		now:               opts.Now,
@@ -1220,6 +1223,13 @@ func (c *Controller) HandleLifecycle(w http.ResponseWriter, r *http.Request, san
 			return
 		}
 		c.cloneHandler(w, r, sandboxID)
+		return
+	case "rebase":
+		if c.rebaseHandler == nil {
+			api.WriteError(w, r, http.StatusServiceUnavailable, "rebase_unavailable", "rebase service is not configured", nil)
+			return
+		}
+		c.rebaseHandler(w, r, sandboxID)
 		return
 	default:
 		api.WriteError(w, r, http.StatusNotImplemented, "not_implemented", "lifecycle action not yet wired", map[string]string{

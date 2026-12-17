@@ -330,6 +330,7 @@ func (c *Config) ApplyEnv(lookup func(string) (string, bool)) error {
 	setInt("STRATA_HOOKS_MAX_CONCURRENT", &c.Hooks.MaxConcurrent)
 	setInt("STRATA_HOOKS_MAX_PER_SANDBOX_PER_MINUTE", &c.Hooks.MaxPerSandboxPerMinute)
 	setInt64("STRATA_HOOKS_MAX_RESPONSE_BYTES", &c.Hooks.MaxResponseBytes)
+	setBool("STRATA_EXPERIMENTAL_REBASE", &c.Experimental.Rebase)
 
 	return errors.Join(errs...)
 }

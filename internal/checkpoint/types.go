@@ -55,26 +55,27 @@ var (
 
 // Checkpoint describes a committed, durable checkpoint record in SQLite.
 type Checkpoint struct {
-	ID                 string             `json:"id"`
-	SandboxID          string             `json:"sandbox_id"`
-	OwnerID            string             `json:"owner_id"`
-	Seq                uint64             `json:"seq"`
-	Scope              manifest.ScopeKind `json:"scope"`
-	Kind               string             `json:"kind"`
-	Label              string             `json:"label,omitempty"`
-	Pinned             bool               `json:"pinned"`
-	ExpiresAt          *time.Time         `json:"expires_at,omitempty"`
-	ManifestBlobID     string             `json:"manifest_blob_id"`
-	ManifestSHA256     string             `json:"manifest_sha256"`
-	ParentManifestHash string             `json:"parent_manifest_hash,omitempty"`
-	TreeSummaryHash    string             `json:"tree_summary_hash"`
-	BaseImageDigest    string             `json:"base_image_digest,omitempty"`
-	EntryCount         uint64             `json:"entry_count"`
-	BytesRaw           int64              `json:"bytes_raw"`
-	BytesStored        int64              `json:"bytes_stored"`
-	Status             string             `json:"status"`
-	CreatedAt          time.Time          `json:"created_at"`
-	CompletedAt        *time.Time         `json:"completed_at,omitempty"`
+	ID                 string                    `json:"id"`
+	SandboxID          string                    `json:"sandbox_id"`
+	OwnerID            string                    `json:"owner_id"`
+	Seq                uint64                    `json:"seq"`
+	Scope              manifest.ScopeKind        `json:"scope"`
+	Kind               string                    `json:"kind"`
+	Label              string                    `json:"label,omitempty"`
+	Pinned             bool                      `json:"pinned"`
+	ExpiresAt          *time.Time                `json:"expires_at,omitempty"`
+	ManifestBlobID     string                    `json:"manifest_blob_id"`
+	ManifestSHA256     string                    `json:"manifest_sha256"`
+	ParentManifestHash string                    `json:"parent_manifest_hash,omitempty"`
+	TreeSummaryHash    string                    `json:"tree_summary_hash"`
+	BaseImageDigest    string                    `json:"base_image_digest,omitempty"`
+	EntryCount         uint64                    `json:"entry_count"`
+	BytesRaw           int64                     `json:"bytes_raw"`
+	BytesStored        int64                     `json:"bytes_stored"`
+	Status             string                    `json:"status"`
+	PackageManifest    *manifest.PackageManifest `json:"package_manifest,omitempty"`
+	CreatedAt          time.Time                 `json:"created_at"`
+	CompletedAt        *time.Time                `json:"completed_at,omitempty"`
 }
 
 // CreateRequest defines inputs for creating a checkpoint job.

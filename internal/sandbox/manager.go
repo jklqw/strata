@@ -964,7 +964,7 @@ const selectSandboxBase = `
 	SELECT id, owner_id, name, username, uid, image, toolchains_json,
 	       limits_json, idle_policy_json, checkpoint_policy_json, env_json, hooks_json,
 	       state, userns_slot, userns_uid_base, proj_id_sys, proj_id_home,
-	       ip_addr, keep_alive, last_checkpoint_id, last_activity_at, created_at, updated_at, deleted_at
+	       ip_addr, keep_alive, last_checkpoint_id, rebase_status, last_activity_at, created_at, updated_at, deleted_at
 	FROM sandboxes`
 
 type scannable interface {
@@ -988,7 +988,7 @@ func scanSandboxRow(row scannable) (*Sandbox, error) {
 		&sb.ID, &sb.OwnerID, &sb.Name, &sb.Username, &uid, &sb.Image,
 		&tcJSON, &limJSON, &idleJSON, &cpPolicyJSON, &envJSON, &hooksJSON,
 		&stateStr, &slot, &uidBase, &projSys, &projHome,
-		&sb.IPAddr, &keepAlive, &sb.LastCheckpointID, &lastActNS, &createdNS, &updatedNS, &deletedNS,
+		&sb.IPAddr, &keepAlive, &sb.LastCheckpointID, &sb.RebaseStatus, &lastActNS, &createdNS, &updatedNS, &deletedNS,
 	); err != nil {
 		return nil, err
 	}
@@ -1033,6 +1033,24 @@ func scanSandboxRow(row scannable) (*Sandbox, error) {
 		sb.DeletedAt = &dt
 	}
 	return &sb, nil
+}
+
+// SetRebaseStatus records the post-rebase readiness flag (”, 'ready', or 'rebase_failed') on sandboxID.
+func (m *Manager) SetRebaseStatus(ctx context.Context, id, status string) error {
+	nowNS := time.Now().UTC().UnixNano()
+	res, err := m.db.DB().ExecContext(
+		ctx,
+		`UPDATE sandboxes SET rebase_status = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`,
+		status, nowNS, id,
+	)
+	if err != nil {
+		return fmt.Errorf("update sandbox rebase status: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("%w: sandbox %s", ErrNotFound, id)
+	}
+	return nil
 }
 
 func newSandboxID() (string, error) {

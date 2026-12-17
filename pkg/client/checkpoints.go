@@ -11,26 +11,59 @@ import (
 
 // Checkpoint describes a committed sandbox checkpoint.
 type Checkpoint struct {
-	ID                 string     `json:"id"`
-	SandboxID          string     `json:"sandbox_id"`
-	OwnerID            string     `json:"owner_id"`
-	Seq                uint64     `json:"seq"`
-	Scope              string     `json:"scope"`
-	Kind               string     `json:"kind"`
-	Label              string     `json:"label,omitempty"`
-	Pinned             bool       `json:"pinned"`
-	ExpiresAt          *time.Time `json:"expires_at,omitempty"`
-	ManifestBlobID     string     `json:"manifest_blob_id"`
-	ManifestSHA256     string     `json:"manifest_sha256"`
-	ParentManifestHash string     `json:"parent_manifest_hash,omitempty"`
-	TreeSummaryHash    string     `json:"tree_summary_hash"`
-	BaseImageDigest    string     `json:"base_image_digest,omitempty"`
-	EntryCount         uint64     `json:"entry_count"`
-	BytesRaw           int64      `json:"bytes_raw"`
-	BytesStored        int64      `json:"bytes_stored"`
-	Status             string     `json:"status"`
-	CreatedAt          time.Time  `json:"created_at"`
-	CompletedAt        *time.Time `json:"completed_at,omitempty"`
+	ID                 string           `json:"id"`
+	SandboxID          string           `json:"sandbox_id"`
+	OwnerID            string           `json:"owner_id"`
+	Seq                uint64           `json:"seq"`
+	Scope              string           `json:"scope"`
+	Kind               string           `json:"kind"`
+	Label              string           `json:"label,omitempty"`
+	Pinned             bool             `json:"pinned"`
+	ExpiresAt          *time.Time       `json:"expires_at,omitempty"`
+	ManifestBlobID     string           `json:"manifest_blob_id"`
+	ManifestSHA256     string           `json:"manifest_sha256"`
+	ParentManifestHash string           `json:"parent_manifest_hash,omitempty"`
+	TreeSummaryHash    string           `json:"tree_summary_hash"`
+	BaseImageDigest    string           `json:"base_image_digest,omitempty"`
+	EntryCount         uint64           `json:"entry_count"`
+	BytesRaw           int64            `json:"bytes_raw"`
+	BytesStored        int64            `json:"bytes_stored"`
+	Status             string           `json:"status"`
+	PackageManifest    *PackageManifest `json:"package_manifest,omitempty"`
+	CreatedAt          time.Time        `json:"created_at"`
+	CompletedAt        *time.Time       `json:"completed_at,omitempty"`
+}
+
+// PackageEntry records one validated installed dpkg package in a checkpoint.
+type PackageEntry struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	Arch    string `json:"arch,omitempty"`
+	Manual  bool   `json:"manual,omitempty"`
+}
+
+// ArtifactDigest stores an apt source or keyring name and SHA-256 digest.
+type ArtifactDigest struct {
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+}
+
+// PackageManifest captures package, apt-source/keyring, toolchain, and base metadata from encrypted checkpoint Root.
+type PackageManifest struct {
+	ExtractedAt     time.Time        `json:"extracted_at"`
+	ExtractionMode  string           `json:"extraction_mode"`
+	Image           string           `json:"image,omitempty"`
+	ImageName       string           `json:"image_name,omitempty"`
+	ImageVersion    string           `json:"image_version,omitempty"`
+	BaseImageDigest string           `json:"base_image_digest,omitempty"`
+	BaseSBOMDigest  string           `json:"base_sbom_digest,omitempty"`
+	LayerDigests    []string         `json:"layer_digests,omitempty"`
+	Toolchains      []string         `json:"toolchains,omitempty"`
+	ManualPackages  []string         `json:"manual_packages,omitempty"`
+	Packages        []PackageEntry   `json:"packages,omitempty"`
+	AptSources      []ArtifactDigest `json:"apt_sources,omitempty"`
+	AptKeyrings     []ArtifactDigest `json:"apt_keyrings,omitempty"`
+	Warnings        []string         `json:"warnings,omitempty"`
 }
 
 // CreateCheckpointRequest configures POST /v1/sandboxes/{id}/checkpoints.

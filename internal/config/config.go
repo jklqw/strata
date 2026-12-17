@@ -68,27 +68,28 @@ func (d Duration) Std() time.Duration {
 
 // Config defines the full stratad configuration (§16, Appendix C).
 type Config struct {
-	DataDir    string           `yaml:"data_dir" json:"data_dir"`
-	Listen     ListenConfig     `yaml:"listen" json:"listen"`
-	TLS        TLSConfig        `yaml:"tls" json:"tls"`
-	Runtime    RuntimeConfig    `yaml:"runtime" json:"runtime"`
-	Userns     UsernsConfig     `yaml:"userns" json:"userns"`
-	Net        NetConfig        `yaml:"net" json:"net"`
-	Quota      QuotaConfig      `yaml:"quota" json:"quota"`
-	Limits     LimitsConfig     `yaml:"limits" json:"limits"`
-	Sched      SchedConfig      `yaml:"sched" json:"sched"`
-	BlobStore  BlobStoreConfig  `yaml:"blobstore" json:"blobstore"`
-	Keys       KeysConfig       `yaml:"keys" json:"keys"`
-	Crypto     CryptoConfig     `yaml:"crypto" json:"crypto"`
-	Chunk      ChunkConfig      `yaml:"chunk" json:"chunk"`
-	Checkpoint CheckpointConfig `yaml:"checkpoint" json:"checkpoint"`
-	GC         GCConfig         `yaml:"gc" json:"gc"`
-	Idle       IdleConfig       `yaml:"idle" json:"idle"`
-	Cache      CacheConfig      `yaml:"cache" json:"cache"`
-	Abuse      AbuseConfig      `yaml:"abuse" json:"abuse"`
-	Events     EventsConfig     `yaml:"events" json:"events"`
-	Log        LogConfig        `yaml:"log" json:"log"`
-	Hooks      HooksConfig      `yaml:"hooks" json:"hooks"`
+	DataDir      string             `yaml:"data_dir" json:"data_dir"`
+	Listen       ListenConfig       `yaml:"listen" json:"listen"`
+	TLS          TLSConfig          `yaml:"tls" json:"tls"`
+	Runtime      RuntimeConfig      `yaml:"runtime" json:"runtime"`
+	Userns       UsernsConfig       `yaml:"userns" json:"userns"`
+	Net          NetConfig          `yaml:"net" json:"net"`
+	Quota        QuotaConfig        `yaml:"quota" json:"quota"`
+	Limits       LimitsConfig       `yaml:"limits" json:"limits"`
+	Sched        SchedConfig        `yaml:"sched" json:"sched"`
+	BlobStore    BlobStoreConfig    `yaml:"blobstore" json:"blobstore"`
+	Keys         KeysConfig         `yaml:"keys" json:"keys"`
+	Crypto       CryptoConfig       `yaml:"crypto" json:"crypto"`
+	Chunk        ChunkConfig        `yaml:"chunk" json:"chunk"`
+	Checkpoint   CheckpointConfig   `yaml:"checkpoint" json:"checkpoint"`
+	GC           GCConfig           `yaml:"gc" json:"gc"`
+	Idle         IdleConfig         `yaml:"idle" json:"idle"`
+	Cache        CacheConfig        `yaml:"cache" json:"cache"`
+	Abuse        AbuseConfig        `yaml:"abuse" json:"abuse"`
+	Events       EventsConfig       `yaml:"events" json:"events"`
+	Log          LogConfig          `yaml:"log" json:"log"`
+	Hooks        HooksConfig        `yaml:"hooks" json:"hooks"`
+	Experimental ExperimentalConfig `yaml:"experimental" json:"experimental"`
 }
 
 // ListenConfig configures daemon API listeners and authentication inputs.
@@ -285,6 +286,11 @@ type HooksConfig struct {
 	MaxResponseBytes       int64    `yaml:"max_response_bytes" json:"max_response_bytes"`
 }
 
+// ExperimentalConfig toggles opt-in experimental daemon capabilities (default false).
+type ExperimentalConfig struct {
+	Rebase bool `yaml:"rebase" json:"rebase"`
+}
+
 // Default returns a Config populated with Strata's safe production defaults.
 func Default() *Config {
 	return &Config{
@@ -405,6 +411,9 @@ func Default() *Config {
 			MaxConcurrent:          8,
 			MaxPerSandboxPerMinute: 30,
 			MaxResponseBytes:       64 * 1024,
+		},
+		Experimental: ExperimentalConfig{
+			Rebase: false,
 		},
 	}
 }

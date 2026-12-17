@@ -390,7 +390,36 @@ func (s *Service) Get(ctx context.Context, sandboxID, checkpointID string) (Chec
 	if err != nil {
 		return Checkpoint{}, err
 	}
+	if cp.Scope == manifest.ScopeSystem && cp.Status == "completed" && s.blobs != nil {
+		if pm, pErr := s.loadPackageManifest(ctx, cp); pErr == nil {
+			cp.PackageManifest = pm
+		}
+	}
 	return cp, nil
+}
+
+func (s *Service) loadPackageManifest(ctx context.Context, cp Checkpoint) (*manifest.PackageManifest, error) {
+	kp, err := s.resolveKeyProvider()
+	if err != nil {
+		return nil, err
+	}
+	manKey, err := kp.GetOwnerKey(ctx, cp.OwnerID, keys.PurposeManifest, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer manKey.Zeroize()
+
+	unlock := s.rlockOwner(cp.OwnerID)
+	defer unlock()
+	sealedRoot, err := s.fetchBlobWithRetry(ctx, cp.OwnerID, cp.ManifestBlobID)
+	if err != nil {
+		return nil, err
+	}
+	root, _, err := manifest.OpenRoot(s.sealer, manKey, cp.OwnerID, cp.SandboxID, cp.Scope, cp.ManifestBlobID, cp.ManifestSHA256, sealedRoot)
+	if err != nil {
+		return nil, err
+	}
+	return root.PackageManifest, nil
 }
 
 type syncReporter struct {
@@ -611,6 +640,7 @@ func (s *Service) runScopeCheckpoint(
 
 	var baseImageDigest string
 	var layers []string
+	var pkgManifest *manifest.PackageManifest
 	if scope == manifest.ScopeSystem {
 		baseImageDigest = sb.Image
 		if s.images != nil {
@@ -619,6 +649,7 @@ func (s *Service) runScopeCheckpoint(
 				layers = im.Layers
 			}
 		}
+		pkgManifest = s.extractSystemPackageManifest(ctx, sb, sbDir)
 	}
 
 	// Upload pipeline state with bounded memory (pending batch <= 16 chunks / 16 MiB).
@@ -668,6 +699,7 @@ func (s *Service) runScopeCheckpoint(
 		CreatedAt:          time.Now().UTC(),
 		BaseImageDigest:    baseImageDigest,
 		Layers:             layers,
+		PackageManifest:    pkgManifest,
 		Sealer:             s.sealer,
 		Compressor:         s.compressor,
 		ManifestKey:        manKey,

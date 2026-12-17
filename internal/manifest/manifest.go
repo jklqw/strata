@@ -62,8 +62,8 @@ const (
 	DefaultManifestChunkTarget = 1024 * 1024
 	// MaxManifestChunkPlaintext is the hard cap per manifest chunk plaintext (16 MiB).
 	MaxManifestChunkPlaintext = crypto.DefaultMaxPlaintextSize
-	// MaxRootBlobPlaintext caps the JSON Root record plaintext size (1 MiB).
-	MaxRootBlobPlaintext = 1024 * 1024
+	// MaxRootBlobPlaintext caps the JSON Root record plaintext size (2 MiB).
+	MaxRootBlobPlaintext = 2 * 1024 * 1024
 )
 
 var (
@@ -210,6 +210,7 @@ type Root struct {
 	TreeSummaryHash    string           `json:"tree_summary_hash"`
 	BaseImageDigest    string           `json:"base_image_digest,omitempty"`
 	Layers             []string         `json:"layers,omitempty"`
+	PackageManifest    *PackageManifest `json:"package_manifest,omitempty"`
 	EntryCount         uint64           `json:"entry_count"`
 	TotalDataBytes     uint64           `json:"total_data_bytes"`
 	Chunks             []StreamChunkRef `json:"chunks"`
@@ -447,6 +448,7 @@ type WriterConfig struct {
 	CreatedAt          time.Time
 	BaseImageDigest    string
 	Layers             []string
+	PackageManifest    *PackageManifest
 	ChunkTargetSize    int
 	Sealer             *crypto.Sealer
 	Compressor         *chunker.Compressor
@@ -494,6 +496,9 @@ func NewWriter(cfg WriterConfig) (*Writer, error) {
 	}
 	if cfg.Kind == ScopeSystem && strings.TrimSpace(cfg.BaseImageDigest) == "" {
 		return nil, fmt.Errorf("%w: system manifest requires base_image_digest", ErrInvalidManifest)
+	}
+	if err := ValidatePackageManifest(cfg.PackageManifest); err != nil {
+		return nil, err
 	}
 	if cfg.Sealer == nil || cfg.Compressor == nil || cfg.EmitChunk == nil {
 		return nil, fmt.Errorf("%w: sealer, compressor, and EmitChunk are required", ErrInvalidManifest)
@@ -625,6 +630,7 @@ func (w *Writer) Finalize(ctx context.Context) (Root, []byte, string, string, er
 		TreeSummaryHash:    hex.EncodeToString(w.treeHasher.Sum(nil)),
 		BaseImageDigest:    w.cfg.BaseImageDigest,
 		Layers:             layersCopy,
+		PackageManifest:    w.cfg.PackageManifest,
 		EntryCount:         w.entryCount,
 		TotalDataBytes:     w.totalDataBytes,
 		Chunks:             w.chunks,
@@ -774,6 +780,9 @@ func validateRoot(root *Root, ownerID, sandboxID string, kind ScopeKind) error {
 	}
 	if root.Kind == ScopeSystem && strings.TrimSpace(root.BaseImageDigest) == "" {
 		return fmt.Errorf("%w: system manifest missing base_image_digest", ErrInvalidManifest)
+	}
+	if err := ValidatePackageManifest(root.PackageManifest); err != nil {
+		return err
 	}
 	if root.EntryCount > MaxEntriesPerManifest {
 		return fmt.Errorf("%w: entry_count %d exceeds %d", ErrInvalidManifest, root.EntryCount, MaxEntriesPerManifest)

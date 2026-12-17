@@ -243,6 +243,15 @@ func runCheckpointInspect(ctx context.Context, opts *globalOpts, args []string, 
 	_, _ = fmt.Fprintf(tw, "MANIFEST_SHA256\t%s\n", cp.ManifestSHA256)
 	_, _ = fmt.Fprintf(tw, "TREE_HASH\t%s\n", cp.TreeSummaryHash)
 	_, _ = fmt.Fprintf(tw, "CREATED\t%s\n", cp.CreatedAt.UTC().Format(time.RFC3339))
+	if pm := cp.PackageManifest; pm != nil {
+		_, _ = fmt.Fprintf(tw, "IMAGE\t%s\n", pm.Image)
+		_, _ = fmt.Fprintf(tw, "TOOLCHAINS\t%s\n", strings.Join(pm.Toolchains, ","))
+		_, _ = fmt.Fprintf(tw, "BASE_SBOM_DIGEST\t%s\n", pm.BaseSBOMDigest)
+		_, _ = fmt.Fprintf(tw, "PACKAGES\t%d (%d manual)\n", len(pm.Packages), len(pm.ManualPackages))
+		_, _ = fmt.Fprintf(tw, "MANUAL_PACKAGES\t%s\n", strings.Join(pm.ManualPackages, ", "))
+		_, _ = fmt.Fprintf(tw, "APT_SOURCES\t%d\n", len(pm.AptSources))
+		_, _ = fmt.Fprintf(tw, "APT_KEYRINGS\t%d\n", len(pm.AptKeyrings))
+	}
 	_ = tw.Flush()
 	return ExitOK
 }

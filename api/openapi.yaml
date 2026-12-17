@@ -751,6 +751,43 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /v1/sandboxes/{id}:rebase:
+    post:
+      x-experimental: true
+      summary: EXPERIMENTAL best-effort rebase of a sandbox onto a newer image version
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RebaseRequest"
+      responses:
+        "202":
+          description: Rebase job queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RebaseJobResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          description: Experimental rebase disabled or cross-owner operation rejected
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
   /v1/sandboxes/{id}/exec:
     post:
       summary: Execute a non-interactive command inside a running sandbox and stream stdout/stderr/exit
@@ -2271,6 +2308,8 @@ components:
           type: boolean
         last_checkpoint_id:
           type: string
+        rebase_status:
+          type: string
         last_activity_at:
           type: string
           format: date-time
@@ -2752,6 +2791,8 @@ components:
           type: integer
         status:
           type: string
+        package_manifest:
+          $ref: "#/components/schemas/PackageManifest"
         created_at:
           type: string
           format: date-time
@@ -3255,5 +3296,287 @@ components:
             $ref: "#/components/schemas/LogEntry"
         truncated:
           type: boolean
+
+    PackageEntry:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - version
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        arch:
+          type: string
+        manual:
+          type: boolean
+
+    ArtifactDigest:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - sha256
+      properties:
+        name:
+          type: string
+        sha256:
+          type: string
+
+    PackageManifest:
+      type: object
+      additionalProperties: false
+      required:
+        - extracted_at
+        - extraction_mode
+      properties:
+        extracted_at:
+          type: string
+          format: date-time
+        extraction_mode:
+          type: string
+        image:
+          type: string
+        image_name:
+          type: string
+        image_version:
+          type: string
+        base_image_digest:
+          type: string
+        base_sbom_digest:
+          type: string
+        layer_digests:
+          type: array
+          items:
+            type: string
+        toolchains:
+          type: array
+          items:
+            type: string
+        manual_packages:
+          type: array
+          items:
+            type: string
+        packages:
+          type: array
+          items:
+            $ref: "#/components/schemas/PackageEntry"
+        apt_sources:
+          type: array
+          items:
+            $ref: "#/components/schemas/ArtifactDigest"
+        apt_keyrings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ArtifactDigest"
+        warnings:
+          type: array
+          items:
+            type: string
+
+    RebaseRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - to_image
+      properties:
+        to_image:
+          type: string
+        name:
+          type: string
+        checkpoint_id:
+          type: string
+        include_home:
+          type: boolean
+        apply:
+          type: boolean
+        dry_run:
+          type: boolean
+        force_ipv4:
+          type: boolean
+        etc_allow_list:
+          type: array
+          items:
+            type: string
+        limits:
+          $ref: "#/components/schemas/SandboxLimits"
+        hooks:
+          $ref: "#/components/schemas/SandboxHooks"
+
+    RebaseJobResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - job_id
+        - job
+        - experimental
+      properties:
+        job_id:
+          type: string
+        job:
+          $ref: "#/components/schemas/Job"
+        experimental:
+          type: boolean
+
+    RebasePackageChange:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+      properties:
+        name:
+          type: string
+        from_version:
+          type: string
+        to_version:
+          type: string
+        version_changed:
+          type: boolean
+        note:
+          type: string
+
+    RebasePlan:
+      type: object
+      additionalProperties: false
+      required:
+        - experimental
+        - from_image
+        - to_image
+        - to_install
+        - dpkg_db_excluded_patterns
+        - dpkg_exclusion_rationale
+        - etc_not_carried_over_total
+        - source_apt_sources_count
+        - source_apt_keyrings_count
+      properties:
+        experimental:
+          type: boolean
+        from_image:
+          type: string
+        to_image:
+          type: string
+        to_install:
+          type: array
+          items:
+            type: string
+        already_in_base:
+          type: array
+          items:
+            $ref: "#/components/schemas/RebasePackageChange"
+        base_version_drift:
+          type: array
+          items:
+            $ref: "#/components/schemas/RebasePackageChange"
+        conflicts:
+          type: array
+          items:
+            type: string
+        dpkg_db_excluded_patterns:
+          type: array
+          items:
+            type: string
+        dpkg_exclusion_rationale:
+          type: string
+        etc_allow_list:
+          type: array
+          items:
+            type: string
+        etc_carried_over:
+          type: array
+          items:
+            type: string
+        etc_not_carried_over:
+          type: array
+          items:
+            type: string
+        etc_not_carried_over_total:
+          type: integer
+        etc_not_carried_over_truncated:
+          type: boolean
+        source_apt_sources_count:
+          type: integer
+        source_apt_keyrings_count:
+          type: integer
+        warnings:
+          type: array
+          items:
+            type: string
+
+    RebaseStepResult:
+      type: object
+      additionalProperties: false
+      required:
+        - step
+        - exit_code
+      properties:
+        step:
+          type: string
+        exit_code:
+          type: integer
+        output:
+          type: string
+        truncated:
+          type: boolean
+        error:
+          type: string
+
+    RebaseReport:
+      type: object
+      additionalProperties: false
+      required:
+        - experimental
+        - status
+        - applied
+        - source_sandbox_id
+        - source_checkpoint_id
+        - plan
+        - dpkg_audit_clean
+        - apt_check_passed
+        - completed_at
+      properties:
+        experimental:
+          type: boolean
+        status:
+          type: string
+          enum: [dry_run, ready, rebase_failed]
+        applied:
+          type: boolean
+        source_sandbox_id:
+          type: string
+        source_checkpoint_id:
+          type: string
+        home_checkpoint_id:
+          type: string
+        target_sandbox:
+          $ref: "#/components/schemas/Sandbox"
+        target_sandbox_id:
+          type: string
+        plan:
+          $ref: "#/components/schemas/RebasePlan"
+        steps:
+          type: array
+          items:
+            $ref: "#/components/schemas/RebaseStepResult"
+        held_packages:
+          type: array
+          items:
+            type: string
+        dpkg_audit_clean:
+          type: boolean
+        apt_check_passed:
+          type: boolean
+        warnings:
+          type: array
+          items:
+            type: string
+        errors:
+          type: array
+          items:
+            type: string
+        completed_at:
+          type: string
+          format: date-time
 
 

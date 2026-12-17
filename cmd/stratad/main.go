@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,6 +43,7 @@ import (
 	strataports "github.com/jklqw/strata/internal/ports"
 	stratapty "github.com/jklqw/strata/internal/pty"
 	"github.com/jklqw/strata/internal/quota"
+	"github.com/jklqw/strata/internal/rebase"
 	"github.com/jklqw/strata/internal/restore"
 	"github.com/jklqw/strata/internal/runtime"
 	"github.com/jklqw/strata/internal/sandbox"
@@ -328,6 +330,31 @@ func run(args []string) error {
 	}
 	cloneSvc.RegisterJobHandlers(runner)
 
+	rebaseExec := &lateRebaseExecutor{}
+	rebaseSvc, err := rebase.NewService(rebase.Options{
+		DB:              st,
+		Config:          cfg,
+		BlobStore:       blobStore,
+		KeyProviderFunc: keyHolder.Get,
+		Sandboxes:       sbxMgr,
+		Images:          imageReg,
+		Executor:        rebaseExec,
+		OwnerLocker:     ownerLocks,
+		Bus:             bus,
+		Runner:          runner,
+		Cipher:          cipherID,
+		ZstdLevel:       cfg.Checkpoint.ZstdLevel,
+		Logger:          logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init rebase service: %w", err)
+	}
+	defer func() { _ = rebaseSvc.Close() }()
+	if recErr := rebaseSvc.Reconcile(ctx); recErr != nil {
+		logger.Warn("startup rebase reconcile reported errors", slog.String("error", recErr.Error()))
+	}
+	rebaseSvc.RegisterJobHandlers(runner)
+
 	rtRoot := cfg.Runtime.Root
 	if rtRoot == "" {
 		rtRoot = filepath.Join(cfg.DataDir, "runtime", cfg.Runtime.Driver)
@@ -370,12 +397,14 @@ func run(args []string) error {
 		Checkpoints:       ckptSvc,
 		Restorer:          restoreSvc,
 		CloneHandler:      cloneSvc.HandleAction,
+		RebaseHandler:     rebaseSvc.HandleAction,
 		EvictTrashMinutes: cfg.Checkpoint.EvictTrashMinutes,
 	})
 	if err != nil {
 		return fmt.Errorf("init runtime controller: %w", err)
 	}
 	defer func() { _ = rtCtrl.Close() }()
+	rebaseExec.ctrl = rtCtrl
 
 	if recErr := rtCtrl.Reconcile(ctx); recErr != nil {
 		logger.Warn("startup runtime reconcile reported errors", slog.String("error", recErr.Error()))
@@ -624,6 +653,61 @@ func (c compositeLimitsApplier) ApplyLimits(ctx context.Context, sandboxID strin
 		}
 	}
 	return errors.Join(errs...)
+}
+
+type lateRebaseExecutor struct {
+	ctrl *runtime.Controller
+}
+
+func (l *lateRebaseExecutor) Start(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
+	return l.ctrl.Start(ctx, sandboxID)
+}
+
+func (l *lateRebaseExecutor) Stop(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
+	return l.ctrl.Stop(ctx, sandboxID)
+}
+
+func (l *lateRebaseExecutor) Exec(ctx context.Context, sandboxID string, req rebase.ExecArgs) (rebase.ExecOutput, error) {
+	runCtx := ctx
+	if req.TimeoutS > 0 {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(ctx, time.Duration(req.TimeoutS)*time.Second)
+		defer cancel()
+	}
+	w := &cappedBuffer{max: rebase.MaxCapturedOutputBytes}
+	res, err := l.ctrl.Exec(runCtx, sandboxID, runtime.ExecOptions{
+		ContainerID: sandboxID,
+		Args:        req.Args,
+		Env:         req.Env,
+		User:        req.User,
+		Stdout:      w,
+		Stderr:      w,
+	})
+	return rebase.ExecOutput{
+		ExitCode:  res.ExitCode,
+		Output:    w.buf.String(),
+		Truncated: w.truncated,
+	}, err
+}
+
+type cappedBuffer struct {
+	buf       bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	rem := c.max - c.buf.Len()
+	if rem > 0 {
+		take := min(len(p), rem)
+		_, _ = c.buf.Write(p[:take])
+		if take < len(p) {
+			c.truncated = true
+		}
+	} else if len(p) > 0 {
+		c.truncated = true
+	}
+	return len(p), nil
 }
 
 func initBlobStore(cfg *config.Config) (blobstore.BlobStore, func() error, error) {
