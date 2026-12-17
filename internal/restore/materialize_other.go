@@ -30,6 +30,7 @@ type materializeRequest struct {
 	idKey        keys.DerivedKey
 	manKey       keys.DerivedKey
 	fetchChunk   func(ctx context.Context, chunkID string) ([]byte, error)
+	beforeSwap   func()
 	markSwapped  func() error
 	faultHook    func(phase, sandboxID string) error
 	logger       *slog.Logger

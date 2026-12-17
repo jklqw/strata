@@ -63,6 +63,7 @@ type materializeRequest struct {
 	idKey        keys.DerivedKey
 	manKey       keys.DerivedKey
 	fetchChunk   func(ctx context.Context, chunkID string) ([]byte, error)
+	beforeSwap   func()
 	markSwapped  func() error
 	faultHook    func(phase, sandboxID string) error
 	logger       *slog.Logger
@@ -390,6 +391,10 @@ func materializeAndSwap(ctx context.Context, req materializeRequest) (materializ
 		return materializeStats{}, false, fmt.Errorf("restore: sync staging: %w", err)
 	}
 	_ = unix.Close(stageFD)
+
+	if req.beforeSwap != nil {
+		req.beforeSwap()
+	}
 
 	if req.faultHook != nil {
 		if err := req.faultHook(PhaseSwap, req.sandboxID); err != nil {

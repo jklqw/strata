@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -237,6 +238,9 @@ func (s *scanState) collectMetadataTree(ctx context.Context, dirFD int, prefix [
 	}
 	names, err := readSortedDirNames(dirFD)
 	if err != nil {
+		if depth > 0 && (errors.Is(err, unix.ENOENT) || errors.Is(err, os.ErrNotExist)) {
+			return nil
+		}
 		return err
 	}
 
@@ -380,6 +384,9 @@ func (s *scanState) walkLive(ctx context.Context, dirFD int, prefix []byte, dept
 	}
 	names, err := readSortedDirNames(dirFD)
 	if err != nil {
+		if depth > 0 && (errors.Is(err, unix.ENOENT) || errors.Is(err, os.ErrNotExist)) {
+			return nil
+		}
 		return err
 	}
 
@@ -1071,6 +1078,64 @@ func statMatches(a, b *unix.Stat_t) bool {
 		a.Size == b.Size &&
 		a.Mtim == b.Mtim &&
 		a.Ctim == b.Ctim
+}
+
+// VerifyFileExtents re-chunks an open regular file descriptor and verifies that its sparse
+// layout and chunk IDs match expected without mutating indexes or compressing blobs.
+func VerifyFileExtents(
+	ctx context.Context,
+	f *os.File,
+	fileSize int64,
+	cfg chunker.Config,
+	idKey keys.DerivedKey,
+	expected []manifest.Extent,
+) (bool, error) {
+	if f == nil {
+		return false, fmt.Errorf("%w: file is required", ErrInvalidConfig)
+	}
+	if fileSize == 0 {
+		return len(expected) == 0, nil
+	}
+	rawFD := f.Fd()
+	if rawFD > uintptr(math.MaxInt) {
+		return false, fmt.Errorf("%w: file descriptor out of range", ErrInvalidConfig)
+	}
+	chk, err := chunker.New(cfg)
+	if err != nil {
+		return false, err
+	}
+	var stats ScanStats
+	st := &scanState{
+		req: &ScanRequest{
+			SkipSealing: true,
+			Chunker:     chk,
+			IDKey:       idKey,
+		},
+		scratch: make([]byte, chk.Config().MaxSize),
+		stats:   &stats,
+	}
+	got, err := st.chunkFileByExtents(ctx, int(rawFD), fileSize)
+	if err != nil {
+		return false, err
+	}
+	return extentsMatchContent(got, expected), nil
+}
+
+func extentsMatchContent(a, b []manifest.Extent) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Kind != b[i].Kind || a[i].Offset != b[i].Offset || a[i].Length != b[i].Length || len(a[i].Chunks) != len(b[i].Chunks) {
+			return false
+		}
+		for j := range a[i].Chunks {
+			if a[i].Chunks[j].ChunkID != b[i].Chunks[j].ChunkID || a[i].Chunks[j].PlaintextLen != b[i].Chunks[j].PlaintextLen {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func extentCoverSize(extents []manifest.Extent) int64 {

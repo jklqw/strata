@@ -5,11 +5,13 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/jklqw/strata/internal/crypto"
 	"github.com/jklqw/strata/internal/events"
 	"github.com/jklqw/strata/internal/gc"
+	stratahome "github.com/jklqw/strata/internal/home"
 	"github.com/jklqw/strata/internal/images"
 	"github.com/jklqw/strata/internal/jobs"
 	"github.com/jklqw/strata/internal/keys"
@@ -639,4 +642,239 @@ func TestHydrateCrashReconcileRevertsCold(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEvictPostTrashVerificationRollbackAndEvent(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	for _, tc := range []struct {
+		name      string
+		mutate    func(t *testing.T, trashDir string)
+		checkWarm func(t *testing.T, sbDir string)
+	}{
+		{
+			name: "added_unindexed_file_in_trash",
+			mutate: func(t *testing.T, trashDir string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(trashDir, "home", "late.txt"), []byte("late-write\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			checkWarm: func(t *testing.T, sbDir string) {
+				t.Helper()
+				got, err := os.ReadFile(filepath.Join(sbDir, "home", "late.txt"))
+				if err != nil || string(got) != "late-write\n" {
+					t.Fatalf("expected rolled-back late.txt preserved warm, got %q err=%v", string(got), err)
+				}
+			},
+		},
+		{
+			name: "same_size_content_rewrite_in_trash",
+			mutate: func(t *testing.T, trashDir string) {
+				t.Helper()
+				// "hello-home\n" is 11 bytes; overwrite with exact same length (11 bytes) so only ctime/content differ.
+				if err := os.WriteFile(filepath.Join(trashDir, "home", "notes.txt"), []byte("tamper-123\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			checkWarm: func(t *testing.T, sbDir string) {
+				t.Helper()
+				got, err := os.ReadFile(filepath.Join(sbDir, "home", "notes.txt"))
+				if err != nil || string(got) != "tamper-123\n" {
+					t.Fatalf("expected rolled-back notes.txt preserved warm, got %q err=%v", string(got), err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newEvictHarness(t, 10, nil, nil)
+			if _, err := h.ckptSvc.CreateSync(ctx, h.sb.ID, checkpoint.CreateRequest{
+				Scope: checkpoint.ScopeBoth,
+				Mode:  "best_effort",
+				Kind:  checkpoint.KindAuto,
+			}); err != nil {
+				// Use consistent mode supported by scanner.
+				if _, err2 := h.ckptSvc.CreateSync(ctx, h.sb.ID, checkpoint.CreateRequest{
+					Scope: checkpoint.ScopeBoth,
+					Mode:  "live",
+					Kind:  checkpoint.KindAuto,
+				}); err2 != nil {
+					t.Fatalf("initial checkpoint: %v", err2)
+				}
+			}
+
+			var injected atomic.Bool
+			ctrl := h.newController(10, func(step, sbID string) error {
+				if step == "evict.after_trash_before_verify" && sbID == h.sb.ID && injected.CompareAndSwap(false, true) {
+					var trashRel string
+					if err := h.st.DB().QueryRowContext(ctx, `SELECT trash_rel FROM eviction_runs WHERE sandbox_id = ? ORDER BY created_at DESC LIMIT 1`, h.sb.ID).Scan(&trashRel); err != nil {
+						return err
+					}
+					tc.mutate(t, filepath.Join(h.sbDir, trashRel))
+				}
+				return nil
+			}, nil)
+
+			subCh, unsub := h.bus.Subscribe(events.Filter{SandboxID: h.sb.ID})
+			defer unsub()
+
+			takeFalse := false
+			_, evErr := ctrl.Evict(ctx, h.sb.ID, runtime.EvictOptions{TakeCheckpoint: &takeFalse})
+			if !errors.Is(evErr, sandbox.ErrConflict) {
+				t.Fatalf("expected ErrConflict from post-trash verification mismatch, got %v", evErr)
+			}
+			if !injected.Load() {
+				t.Fatal("expected evict.after_trash_before_verify fault hook to fire")
+			}
+
+			sbGot, err := h.sbxMgr.Get(ctx, h.sb.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sbGot.State != sandbox.StateStopped {
+				t.Fatalf("expected sandbox left warm (stopped) after post-trash rollback, got %q", sbGot.State)
+			}
+			tc.checkWarm(t, h.sbDir)
+
+			var phase string
+			if err := h.st.DB().QueryRowContext(ctx, `SELECT phase FROM eviction_runs WHERE sandbox_id = ? ORDER BY created_at DESC LIMIT 1`, h.sb.ID).Scan(&phase); err != nil {
+				t.Fatal(err)
+			}
+			if phase != "rolled_back" {
+				t.Fatalf("expected eviction_runs phase=rolled_back, got %q", phase)
+			}
+
+			var sawAbort bool
+			timeout := time.After(2 * time.Second)
+		drain:
+			for {
+				select {
+				case ev := <-subCh:
+					if ev.Type == events.EventSandboxEvictionAborted {
+						sawAbort = true
+						break drain
+					}
+				case <-timeout:
+					break drain
+				}
+			}
+			if !sawAbort {
+				t.Fatalf("expected %s event on post-trash verification rollback", events.EventSandboxEvictionAborted)
+			}
+		})
+	}
+}
+
+func TestEvictRaceWithConcurrentHomePuts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	h := newEvictHarness(t, 0, nil, nil)
+	homeSvc, err := stratahome.NewService(stratahome.Options{
+		SandboxesDir: filepath.Dir(h.sbDir),
+		Sandboxes:    h.sbxMgr,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var evictedCount, abortedCount int
+	var mu sync.Mutex
+	acked := make(map[string]string)
+
+	for iter := range 18 {
+		iterCtx, cancelHammer := context.WithCancel(ctx)
+		var hammerWG sync.WaitGroup
+		hammerWG.Add(1)
+		go func(round int) {
+			defer hammerWG.Done()
+			for seq := 0; iterCtx.Err() == nil; seq++ {
+				rel := fmt.Sprintf("race/r%02d_%04d.txt", round, seq)
+				body := fmt.Sprintf("payload-%02d-%04d", round, seq)
+				_, putErr := homeSvc.PutFile(iterCtx, h.sb.ID, rel, strings.NewReader(body), stratahome.PutOptions{Mkdirs: true})
+				if putErr == nil {
+					mu.Lock()
+					acked[rel] = body
+					mu.Unlock()
+				} else if !errors.Is(putErr, stratahome.ErrHydrateRequired) &&
+					!errors.Is(putErr, stratahome.ErrSandboxConflict) &&
+					!errors.Is(putErr, context.Canceled) {
+					t.Errorf("unexpected Home PutFile error during Evict race: %v", putErr)
+				}
+				if round >= 12 {
+					time.Sleep(40 * time.Millisecond)
+				} else if round%2 == 0 {
+					time.Sleep(500 * time.Microsecond)
+				}
+			}
+		}(iter)
+
+		time.Sleep(time.Duration(iter%5) * time.Millisecond)
+		evSB, evErr := h.ctrl.Evict(ctx, h.sb.ID, runtime.EvictOptions{})
+		cancelHammer()
+		hammerWG.Wait()
+
+		sbAfter, gErr := h.sbxMgr.Get(ctx, h.sb.ID)
+		if gErr != nil {
+			t.Fatal(gErr)
+		}
+		if evErr != nil {
+			abortedCount++
+			if sbAfter.State != sandbox.StateStopped {
+				t.Fatalf("round %d: aborted Evict left state=%q, want stopped", iter, sbAfter.State)
+			}
+			// Every acknowledged PUT must still exist on warm disk.
+			mu.Lock()
+			for rel, wantBody := range acked {
+				got, rErr := os.ReadFile(filepath.Join(h.sbDir, "home", rel))
+				if rErr != nil || string(got) != wantBody {
+					mu.Unlock()
+					t.Fatalf("round %d (aborted evict): lost acked write %s: got=%q err=%v", iter, rel, string(got), rErr)
+				}
+			}
+			mu.Unlock()
+			continue
+		}
+
+		evictedCount++
+		if evSB.State != sandbox.StateCold || sbAfter.State != sandbox.StateCold {
+			t.Fatalf("round %d: successful Evict left state=%q", iter, sbAfter.State)
+		}
+		// Any PUT after cold must be refused with 409 (ErrHydrateRequired).
+		if _, postErr := homeSvc.PutFile(ctx, h.sb.ID, "after-cold.txt", strings.NewReader("nope"), stratahome.PutOptions{}); !errors.Is(postErr, stratahome.ErrHydrateRequired) {
+			t.Fatalf("round %d: expected ErrHydrateRequired on cold sandbox, got %v", iter, postErr)
+		}
+		// Hydrate back from checkpoint and verify EVERY acknowledged write survived in the checkpoint.
+		if _, hydErr := h.ctrl.Hydrate(ctx, h.sb.ID); hydErr != nil {
+			t.Fatalf("round %d: Hydrate failed: %v", iter, hydErr)
+		}
+		mu.Lock()
+		for rel, wantBody := range acked {
+			got, rErr := os.ReadFile(filepath.Join(h.sbDir, "home", rel))
+			if rErr != nil || string(got) != wantBody {
+				mu.Unlock()
+				t.Fatalf("round %d (cold->hydrate): LOST ACKED WRITE %s: got=%q err=%v", iter, rel, string(got), rErr)
+			}
+		}
+		mu.Unlock()
+	}
+
+	// Ensure we also exercise at least one guaranteed cold->hydrate cycle when heavy hammering aborted rounds.
+	if evictedCount == 0 {
+		if _, evErr := h.ctrl.Evict(ctx, h.sb.ID, runtime.EvictOptions{}); evErr != nil {
+			t.Fatalf("final settle Evict failed: %v", evErr)
+		}
+		if _, hydErr := h.ctrl.Hydrate(ctx, h.sb.ID); hydErr != nil {
+			t.Fatalf("final Hydrate failed: %v", hydErr)
+		}
+		for rel, wantBody := range acked {
+			got, rErr := os.ReadFile(filepath.Join(h.sbDir, "home", rel))
+			if rErr != nil || string(got) != wantBody {
+				t.Fatalf("final settle: lost acked write %s: got=%q err=%v", rel, string(got), rErr)
+			}
+		}
+	}
+	t.Logf("TestEvictRaceWithConcurrentHomePuts: acked_writes=%d evicted_rounds=%d aborted_rounds=%d", len(acked), evictedCount, abortedCount)
 }

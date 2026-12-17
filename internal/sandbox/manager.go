@@ -44,6 +44,7 @@ type Manager struct {
 	limitsApplier     LiveLimitsApplier
 	diskLimitsApplier LiveLimitsApplier
 	hookValidator     func(Hooks) error
+	fsLocks           *FSWriterLocks
 }
 
 // NewManager constructs a sandbox Manager.
@@ -65,6 +66,7 @@ func NewManager(opts Options) (*Manager, error) {
 		limitsApplier:     opts.LimitsApplier,
 		diskLimitsApplier: opts.DiskLimitsApplier,
 		hookValidator:     opts.HookValidator,
+		fsLocks:           NewFSWriterLocks(),
 	}, nil
 }
 
@@ -820,6 +822,8 @@ func (m *Manager) Delete(ctx context.Context, id string, purge bool) (*Sandbox, 
 	if err := ValidateID(id); err != nil {
 		return nil, err
 	}
+	unlockFS := m.LockFSWriter(id)
+	defer unlockFS()
 	now := time.Now().UTC()
 	nowNS := now.UnixNano()
 
@@ -1301,4 +1305,64 @@ func (m *Manager) FinalizeColdCloneLayout(sb *Sandbox) error {
 		return fmt.Errorf("create cold clone layout: %w", err)
 	}
 	return m.syncDiskFiles(sb)
+}
+
+// FSWriterLocks returns the per-sandbox host filesystem writer lock domain managed by m.
+func (m *Manager) FSWriterLocks() *FSWriterLocks {
+	if m == nil {
+		return nil
+	}
+	return m.fsLocks
+}
+
+// RLockFSWriter acquires shared host filesystem writer access for sandbox id.
+func (m *Manager) RLockFSWriter(id string) func() {
+	if m == nil || m.fsLocks == nil {
+		return func() {}
+	}
+	return m.fsLocks.RLockFSWriter(id)
+}
+
+// LockFSWriter acquires exclusive host filesystem writer access for sandbox id.
+func (m *Manager) LockFSWriter(id string) func() {
+	if m == nil || m.fsLocks == nil {
+		return func() {}
+	}
+	return m.fsLocks.LockFSWriter(id)
+}
+
+// MarkFSWrite records a host-side write epoch bump on sandbox id.
+func (m *Manager) MarkFSWrite(id string) uint64 {
+	if m == nil || m.fsLocks == nil {
+		return 0
+	}
+	return m.fsLocks.MarkFSWrite(id)
+}
+
+// FSWriteGen returns the current host-side write generation for sandbox id.
+func (m *Manager) FSWriteGen(id string) uint64 {
+	if m == nil || m.fsLocks == nil {
+		return 0
+	}
+	return m.fsLocks.FSWriteGen(id)
+}
+
+// HasActiveRestore reports whether a non-terminal restore_runs row exists for sandbox id.
+func (m *Manager) HasActiveRestore(ctx context.Context, id string) (bool, error) {
+	if m == nil || m.db == nil {
+		return false, nil
+	}
+	var one int
+	err := m.db.DB().QueryRowContext(
+		ctx,
+		`SELECT 1 FROM restore_runs WHERE sandbox_id = ? AND phase NOT IN ('completed', 'failed') LIMIT 1`,
+		id,
+	).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }

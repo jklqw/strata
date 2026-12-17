@@ -57,6 +57,8 @@ type Options struct {
 	Sandboxes       SandboxLookup
 	Quota           QuotaEnsurer
 	OwnerLocker     OwnerLocker
+	FSLocks         sandbox.FSWriterLocker
+	WriteTracker    sandbox.FSWriteTracker
 	Bus             *events.Bus
 	Runner          *jobs.Runner
 	Cipher          crypto.CipherID
@@ -76,6 +78,8 @@ type Service struct {
 	sandboxes       SandboxLookup
 	quota           QuotaEnsurer
 	ownerLocker     OwnerLocker
+	fsLocks         sandbox.FSWriterLocker
+	writeTracker    sandbox.FSWriteTracker
 	bus             *events.Bus
 	runner          *jobs.Runner
 	sealer          *crypto.Sealer
@@ -131,6 +135,28 @@ func NewService(opts Options) (*Service, error) {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 
+	fsLocks := opts.FSLocks
+	writeTracker := opts.WriteTracker
+	if fsLocks == nil {
+		if fl, ok := opts.Sandboxes.(sandbox.FSWriterLocker); ok {
+			fsLocks = fl
+		}
+	}
+	if writeTracker == nil {
+		if wt, ok := opts.Sandboxes.(sandbox.FSWriteTracker); ok {
+			writeTracker = wt
+		}
+	}
+	if fsLocks == nil || writeTracker == nil {
+		localLocks := sandbox.NewFSWriterLocks()
+		if fsLocks == nil {
+			fsLocks = localLocks
+		}
+		if writeTracker == nil {
+			writeTracker = localLocks
+		}
+	}
+
 	return &Service{
 		db:              opts.DB,
 		blobs:           opts.BlobStore,
@@ -139,6 +165,8 @@ func NewService(opts Options) (*Service, error) {
 		sandboxes:       opts.Sandboxes,
 		quota:           opts.Quota,
 		ownerLocker:     opts.OwnerLocker,
+		fsLocks:         fsLocks,
+		writeTracker:    writeTracker,
 		bus:             opts.Bus,
 		runner:          opts.Runner,
 		sealer:          sealer,
@@ -202,6 +230,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 			}
 			continue
 		}
+		unlockFS := s.fsLocks.LockFSWriter(r.sandboxID)
 		if r.phase == PhaseSwap || r.phase == PhaseCleanup {
 			if r.oldStageRel != "" {
 				_ = cleanupSubdirRooted(sbDir, r.oldStageRel)
@@ -215,6 +244,9 @@ func (s *Service) Reconcile(ctx context.Context) error {
 					firstErr = qErr
 				}
 			}
+			if s.writeTracker != nil {
+				s.writeTracker.MarkFSWrite(r.sandboxID)
+			}
 			_, _ = s.db.DB().ExecContext(
 				ctx,
 				`DELETE FROM snapshot_file_index WHERE sandbox_id = ? AND kind = ?`,
@@ -225,6 +257,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 				`UPDATE restore_runs SET phase = ?, updated_at = ? WHERE job_id = ?`,
 				PhaseCompleted, time.Now().UTC().UnixNano(), r.jobID,
 			)
+			unlockFS()
 			continue
 		}
 
@@ -256,6 +289,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 				)
 			}
 		}
+		unlockFS()
 	}
 	return firstErr
 }
@@ -443,32 +477,47 @@ func (s *Service) executeRestore(ctx context.Context, payload restorePayload, re
 	defer unlock()
 
 	jobID := rep.Job().ID
-	sb, err := s.sandboxes.Get(ctx, payload.SandboxID)
+	var (
+		sb                             *sandbox.Sandbox
+		sbDir                          string
+		cp                             checkpointRow
+		scope                          manifest.ScopeKind
+		stageName, oldStageName, phase string
+	)
+	unlockInitFS := s.fsLocks.LockFSWriter(payload.SandboxID)
+	sb, err = s.sandboxes.Get(ctx, payload.SandboxID)
 	if err != nil {
+		unlockInitFS()
 		return Result{}, err
 	}
 	validState := sb.State == sandbox.StateStopped || sb.State == sandbox.StateCold || (allowHydrating && sb.State == sandbox.StateHydrating)
 	if !validState {
+		unlockInitFS()
 		return Result{}, fmt.Errorf("%w: sandbox %s must be stopped or cold before restore (state %s)", ErrConflict, sb.ID, sb.State)
 	}
-	sbDir, err := s.sandboxes.SandboxDir(sb.ID)
+	sbDir, err = s.sandboxes.SandboxDir(sb.ID)
 	if err != nil {
+		unlockInitFS()
 		return Result{}, err
 	}
 
-	cp, err := s.loadCheckpointRow(ctx, sb.ID, sb.OwnerID, payload.CheckpointID)
+	cp, err = s.loadCheckpointRow(ctx, sb.ID, sb.OwnerID, payload.CheckpointID)
 	if err != nil {
+		unlockInitFS()
 		return Result{}, err
 	}
 	if cp.status != "completed" {
+		unlockInitFS()
 		return Result{}, fmt.Errorf("%w: checkpoint %s is not completed (%s)", ErrConflict, payload.CheckpointID, cp.status)
 	}
-	scope := manifest.ScopeKind(cp.scope)
+	scope = manifest.ScopeKind(cp.scope)
 	if err := manifest.ValidateScopeKind(scope); err != nil {
+		unlockInitFS()
 		return Result{}, fmt.Errorf("%w: invalid checkpoint scope %q", ErrCorrupt, cp.scope)
 	}
 
-	stageName, oldStageName, phase, err := s.initOrLoadRun(ctx, jobID, sb, cp.id, scope, payload.Request.Force)
+	stageName, oldStageName, phase, err = s.initOrLoadRun(ctx, jobID, sb, cp.id, scope, payload.Request.Force)
+	unlockInitFS()
 	if err != nil {
 		return Result{}, err
 	}
@@ -570,11 +619,14 @@ func (s *Service) executeRestore(ctx context.Context, payload restorePayload, re
 
 	// If resuming after atomic swap completed on a previous interrupted run, finish cleanup only.
 	if phase == PhaseSwap || phase == PhaseCleanup {
+		unlockResumeFS := s.fsLocks.LockFSWriter(sb.ID)
 		_ = cleanupSubdirRooted(sbDir, oldStageName)
 		_ = cleanupSubdirRooted(sbDir, stageName)
 		if err := s.finalizeRestoreState(ctx, jobID, sb, cp.id, scope, root.Seq, rootSHA256, root.ParentManifestHash, payload.Request); err != nil {
+			unlockResumeFS()
 			return failRun(err, false)
 		}
+		unlockResumeFS()
 		_ = rep.Progress(ctx, 100, "completed")
 		return Result{
 			CheckpointID:    cp.id,
@@ -592,6 +644,13 @@ func (s *Service) executeRestore(ctx context.Context, payload restorePayload, re
 	if err := s.fault(PhaseMaterialize, sb.ID); err != nil {
 		return failRun(err, false)
 	}
+
+	var unlockSwapFS func()
+	defer func() {
+		if unlockSwapFS != nil {
+			unlockSwapFS()
+		}
+	}()
 
 	stats, corruptDetected, err := materializeAndSwap(ctx, materializeRequest{
 		sandboxDir:   sbDir,
@@ -613,6 +672,9 @@ func (s *Service) executeRestore(ctx context.Context, payload restorePayload, re
 		fetchChunk: func(fCtx context.Context, chunkID string) ([]byte, error) {
 			return s.fetchBlobWithRetry(fCtx, sb.OwnerID, chunkID)
 		},
+		beforeSwap: func() {
+			unlockSwapFS = s.fsLocks.LockFSWriter(sb.ID)
+		},
 		markSwapped: func() error {
 			swapped = true
 			return s.updateRunPhase(ctx, jobID, PhaseSwap, "")
@@ -629,6 +691,10 @@ func (s *Service) executeRestore(ctx context.Context, payload restorePayload, re
 	_ = s.updateRunPhase(ctx, jobID, PhaseCleanup, "")
 	if err := s.finalizeRestoreState(ctx, jobID, sb, cp.id, scope, root.Seq, rootSHA256, root.ParentManifestHash, payload.Request); err != nil {
 		return failRun(err, false)
+	}
+	if unlockSwapFS != nil {
+		unlockSwapFS()
+		unlockSwapFS = nil
 	}
 
 	s.emitEvent(ctx, events.EventHydrateProgress, sb.OwnerID, sb.ID, jobID, map[string]any{
@@ -674,6 +740,9 @@ func (s *Service) finalizeRestoreState(
 		if err := s.quota.EnsureSandbox(ctx, sb); err != nil {
 			return fmt.Errorf("restore: enforce quota after swap: %w", err)
 		}
+	}
+	if s.writeTracker != nil {
+		s.writeTracker.MarkFSWrite(sb.ID)
 	}
 	nowNs := time.Now().UTC().UnixNano()
 	return s.db.Tx(ctx, func(tx *sql.Tx) error {

@@ -77,6 +77,9 @@ type Options struct {
 	SandboxesDir        string
 	Sandboxes           SandboxProvider
 	Quota               QuotaController
+	FSLocks             sandbox.FSWriterLocker
+	WriteTracker        sandbox.FSWriteTracker
+	RestoreChecker      sandbox.RestoreActivityChecker
 	MaxFileBytes        int64
 	DefaultTreePageSize int
 	MaxTreePageSize     int

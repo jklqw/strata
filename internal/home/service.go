@@ -19,6 +19,9 @@ type Service struct {
 	sandboxesDir        string
 	sandboxes           SandboxProvider
 	quota               QuotaController
+	fsLocks             sandbox.FSWriterLocker
+	writeTracker        sandbox.FSWriteTracker
+	restoreChecker      sandbox.RestoreActivityChecker
 	maxFileBytes        int64
 	defaultTreePageSize int
 	maxTreePageSize     int
@@ -78,10 +81,41 @@ func NewService(opts Options) (*Service, error) {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 
+	fsLocks := opts.FSLocks
+	writeTracker := opts.WriteTracker
+	if fsLocks == nil {
+		if fl, ok := opts.Sandboxes.(sandbox.FSWriterLocker); ok {
+			fsLocks = fl
+		}
+	}
+	if writeTracker == nil {
+		if wt, ok := opts.Sandboxes.(sandbox.FSWriteTracker); ok {
+			writeTracker = wt
+		}
+	}
+	if fsLocks == nil || writeTracker == nil {
+		localLocks := sandbox.NewFSWriterLocks()
+		if fsLocks == nil {
+			fsLocks = localLocks
+		}
+		if writeTracker == nil {
+			writeTracker = localLocks
+		}
+	}
+	restoreChecker := opts.RestoreChecker
+	if restoreChecker == nil {
+		if rc, ok := opts.Sandboxes.(sandbox.RestoreActivityChecker); ok {
+			restoreChecker = rc
+		}
+	}
+
 	return &Service{
 		sandboxesDir:        filepath.Clean(opts.SandboxesDir),
 		sandboxes:           opts.Sandboxes,
 		quota:               opts.Quota,
+		fsLocks:             fsLocks,
+		writeTracker:        writeTracker,
+		restoreChecker:      restoreChecker,
 		maxFileBytes:        maxFile,
 		defaultTreePageSize: defPage,
 		maxTreePageSize:     maxPage,
@@ -109,9 +143,20 @@ func (s *Service) resolveSandbox(ctx context.Context, sandboxID string) (*sandbo
 		return nil, fmt.Errorf("%w: sandbox %s is in state %s", ErrHydrateRequired, sandboxID, sb.State)
 	case sandbox.StateDeleted, sandbox.StateDeleting, sandbox.StateCreating:
 		return nil, fmt.Errorf("%w: sandbox %s is in state %s", ErrSandboxConflict, sandboxID, sb.State)
-	default:
-		return sb, nil
 	}
+	if string(sb.State) == "restoring" {
+		return nil, fmt.Errorf("%w: sandbox %s is restoring", ErrSandboxConflict, sandboxID)
+	}
+	if s.restoreChecker != nil {
+		active, rErr := s.restoreChecker.HasActiveRestore(ctx, sandboxID)
+		if rErr != nil {
+			return nil, rErr
+		}
+		if active {
+			return nil, fmt.Errorf("%w: sandbox %s has an active restore in progress", ErrSandboxConflict, sandboxID)
+		}
+	}
+	return sb, nil
 }
 
 func mappedOwner(sb *sandbox.Sandbox) (int, int) {
@@ -182,6 +227,9 @@ func (s *Service) OpenRead(ctx context.Context, sandboxID, relPath, rangeHeader,
 
 // PutFile atomically streams an uploaded file into a hidden staging file in the target directory and renames it.
 func (s *Service) PutFile(ctx context.Context, sandboxID, relPath string, body io.Reader, opts PutOptions) (FileMeta, error) {
+	unlockFS := s.fsLocks.RLockFSWriter(sandboxID)
+	defer unlockFS()
+
 	sb, err := s.resolveSandbox(ctx, sandboxID)
 	if err != nil {
 		return FileMeta{}, err
@@ -205,12 +253,18 @@ func (s *Service) PutFile(ctx context.Context, sandboxID, relPath string, body i
 	if err != nil {
 		return FileMeta{}, err
 	}
+	if s.writeTracker != nil {
+		s.writeTracker.MarkFSWrite(sandboxID)
+	}
 	s.touchActivity(ctx, sandboxID)
 	return meta, nil
 }
 
 // Delete removes a file, symlink, empty directory, or bounded recursive directory inside home.
 func (s *Service) Delete(ctx context.Context, sandboxID, relPath string, recursive bool) (DeleteResult, error) {
+	unlockFS := s.fsLocks.RLockFSWriter(sandboxID)
+	defer unlockFS()
+
 	if _, err := s.resolveSandbox(ctx, sandboxID); err != nil {
 		return DeleteResult{}, err
 	}
@@ -222,6 +276,9 @@ func (s *Service) Delete(ctx context.Context, sandboxID, relPath string, recursi
 	if err != nil {
 		return DeleteResult{}, err
 	}
+	if s.writeTracker != nil {
+		s.writeTracker.MarkFSWrite(sandboxID)
+	}
 	if s.quota != nil {
 		s.quota.AfterMutation(context.WithoutCancel(ctx), sandboxID)
 	}
@@ -231,6 +288,9 @@ func (s *Service) Delete(ctx context.Context, sandboxID, relPath string, recursi
 
 // Move atomically renames a file or directory inside a sandbox home tree using renameat2.
 func (s *Service) Move(ctx context.Context, sandboxID string, req MoveRequest) (MoveResponse, error) {
+	unlockFS := s.fsLocks.RLockFSWriter(sandboxID)
+	defer unlockFS()
+
 	sb, err := s.resolveSandbox(ctx, sandboxID)
 	if err != nil {
 		return MoveResponse{}, err
@@ -247,6 +307,9 @@ func (s *Service) Move(ctx context.Context, sandboxID string, req MoveRequest) (
 	res, err := movePathLinux(s.sandboxesDir, sandboxID, srcSegs, srcRel, dstSegs, dstRel, uid, gid, req)
 	if err != nil {
 		return MoveResponse{}, err
+	}
+	if s.writeTracker != nil {
+		s.writeTracker.MarkFSWrite(sandboxID)
 	}
 	s.touchActivity(ctx, sandboxID)
 	return res, nil
@@ -274,7 +337,15 @@ func (s *Service) WatchEvents(ctx context.Context, sandboxID string) (<-chan Wat
 }
 
 // CleanupTempFiles removes abandoned .strata-tmp-* staging files left behind in home/ after crashes.
-func (s *Service) CleanupTempFiles(_ context.Context, sandboxID string) (int, error) {
+func (s *Service) CleanupTempFiles(ctx context.Context, sandboxID string) (int, error) {
+	unlockFS := s.fsLocks.RLockFSWriter(sandboxID)
+	defer unlockFS()
+	if _, err := s.resolveSandbox(ctx, sandboxID); err != nil {
+		if errors.Is(err, ErrHydrateRequired) || errors.Is(err, ErrSandboxConflict) || errors.Is(err, sandbox.ErrNotFound) {
+			return 0, nil
+		}
+		return 0, err
+	}
 	return cleanupTempFilesLinux(s.sandboxesDir, sandboxID, s.maxDepth)
 }
 

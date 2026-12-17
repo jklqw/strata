@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -690,13 +691,14 @@ func (s *Service) runScopeCheckpoint(
 		return nil
 	}
 
+	scanStartedAt := time.Now().UTC()
 	mw, err := manifest.NewWriter(manifest.WriterConfig{
 		SandboxID:          sb.ID,
 		OwnerID:            sb.OwnerID,
 		Kind:               scope,
 		Seq:                seq,
 		ParentManifestHash: parentHash,
-		CreatedAt:          time.Now().UTC(),
+		CreatedAt:          scanStartedAt,
 		BaseImageDigest:    baseImageDigest,
 		Layers:             layers,
 		PackageManifest:    pkgManifest,
@@ -859,7 +861,7 @@ func (s *Service) runScopeCheckpoint(
 		BytesRaw:           int64(root.TotalDataBytes), //nolint:gosec // bounded <= MaxTotalBytes
 		BytesStored:        bytesStored,
 		Status:             "completed",
-		CreatedAt:          now,
+		CreatedAt:          scanStartedAt,
 		CompletedAt:        &now,
 	}
 
@@ -1235,6 +1237,21 @@ func (s *Service) resolveKeyProvider() (keys.KeyProvider, error) {
 		return kp, nil
 	}
 	return nil, fmt.Errorf("%w: key provider not configured", ErrUnavailable)
+}
+
+// VerifyFileExtents re-chunks f with ownerID's PurposeID key and verifies content equivalence
+// against the checkpoint index extents when file stat anchors (e.g. inode or ctime) differ.
+func (s *Service) VerifyFileExtents(ctx context.Context, ownerID string, f *os.File, fileSize int64, expected []manifest.Extent) (bool, error) {
+	kp, err := s.resolveKeyProvider()
+	if err != nil {
+		return false, err
+	}
+	idKey, err := kp.GetOwnerKey(ctx, ownerID, keys.PurposeID, 0)
+	if err != nil {
+		return false, fmt.Errorf("derive id key: %w", err)
+	}
+	defer idKey.Zeroize()
+	return snapshot.VerifyFileExtents(ctx, f, fileSize, s.chunkCfg, idKey, expected)
 }
 
 func (s *Service) lockSandbox(sandboxID string) func() {

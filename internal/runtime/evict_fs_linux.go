@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -194,6 +195,8 @@ func ensureSubdirsRooted(sbDir string, subdirs []string, uidBase, homeUID uint32
 	return nil
 }
 
+type fileExtentsVerifierFn func(ctx context.Context, f *os.File, fileSize int64, expected []manifest.Extent) (bool, error)
+
 func isScopeTreeCurrentRooted(
 	ctx context.Context,
 	sbDir string,
@@ -222,13 +225,70 @@ func isScopeTreeCurrentRooted(
 		return false, "", err
 	}
 	defer func() { _ = unix.Close(rootFD) }()
+	return checkScopeTreeAtFD(ctx, rootFD, sub, scope, ckptCreatedAtNs, indexRows, true, nil)
+}
 
-	var rootSt unix.Stat_t
-	if err := unix.Fstat(rootFD, &rootSt); err != nil {
+func verifyScopeTreeInTrashRooted(
+	ctx context.Context,
+	sbDir, trashRel string,
+	scope manifest.ScopeKind,
+	ckptCreatedAtNs int64,
+	indexRows map[string]snapshot.FileIndexRecord,
+	verifyContent fileExtentsVerifierFn,
+) (bool, string, error) {
+	sub := "home"
+	if scope == manifest.ScopeSystem {
+		sub = "upper"
+	}
+	sbFD, err := openSandboxRootFD(sbDir)
+	if err != nil {
 		return false, "", err
 	}
-	if rootCtime := timespecNs(rootSt.Ctim); rootCtime > ckptCreatedAtNs {
-		return false, fmt.Sprintf("%s root ctime advanced (%d > %d)", sub, rootCtime, ckptCreatedAtNs), nil
+	defer func() { _ = unix.Close(sbFD) }()
+
+	trashFD, err := openat2Dir(sbFD, trashRel)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return false, fmt.Sprintf("trash directory %s missing", trashRel), nil
+		}
+		return false, "", err
+	}
+	defer func() { _ = unix.Close(trashFD) }()
+
+	rootFD, err := openat2Dir(trashFD, sub)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			if len(indexRows) == 0 {
+				return true, "", nil
+			}
+			return false, sub + " missing from trash directory", nil
+		}
+		return false, "", err
+	}
+	defer func() { _ = unix.Close(rootFD) }()
+
+	// Move into trash via renameat2 bumps rootFD's own ctime; verify child entries and file anchors/hashes.
+	return checkScopeTreeAtFD(ctx, rootFD, sub, scope, ckptCreatedAtNs, indexRows, false, verifyContent)
+}
+
+func checkScopeTreeAtFD(
+	ctx context.Context,
+	rootFD int,
+	sub string,
+	scope manifest.ScopeKind,
+	ckptCreatedAtNs int64,
+	indexRows map[string]snapshot.FileIndexRecord,
+	checkRootCtime bool,
+	verifyContent fileExtentsVerifierFn,
+) (bool, string, error) {
+	if checkRootCtime {
+		var rootSt unix.Stat_t
+		if err := unix.Fstat(rootFD, &rootSt); err != nil {
+			return false, "", err
+		}
+		if rootCtime := timespecNs(rootSt.Ctim); rootCtime > ckptCreatedAtNs {
+			return false, fmt.Sprintf("%s root ctime advanced (%d > %d)", sub, rootCtime, ckptCreatedAtNs), nil
+		}
 	}
 
 	var excludes []string
@@ -241,7 +301,6 @@ func isScopeTreeCurrentRooted(
 		fd     int
 		relDir string
 	}
-	// Duplicate rootFD so walkFrame cleanup closes uniformly.
 	dupRoot, err := unix.Dup(rootFD)
 	if err != nil {
 		return false, "", err
@@ -287,7 +346,7 @@ func isScopeTreeCurrentRooted(
 			}
 			ctimeNs := timespecNs(st.Ctim)
 			mtimeNs := timespecNs(st.Mtim)
-			if ctimeNs > ckptCreatedAtNs {
+			if st.Mode&unix.S_IFMT != unix.S_IFREG && ctimeNs > ckptCreatedAtNs {
 				_ = f.Close()
 				return false, fmt.Sprintf("path %s ctime changed since checkpoint", relPath), nil
 			}
@@ -305,9 +364,28 @@ func isScopeTreeCurrentRooted(
 					_ = f.Close()
 					return false, fmt.Sprintf("unindexed regular file %s", relPath), nil
 				}
-				if st.Dev != rec.Dev || st.Ino != rec.Ino || st.Size != rec.Size || mtimeNs != rec.MtimeNs || ctimeNs != rec.CtimeNs {
+				anchorsMatch := st.Dev == rec.Dev && st.Ino == rec.Ino && st.Size == rec.Size && mtimeNs == rec.MtimeNs && ctimeNs == rec.CtimeNs
+				if !anchorsMatch {
+					if st.Size != rec.Size {
+						_ = f.Close()
+						return false, fmt.Sprintf("file %s size differs from checkpoint index (%d != %d)", relPath, st.Size, rec.Size), nil
+					}
+					if verifyContent == nil {
+						_ = f.Close()
+						return false, fmt.Sprintf("file %s anchors differ from checkpoint index", relPath), nil
+					}
+					matched, reason, vErr := verifyOpenFileExtentsAt(ctx, top.fd, name, relPath, &st, rec, verifyContent)
+					if vErr != nil {
+						_ = f.Close()
+						return false, "", vErr
+					}
+					if !matched {
+						_ = f.Close()
+						return false, reason, nil
+					}
+				} else if ctimeNs > ckptCreatedAtNs {
 					_ = f.Close()
-					return false, fmt.Sprintf("file %s anchors differ from checkpoint index", relPath), nil
+					return false, fmt.Sprintf("path %s ctime changed since checkpoint", relPath), nil
 				}
 				seenFiles[relPath] = struct{}{}
 			}
@@ -317,6 +395,44 @@ func isScopeTreeCurrentRooted(
 
 	if len(seenFiles) != len(indexRows) {
 		return false, fmt.Sprintf("file count mismatch vs index (%d on disk != %d indexed)", len(seenFiles), len(indexRows)), nil
+	}
+	return true, "", nil
+}
+
+func verifyOpenFileExtentsAt(
+	ctx context.Context,
+	dirFD int,
+	name, relPath string,
+	expectSt *unix.Stat_t,
+	rec snapshot.FileIndexRecord,
+	verifyContent fileExtentsVerifierFn,
+) (bool, string, error) {
+	fd, err := unix.Openat2(dirFD, name, &unix.OpenHow{
+		Flags:   unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS,
+	})
+	if err != nil {
+		return false, fmt.Sprintf("open %s for verification failed: %v", relPath, err), nil
+	}
+	file := os.NewFile(uintptr(fd), relPath)
+	defer func() { _ = file.Close() }()
+
+	if rawFD := file.Fd(); rawFD > uintptr(math.MaxInt) {
+		return false, fmt.Sprintf("invalid descriptor for %s", relPath), nil
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return false, fmt.Sprintf("fstat %s failed: %v", relPath, err), nil
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Dev != expectSt.Dev || st.Ino != expectSt.Ino || st.Size != rec.Size {
+		return false, fmt.Sprintf("file %s changed during verification", relPath), nil
+	}
+	ok, err := verifyContent(ctx, file, st.Size, rec.Extents)
+	if err != nil {
+		return false, "", err
+	}
+	if !ok {
+		return false, fmt.Sprintf("file %s content hash differs from checkpoint index", relPath), nil
 	}
 	return true, "", nil
 }

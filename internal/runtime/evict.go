@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
@@ -38,6 +39,11 @@ type PostStopHook interface {
 	PostStop(ctx context.Context, sb *sandbox.Sandbox) error
 }
 
+// TreeContentVerifier validates trashed files against indexed extents when stat anchors differ.
+type TreeContentVerifier interface {
+	VerifyFileExtents(ctx context.Context, ownerID string, f *os.File, fileSize int64, expected []manifest.Extent) (bool, error)
+}
+
 type noopPostStopHook struct{}
 
 func (noopPostStopHook) PostStop(context.Context, *sandbox.Sandbox) error { return nil }
@@ -62,7 +68,8 @@ const (
 //  2. Controller.lockSandbox(sandboxID)
 //  3. gc.OwnerLocks (RLockOwner for checkpoint/restore/evict/hydrate; LockOwner for GC)
 //  4. checkpoint.Service.lockSandbox / restore.Service.lockSandbox
-//  5. store.Store SQLite Tx
+//  5. sandbox.FSWriterLocks (RLockFSWriter for Home writers; LockFSWriter for evict/restore/hydrate/purge)
+//  6. store.Store SQLite Tx
 
 // Evict transitions a stopped(warm) sandbox to cold after ensuring fresh durable checkpoints
 // for both system and home, re-verifying every chunk in BlobStore, moving local upper/work/home
@@ -137,12 +144,45 @@ func (c *Controller) evictLocked(ctx context.Context, sandboxID string, opts Evi
 		}
 	}
 
-	// Re-verify every manifest and data chunk of BOTH checkpoints immediately before touching local data.
+	// Re-verify every manifest and data chunk of BOTH checkpoints immediately before acquiring
+	// the exclusive filesystem writer lock and mutating local state.
 	if err := c.checkpoints.VerifyRestorable(ctx, sb.ID, sysCkpt.ID); err != nil {
 		return nil, fmt.Errorf("%w: system checkpoint verification failed: %w", sandbox.ErrConflict, err)
 	}
 	if err := c.checkpoints.VerifyRestorable(ctx, sb.ID, homeCkpt.ID); err != nil {
 		return nil, fmt.Errorf("%w: home checkpoint verification failed: %w", sandbox.ErrConflict, err)
+	}
+	verifiedSysID, verifiedHomeID := sysCkpt.ID, homeCkpt.ID
+
+	// Exclusive host-side filesystem writer lock: prevents Home API writes from landing between
+	// the final freshness check and CAS to cold.
+	unlockFS := c.lockFSExclusive(sb.ID)
+	defer func() {
+		if unlockFS != nil {
+			unlockFS()
+		}
+	}()
+
+	sb, err = c.sandboxes.Get(ctx, sb.ID)
+	if err != nil {
+		return nil, err
+	}
+	if sb.State != sandbox.StateStopped {
+		return nil, fmt.Errorf("%w: sandbox %s changed state to %s before eviction", sandbox.ErrConflict, sb.ID, sb.State)
+	}
+	if err := c.ensureNoActiveSandboxJobs(ctx, sb.ID); err != nil {
+		return nil, err
+	}
+
+	sysCkpt, homeCkpt, currentErr = c.resolveCurrentEvictCheckpoints(ctx, sb, sbDir)
+	if currentErr != nil {
+		c.emitEvictionAborted(ctx, sb, verifiedSysID, verifiedHomeID, currentErr.Error())
+		return nil, fmt.Errorf("%w: final freshness check failed: %w", sandbox.ErrConflict, currentErr)
+	}
+	if sysCkpt.ID != verifiedSysID || homeCkpt.ID != verifiedHomeID {
+		reason := "checkpoint set changed concurrently before eviction; retry"
+		c.emitEvictionAborted(ctx, sb, sysCkpt.ID, homeCkpt.ID, reason)
+		return nil, fmt.Errorf("%w: %s", sandbox.ErrConflict, reason)
 	}
 
 	if _, err := c.sandboxes.TransitionState(ctx, sb.ID, sandbox.StateStopped, sandbox.StateEvicting); err != nil {
@@ -182,6 +222,34 @@ func (c *Controller) evictLocked(ctx context.Context, sandboxID string, opts Evi
 		_, _ = c.sandboxes.TransitionState(context.WithoutCancel(ctx), sb.ID, sandbox.StateEvicting, sandbox.StateStopped)
 		return nil, fmt.Errorf("evict: move local directories to trash: %w", err)
 	}
+	if err := c.fault("evict.after_trash_before_verify", sb.ID); err != nil {
+		_ = restoreDirsFromTrashRooted(sbDir, trashRel, []string{"upper", "work", "home"})
+		_, _ = c.db.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE eviction_runs SET phase = ?, error_msg = ?, updated_at = ? WHERE id = ?`,
+			evictPhaseRolledBack, err.Error(), time.Now().UTC().UnixNano(), runID)
+		_, _ = c.sandboxes.TransitionState(context.WithoutCancel(ctx), sb.ID, sandbox.StateEvicting, sandbox.StateStopped)
+		c.emitEvictionAborted(ctx, sb, sysCkpt.ID, homeCkpt.ID, err.Error())
+		return nil, err
+	}
+
+	// Post-trash verification pass (F1 defense-in-depth): verify trashed trees still match
+	// the checkpoint file index anchors (and content hashes where anchors differ) before CAS cold.
+	if reason, vErr := c.verifyTrashedTreesAgainstCheckpoint(ctx, sb, sbDir, trashRel, sysCkpt, homeCkpt); vErr != nil || reason != "" {
+		if reason == "" && vErr != nil {
+			reason = vErr.Error()
+		}
+		if rErr := restoreDirsFromTrashRooted(sbDir, trashRel, []string{"upper", "work", "home"}); rErr != nil {
+			return nil, fmt.Errorf("evict: post-trash verification failed (%s) and trash rollback failed: %w", reason, rErr)
+		}
+		_, _ = c.db.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE eviction_runs SET phase = ?, error_msg = ?, updated_at = ? WHERE id = ?`,
+			evictPhaseRolledBack, reason, time.Now().UTC().UnixNano(), runID)
+		_, _ = c.sandboxes.TransitionState(context.WithoutCancel(ctx), sb.ID, sandbox.StateEvicting, sandbox.StateStopped)
+		c.emitEvictionAborted(ctx, sb, sysCkpt.ID, homeCkpt.ID, reason)
+		if vErr != nil {
+			return nil, fmt.Errorf("%w: post-trash verification failed: %w", sandbox.ErrConflict, vErr)
+		}
+		return nil, fmt.Errorf("%w: eviction aborted after trash verification mismatch: %s", sandbox.ErrConflict, reason)
+	}
+
 	_, _ = c.db.DB().ExecContext(
 		ctx,
 		`UPDATE eviction_runs SET phase = ?, updated_at = ? WHERE id = ?`,
@@ -198,6 +266,7 @@ func (c *Controller) evictLocked(ctx context.Context, sandboxID string, opts Evi
 		_, _ = c.db.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE eviction_runs SET phase = ?, error_msg = ?, updated_at = ? WHERE id = ?`,
 			evictPhaseRolledBack, err.Error(), time.Now().UTC().UnixNano(), runID)
 		_, _ = c.sandboxes.TransitionState(context.WithoutCancel(ctx), sb.ID, sandbox.StateEvicting, sandbox.StateStopped)
+		c.emitEvictionAborted(ctx, sb, sysCkpt.ID, homeCkpt.ID, err.Error())
 		return nil, err
 	}
 	_, _ = c.db.DB().ExecContext(
@@ -205,6 +274,10 @@ func (c *Controller) evictLocked(ctx context.Context, sandboxID string, opts Evi
 		`UPDATE eviction_runs SET phase = ?, updated_at = ? WHERE id = ?`,
 		evictPhaseCold, c.nowFn().UTC().UnixNano(), runID,
 	)
+	if unlockFS != nil {
+		unlockFS()
+		unlockFS = nil
+	}
 
 	if c.bus != nil {
 		payload, _ := json.Marshal(map[string]any{
@@ -236,6 +309,8 @@ func (c *Controller) RollbackEviction(ctx context.Context, sandboxID string) (*s
 	defer c.opMu.RUnlock()
 	unlock := c.lockSandbox(sandboxID)
 	defer unlock()
+	unlockFS := c.lockFSExclusive(sandboxID)
+	defer unlockFS()
 
 	sb, err := c.sandboxes.Get(ctx, sandboxID)
 	if err != nil {
@@ -344,21 +419,25 @@ func (c *Controller) hydrateLocked(ctx context.Context, sandboxID string) (*sand
 		return nil, err
 	}
 
-	// Ensure any leftover trash from an earlier eviction is removed before materializing.
+	// Prepare empty local mount targets under exclusive host FS writer lock, then release before
+	// HydrateCheckpoint network downloads (Hydrating state blocks all Home writers with 409).
+	unlockPrepFS := c.lockFSExclusive(sb.ID)
 	c.cleanupSandboxTrashOnHydrate(ctx, sb.ID, sbDir)
+	prepErr := ensureSubdirsRooted(sbDir, []string{"upper", "work", "home"}, sb.UsernsUIDBase, sb.UID)
+	unlockPrepFS()
 
 	cleanupAndRevertCold := func(cause error) (*sandbox.Sandbox, error) {
+		unlockFailFS := c.lockFSExclusive(sb.ID)
 		_ = removeSubdirRooted(sbDir, "upper")
 		_ = removeSubdirRooted(sbDir, "work")
 		_ = removeSubdirRooted(sbDir, "home")
 		_, _ = c.sandboxes.TransitionState(context.WithoutCancel(ctx), sb.ID, sandbox.StateHydrating, sandbox.StateCold)
+		unlockFailFS()
 		return nil, cause
 	}
 
-	// Pre-create empty upper/work/home so HydrateCheckpoint(sysCkpt) swap and
-	// post-swap quota labeling find all three directories present on disk.
-	if err := ensureSubdirsRooted(sbDir, []string{"upper", "work", "home"}, sb.UsernsUIDBase, sb.UID); err != nil {
-		return cleanupAndRevertCold(fmt.Errorf("hydrate prepare local dirs: %w", err))
+	if prepErr != nil {
+		return cleanupAndRevertCold(fmt.Errorf("hydrate prepare local dirs: %w", prepErr))
 	}
 
 	if hasSys {
@@ -385,11 +464,15 @@ func (c *Controller) hydrateLocked(ctx context.Context, sandboxID string) (*sand
 		return cleanupAndRevertCold(err)
 	}
 
+	unlockFinFS := c.lockFSExclusive(sb.ID)
 	if err := ensureSubdirsRooted(sbDir, []string{"etc", "logs", "rootfs", "work"}, sb.UsernsUIDBase, sb.UID); err != nil {
+		unlockFinFS()
 		return cleanupAndRevertCold(fmt.Errorf("hydrate recreate sandbox dirs: %w", err))
 	}
 
 	warmSB, err := c.sandboxes.TransitionState(ctx, sb.ID, sandbox.StateHydrating, sandbox.StateStopped)
+	c.markFSWrite(sb.ID)
+	unlockFinFS()
 	if err != nil {
 		return cleanupAndRevertCold(err)
 	}
@@ -502,6 +585,8 @@ func (c *Controller) cleanupSandboxTrashOnHydrate(ctx context.Context, sandboxID
 
 func (c *Controller) reconcileEvictingLocked(ctx context.Context, sb *sandbox.Sandbox, sbDir string) error {
 	c.cleanupSandboxResources(ctx, sb.ID, sbDir)
+	unlockFS := c.lockFSExclusive(sb.ID)
+	defer unlockFS()
 
 	var runID, phase, sysCkptID, homeCkptID, trashRel string
 	err := c.db.DB().QueryRowContext(
@@ -549,6 +634,8 @@ func (c *Controller) reconcileHydratingLocked(ctx context.Context, sb *sandbox.S
 		_ = c.restorer.Reconcile(ctx)
 	}
 	// Interrupted hydrate must NEVER leave partial local data or boot warm. Revert cleanly to cold.
+	unlockFS := c.lockFSExclusive(sb.ID)
+	defer unlockFS()
 	_ = removeSubdirRooted(sbDir, "upper")
 	_ = removeSubdirRooted(sbDir, "work")
 	_ = removeSubdirRooted(sbDir, "home")
@@ -691,6 +778,78 @@ func (c *Controller) emitHydrateProgress(ctx context.Context, sb *sandbox.Sandbo
 		SandboxID: sb.ID,
 		Payload:   payload,
 	})
+}
+
+func (c *Controller) verifyTrashedTreesAgainstCheckpoint(
+	ctx context.Context,
+	sb *sandbox.Sandbox,
+	sbDir, trashRel string,
+	sysCkpt, homeCkpt checkpoint.Checkpoint,
+) (string, error) {
+	if c.fileIndex == nil {
+		return "snapshot file index unavailable for post-trash verification", nil
+	}
+	var contentVerifier TreeContentVerifier
+	if v, ok := c.checkpoints.(TreeContentVerifier); ok {
+		contentVerifier = v
+	}
+
+	for _, pair := range []struct {
+		scope manifest.ScopeKind
+		cp    checkpoint.Checkpoint
+	}{
+		{manifest.ScopeSystem, sysCkpt},
+		{manifest.ScopeHome, homeCkpt},
+	} {
+		idxRows, iErr := c.fileIndex.LoadAll(ctx, sb.ID, pair.scope)
+		if iErr != nil {
+			return "", iErr
+		}
+		var verifyFn fileExtentsVerifierFn
+		if contentVerifier != nil {
+			verifyFn = func(fCtx context.Context, f *os.File, fileSize int64, expected []manifest.Extent) (bool, error) {
+				return contentVerifier.VerifyFileExtents(fCtx, sb.OwnerID, f, fileSize, expected)
+			}
+		}
+		ok, reason, vErr := verifyScopeTreeInTrashRooted(ctx, sbDir, trashRel, pair.scope, pair.cp.CreatedAt.UnixNano(), idxRows, verifyFn)
+		if vErr != nil {
+			return "", vErr
+		}
+		if !ok {
+			return fmt.Sprintf("%s mismatch in trash: %s", pair.scope, reason), nil
+		}
+	}
+	return "", nil
+}
+
+func (c *Controller) emitEvictionAborted(ctx context.Context, sb *sandbox.Sandbox, sysID, homeID, reason string) {
+	if c.bus == nil || sb == nil {
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"system_checkpoint_id": sysID,
+		"home_checkpoint_id":   homeID,
+		"reason":               reason,
+	})
+	_, _ = c.bus.Publish(context.WithoutCancel(ctx), events.Event{
+		Type:      events.EventSandboxEvictionAborted,
+		OwnerID:   sb.OwnerID,
+		SandboxID: sb.ID,
+		Payload:   payload,
+	})
+}
+
+func (c *Controller) lockFSExclusive(sandboxID string) func() {
+	if c.sandboxes == nil {
+		return func() {}
+	}
+	return c.sandboxes.LockFSWriter(sandboxID)
+}
+
+func (c *Controller) markFSWrite(sandboxID string) {
+	if c.sandboxes != nil {
+		c.sandboxes.MarkFSWrite(sandboxID)
+	}
 }
 
 func (c *Controller) nowFn() time.Time {

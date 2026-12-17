@@ -3,9 +3,11 @@
 package runtime_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -59,7 +61,7 @@ func TestMain(m *testing.M) {
 		testharness.ClearXFSProjectIDRange(dataDir, 215000, 200)
 		testharness.ClearXFSProjectIDRange(dataDir, 220000, 200)
 		testharness.ClearXFSProjectIDRange(dataDir, 230000, 200)
-		testharness.ClearXFSProjectIDRange(dataDir, 240000, 2000)
+		testharness.ClearXFSProjectIDRange(dataDir, 240000, 4000)
 		testharness.ClearXFSProjectIDRange(dataDir, 260000, 100)
 		testharness.ClearXFSProjectIDRange(dataDir, 270000, 200)
 	}
@@ -640,4 +642,133 @@ func TestEvictTrashWindowAndSIGKILLRecoveryVM(t *testing.T) {
 		t.Fatalf("purge sandbox: %v", err)
 	}
 	d.stop(syscall.SIGTERM)
+}
+
+func TestEvictRaceWithConcurrentHomePutsVM(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root inside strata-dev VM")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+	defer cancel()
+
+	d, _ := startEvictVMHarness(t, ctx, 0, 242000)
+	sb, err := d.cli.CreateSandbox(ctx, client.CreateSandboxRequest{
+		OwnerID:  "u_evict_race",
+		Name:     "evict-race-vm",
+		Username: "alice",
+		Image:    "ubuntu-24.04@1.0.1",
+		Limits: &client.SandboxLimits{
+			MemoryMB:      512,
+			CPUMillis:     1000,
+			PIDs:          256,
+			DiskMB:        512,
+			NetEgressKBps: 50000,
+		},
+	})
+	if err != nil {
+		t.Fatalf("create sandbox: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cleanCancel()
+		_, _ = d.cli.StopSandbox(cleanCtx, sb.ID)
+		_, _ = d.cli.DeleteSandbox(cleanCtx, sb.ID, true)
+		d.stop(syscall.SIGTERM)
+	})
+
+	if _, err := d.cli.StartSandbox(ctx, sb.ID); err != nil {
+		t.Fatalf("initial start: %v", err)
+	}
+	if _, err := d.cli.StopSandbox(ctx, sb.ID); err != nil {
+		t.Fatalf("initial stop: %v", err)
+	}
+
+	var mu sync.Mutex
+	acked := make(map[string]string)
+
+	mkdirs := true
+	for iter := range 3 {
+		iterCtx, cancelHammer := context.WithCancel(ctx)
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func(round int) {
+			defer wg.Done()
+			for seq := 0; iterCtx.Err() == nil && seq < 15; seq++ {
+				rel := fmt.Sprintf("race/r%02d_%04d.txt", round, seq)
+				body := fmt.Sprintf("vm-payload-%02d-%04d", round, seq)
+				_, putErr := d.cli.PutHomeFile(iterCtx, sb.ID, rel, strings.NewReader(body), client.HomePutOptions{Mkdirs: &mkdirs})
+				if putErr == nil {
+					mu.Lock()
+					acked[rel] = body
+					mu.Unlock()
+				} else if !errors.Is(putErr, context.Canceled) {
+					var apiErr *client.APIError
+					if !errors.As(putErr, &apiErr) || apiErr.StatusCode != 409 {
+						t.Errorf("round %d seq %d unexpected PutHomeFile error: %v", round, seq, putErr)
+					}
+				}
+				if round >= 2 {
+					time.Sleep(100 * time.Millisecond)
+				} else {
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+		}(iter)
+
+		time.Sleep(time.Duration(iter%3+1) * 5 * time.Millisecond)
+		evSB, evErr := d.cli.EvictSandbox(ctx, sb.ID, nil)
+		cancelHammer()
+		wg.Wait()
+
+		gotSB, gErr := d.cli.GetSandbox(ctx, sb.ID)
+		if gErr != nil {
+			t.Fatalf("round %d GetSandbox: %v", iter, gErr)
+		}
+		if evErr != nil {
+			if gotSB.State != "stopped" {
+				t.Fatalf("round %d aborted Evict left state=%q, want stopped", iter, gotSB.State)
+			}
+		} else {
+			if evSB.State != "cold" || gotSB.State != "cold" {
+				t.Fatalf("round %d Evict succeeded but state=%q", iter, gotSB.State)
+			}
+			// Cold sandbox MUST refuse new Home PUTs with 409.
+			if _, coldPutErr := d.cli.PutHomeFile(ctx, sb.ID, "after-cold.txt", strings.NewReader("nope"), client.HomePutOptions{}); coldPutErr == nil {
+				t.Fatalf("round %d expected 409 PutHomeFile on cold sandbox", iter)
+			}
+			if _, hydErr := d.cli.HydrateSandbox(ctx, sb.ID); hydErr != nil {
+				t.Fatalf("round %d HydrateSandbox: %v", iter, hydErr)
+			}
+		}
+
+		// Verify via Home API GET that EVERY acknowledged write exists with exact content.
+		mu.Lock()
+		for rel, wantBody := range acked {
+			var buf bytes.Buffer
+			status, _, rErr := d.cli.GetHomeFile(ctx, sb.ID, rel, &buf, "", "")
+			if rErr != nil || status != 200 || buf.String() != wantBody {
+				mu.Unlock()
+				t.Fatalf("round %d lost/corrupt write %s: status=%d got=%q err=%v", iter, rel, status, buf.String(), rErr)
+			}
+		}
+		mu.Unlock()
+	}
+
+	// Clean final evict + auto-hydrate on start + verify every acked file survived.
+	if _, err := d.cli.EvictSandbox(ctx, sb.ID, nil); err != nil {
+		t.Fatalf("final EvictSandbox: %v", err)
+	}
+	if _, err := d.cli.StartSandbox(ctx, sb.ID); err != nil {
+		t.Fatalf("final auto-hydrate StartSandbox: %v", err)
+	}
+	if len(acked) == 0 {
+		t.Fatal("expected at least one acknowledged concurrent Home PUT")
+	}
+	for rel, wantBody := range acked {
+		var buf bytes.Buffer
+		status, _, rErr := d.cli.GetHomeFile(ctx, sb.ID, rel, &buf, "", "")
+		if rErr != nil || status != 200 || buf.String() != wantBody {
+			t.Fatalf("after auto-hydrate lost/corrupt write %s: status=%d got=%q err=%v", rel, status, buf.String(), rErr)
+		}
+	}
 }
