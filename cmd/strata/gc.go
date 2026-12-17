@@ -20,6 +20,7 @@ func runGC(ctx context.Context, opts *globalOpts, args []string, stdout, stderr 
 	dryRun := fs.Bool("dry-run", false, "report chunks eligible for deletion without deleting blobs")
 	owner := fs.String("owner", "", "restrict GC to a single owner ID")
 	force := fs.Bool("force", false, "override GC sanity brake with an audit entry")
+	purgeUnknown := fs.Bool("purge-unknown", false, "delete unknown-provenance blobs observed >= 7 days (requires --force)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return ExitOK
@@ -30,7 +31,11 @@ func runGC(ctx context.Context, opts *globalOpts, args []string, stdout, stderr 
 		return ExitUsage
 	}
 	if fs.NArg() != 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: strata gc [--dry-run] [--owner ID] [--force]")
+		_, _ = fmt.Fprintln(stderr, "usage: strata gc [--dry-run] [--owner ID] [--force] [--purge-unknown]")
+		return ExitUsage
+	}
+	if *purgeUnknown && !*force {
+		_, _ = fmt.Fprintln(stderr, "strata gc: --purge-unknown requires --force")
 		return ExitUsage
 	}
 
@@ -40,10 +45,11 @@ func runGC(ctx context.Context, opts *globalOpts, args []string, stdout, stderr 
 		return ExitErr
 	}
 	rep, err := cl.RunGC(ctx, client.GCRequest{
-		OwnerID: strings.TrimSpace(*owner),
-		DryRun:  *dryRun,
-		Force:   *force,
-		Actor:   "cli",
+		OwnerID:      strings.TrimSpace(*owner),
+		DryRun:       *dryRun,
+		Force:        *force,
+		UnknownPurge: *purgeUnknown,
+		Actor:        "cli",
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "strata gc: %v\n", err)
@@ -55,19 +61,19 @@ func runGC(ctx context.Context, opts *globalOpts, args []string, stdout, stderr 
 	}
 
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "OWNER\tREF\tSTORE\tTOMBSTONED\tGRACE\tDELETED\tFREED_BYTES\tWOULD_DELETE\tABORTED")
+	_, _ = fmt.Fprintln(tw, "OWNER\tREF\tSTORE\tTOMBSTONED\tGRACE\tDELETED\tFREED_BYTES\tWOULD_DELETE\tUNKNOWN\tUNKNOWN_BYTES\tABORTED")
 	for _, o := range rep.Owners {
-		_, _ = fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\n",
+		_, _ = fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\n",
 			o.OwnerID, o.ReferencedChunks, o.StoreBlobs, o.TombstonedNew, o.PendingGraceCount,
-			o.DeletedCount, o.FreedBytes, o.WouldDeleteCount, o.AbortReason)
+			o.DeletedCount, o.FreedBytes, o.WouldDeleteCount, o.UnknownBlobs.Count, o.UnknownBlobs.Bytes, o.AbortReason)
 	}
 	_ = tw.Flush()
 	if rep.DryRun {
-		_, _ = fmt.Fprintf(stdout, "Dry run %s: would delete %d chunk(s), would free %d bytes (pending grace: %d)\n",
-			rep.RunID, rep.TotalWouldDelete, rep.TotalWouldFree, rep.TotalPendingGrace)
+		_, _ = fmt.Fprintf(stdout, "Dry run %s: would delete %d chunk(s), would free %d bytes (pending grace: %d, unknown blobs: %d/%d bytes)\n",
+			rep.RunID, rep.TotalWouldDelete, rep.TotalWouldFree, rep.TotalPendingGrace, rep.UnknownBlobs.Count, rep.UnknownBlobs.Bytes)
 	} else {
-		_, _ = fmt.Fprintf(stdout, "GC run %s: deleted %d chunk(s), freed %d bytes (pending grace: %d)\n",
-			rep.RunID, rep.TotalDeleted, rep.TotalFreedBytes, rep.TotalPendingGrace)
+		_, _ = fmt.Fprintf(stdout, "GC run %s: deleted %d chunk(s), freed %d bytes (pending grace: %d, unknown blobs: %d/%d bytes)\n",
+			rep.RunID, rep.TotalDeleted, rep.TotalFreedBytes, rep.TotalPendingGrace, rep.UnknownBlobs.Count, rep.UnknownBlobs.Bytes)
 	}
 	return ExitOK
 }

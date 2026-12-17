@@ -59,7 +59,7 @@ See [`docs/runtime.md`](runtime.md), [`docs/networking.md`](networking.md), [`do
 | `strata checkpoint pin\|unpin <sandbox-id> <checkpoint-id>` | Pins or unpins a checkpoint so automatic retention never prunes it (`POST .../{cid}:pin\|:unpin`). |
 | `strata checkpoint label [--clear] <sandbox-id> <checkpoint-id> [label]` | Sets or clears a checkpoint label (`POST .../{cid}:label`). |
 | `strata checkpoint prune <sandbox-id>` | Applies the sandbox `checkpoint_policy` retention rules immediately (`POST .../checkpoints:prune`). |
-| `strata gc [--dry-run] [--owner ID] [--force]` | Runs two-pass tombstone mark-and-sweep chunk GC across owners (`POST /v1/gc`). |
+| `strata gc [--dry-run] [--owner ID] [--force] [--purge-unknown]` | Runs two-pass tombstone mark-and-sweep chunk GC across owners (`POST /v1/gc`; `--purge-unknown` requires `--force` and deletes unknown-provenance blobs observed >= 7 days). |
 | `strata usage [--owner ID] [<sandbox-id>]` | Reports per-owner or per-sandbox storage usage excluding shared base layers (`GET /v1/owners/{owner}/usage`, `GET /v1/sandboxes/{id}/usage`). |
 
 ## Exit Codes

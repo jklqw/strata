@@ -132,6 +132,31 @@ func (l *LocalFS) Check(ctx context.Context, owner string, ids []string) ([]stri
 	return missing, nil
 }
 
+// Stat returns the stored byte size of (owner, id) without reading its contents.
+func (l *LocalFS) Stat(ctx context.Context, owner, id string) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	ns, err := OwnerNamespace(owner)
+	if err != nil {
+		return 0, err
+	}
+	if err := ValidateBlobID(id); err != nil {
+		return 0, err
+	}
+	info, err := l.root.Lstat(blobRelPath(ns, id))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, fmt.Errorf("%w: blob %s missing", ErrNotFound, id)
+		}
+		return 0, fmt.Errorf("blobstore: stat blob %s: %w", id, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return 0, fmt.Errorf("%w: non-regular entry at blob %s", ErrFatal, id)
+	}
+	return info.Size(), nil
+}
+
 // Put writes a blob atomically (temp file + fsync + rename + dir fsync).
 // Identical re-puts succeed idempotently; differing content returns ErrConflict.
 func (l *LocalFS) Put(ctx context.Context, owner, id string, r io.Reader, size int64) error {

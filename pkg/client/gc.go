@@ -10,42 +10,53 @@ import (
 
 // GCRequest configures POST /v1/gc.
 type GCRequest struct {
-	OwnerID string `json:"owner_id,omitempty"`
-	DryRun  bool   `json:"dry_run,omitempty"`
-	Force   bool   `json:"force,omitempty"`
-	Actor   string `json:"actor,omitempty"`
+	OwnerID      string `json:"owner_id,omitempty"`
+	DryRun       bool   `json:"dry_run,omitempty"`
+	Force        bool   `json:"force,omitempty"`
+	UnknownPurge bool   `json:"unknown_purge,omitempty"`
+	Actor        string `json:"actor,omitempty"`
+}
+
+// GCUnknownBlobsSummary summarizes store blobs lacking daemon upload provenance in chunks.
+type GCUnknownBlobsSummary struct {
+	Count     int      `json:"count"`
+	Bytes     int64    `json:"bytes"`
+	SampleIDs []string `json:"sample_ids,omitempty"`
 }
 
 // GCOwnerReport summarizes mark-and-sweep GC results for a single owner.
 type GCOwnerReport struct {
-	OwnerID              string   `json:"owner_id"`
-	ReferencedChunks     int      `json:"referenced_chunks"`
-	StoreBlobs           int      `json:"store_blobs"`
-	TombstonedNew        int      `json:"tombstoned_new"`
-	PendingGraceCount    int      `json:"pending_grace_count"`
-	EligibleCount        int      `json:"eligible_count"`
-	DeletedCount         int      `json:"deleted_count"`
-	FreedBytes           int64    `json:"freed_bytes"`
-	WouldDeleteCount     int      `json:"would_delete_count"`
-	WouldFreeBytes       int64    `json:"would_free_bytes"`
-	WouldDeleteIDs       []string `json:"would_delete_ids,omitempty"`
-	Aborted              bool     `json:"aborted,omitempty"`
-	AbortReason          string   `json:"abort_reason,omitempty"`
-	SanityBrakeTriggered bool     `json:"sanity_brake_triggered,omitempty"`
+	OwnerID              string                `json:"owner_id"`
+	ReferencedChunks     int                   `json:"referenced_chunks"`
+	StoreBlobs           int                   `json:"store_blobs"`
+	TombstonedNew        int                   `json:"tombstoned_new"`
+	PendingGraceCount    int                   `json:"pending_grace_count"`
+	EligibleCount        int                   `json:"eligible_count"`
+	DeletedCount         int                   `json:"deleted_count"`
+	FreedBytes           int64                 `json:"freed_bytes"`
+	WouldDeleteCount     int                   `json:"would_delete_count"`
+	WouldFreeBytes       int64                 `json:"would_free_bytes"`
+	WouldDeleteIDs       []string              `json:"would_delete_ids,omitempty"`
+	UnknownBlobs         GCUnknownBlobsSummary `json:"unknown_blobs"`
+	Aborted              bool                  `json:"aborted,omitempty"`
+	AbortReason          string                `json:"abort_reason,omitempty"`
+	SanityBrakeTriggered bool                  `json:"sanity_brake_triggered,omitempty"`
 }
 
 // GCReport aggregates mark-and-sweep GC output across targeted owners.
 type GCReport struct {
-	RunID             string          `json:"run_id"`
-	DryRun            bool            `json:"dry_run"`
-	Force             bool            `json:"force"`
-	GraceSeconds      int64           `json:"grace_seconds"`
-	TotalDeleted      int             `json:"total_deleted"`
-	TotalFreedBytes   int64           `json:"total_freed_bytes"`
-	TotalWouldDelete  int             `json:"total_would_delete"`
-	TotalWouldFree    int64           `json:"total_would_free_bytes"`
-	TotalPendingGrace int             `json:"total_pending_grace"`
-	Owners            []GCOwnerReport `json:"owners"`
+	RunID             string                `json:"run_id"`
+	DryRun            bool                  `json:"dry_run"`
+	Force             bool                  `json:"force"`
+	UnknownPurge      bool                  `json:"unknown_purge,omitempty"`
+	GraceSeconds      int64                 `json:"grace_seconds"`
+	TotalDeleted      int                   `json:"total_deleted"`
+	TotalFreedBytes   int64                 `json:"total_freed_bytes"`
+	TotalWouldDelete  int                   `json:"total_would_delete"`
+	TotalWouldFree    int64                 `json:"total_would_free_bytes"`
+	TotalPendingGrace int                   `json:"total_pending_grace"`
+	UnknownBlobs      GCUnknownBlobsSummary `json:"unknown_blobs"`
+	Owners            []GCOwnerReport       `json:"owners"`
 }
 
 // OwnerUsage reports aggregated per-owner storage usage and BlobStore drift telemetry.

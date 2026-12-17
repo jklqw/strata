@@ -551,7 +551,7 @@ Commands:
   ports        Discover listening TCP ports inside a running sandbox
   logs         Show or follow redacted sandbox console logs (--tail, --since, -f)
   checkpoint   Create, list, inspect, restore, and manage encrypted sandbox checkpoints
-  gc           Garbage collect unreferenced encrypted chunks (--dry-run, --owner, --force)
+  gc           Garbage collect unreferenced encrypted chunks (--dry-run, --owner, --force, --purge-unknown)
   usage        Show per-sandbox or per-owner storage usage (--owner ID | <sandbox-id>)
   events       Stream daemon and sandbox events (SSE)
   completion   Output shell completion script (bash|zsh|fish)

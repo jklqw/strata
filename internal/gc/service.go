@@ -33,7 +33,11 @@ const (
 	DefaultBatchSize = 64
 	// DefaultMaxDeletesPerSec bounds BlobStore delete rate during sweep.
 	DefaultMaxDeletesPerSec = 200
-	listPageLimit           = 1000
+	// MinUnknownPurgeAge enforces a mandatory 7-day observation period before unknown-provenance
+	// store blobs may be purged even with explicit unknown_purge + force.
+	MinUnknownPurgeAge  = 7 * 24 * time.Hour
+	maxUnknownSampleIDs = 20
+	listPageLimit       = 1000
 )
 
 var (
@@ -64,42 +68,53 @@ type Options struct {
 
 // RunRequest configures POST /v1/gc.
 type RunRequest struct {
-	OwnerID string `json:"owner_id,omitempty"`
-	DryRun  bool   `json:"dry_run,omitempty"`
-	Force   bool   `json:"force,omitempty"`
-	Actor   string `json:"actor,omitempty"`
+	OwnerID      string `json:"owner_id,omitempty"`
+	DryRun       bool   `json:"dry_run,omitempty"`
+	Force        bool   `json:"force,omitempty"`
+	UnknownPurge bool   `json:"unknown_purge,omitempty"`
+	Actor        string `json:"actor,omitempty"`
+}
+
+// UnknownBlobsSummary describes store blobs with no daemon upload provenance row in chunks.
+type UnknownBlobsSummary struct {
+	Count     int      `json:"count"`
+	Bytes     int64    `json:"bytes"`
+	SampleIDs []string `json:"sample_ids,omitempty"`
 }
 
 // OwnerReport summarizes mark-and-sweep GC results for one owner.
 type OwnerReport struct {
-	OwnerID              string   `json:"owner_id"`
-	ReferencedChunks     int      `json:"referenced_chunks"`
-	StoreBlobs           int      `json:"store_blobs"`
-	TombstonedNew        int      `json:"tombstoned_new"`
-	PendingGraceCount    int      `json:"pending_grace_count"`
-	EligibleCount        int      `json:"eligible_count"`
-	DeletedCount         int      `json:"deleted_count"`
-	FreedBytes           int64    `json:"freed_bytes"`
-	WouldDeleteCount     int      `json:"would_delete_count"`
-	WouldFreeBytes       int64    `json:"would_free_bytes"`
-	WouldDeleteIDs       []string `json:"would_delete_ids,omitempty"`
-	Aborted              bool     `json:"aborted,omitempty"`
-	AbortReason          string   `json:"abort_reason,omitempty"`
-	SanityBrakeTriggered bool     `json:"sanity_brake_triggered,omitempty"`
+	OwnerID              string              `json:"owner_id"`
+	ReferencedChunks     int                 `json:"referenced_chunks"`
+	StoreBlobs           int                 `json:"store_blobs"`
+	TombstonedNew        int                 `json:"tombstoned_new"`
+	PendingGraceCount    int                 `json:"pending_grace_count"`
+	EligibleCount        int                 `json:"eligible_count"`
+	DeletedCount         int                 `json:"deleted_count"`
+	FreedBytes           int64               `json:"freed_bytes"`
+	WouldDeleteCount     int                 `json:"would_delete_count"`
+	WouldFreeBytes       int64               `json:"would_free_bytes"`
+	WouldDeleteIDs       []string            `json:"would_delete_ids,omitempty"`
+	UnknownBlobs         UnknownBlobsSummary `json:"unknown_blobs"`
+	Aborted              bool                `json:"aborted,omitempty"`
+	AbortReason          string              `json:"abort_reason,omitempty"`
+	SanityBrakeTriggered bool                `json:"sanity_brake_triggered,omitempty"`
 }
 
 // Report aggregates mark-and-sweep results across all targeted owners.
 type Report struct {
-	RunID             string        `json:"run_id"`
-	DryRun            bool          `json:"dry_run"`
-	Force             bool          `json:"force"`
-	GraceSeconds      int64         `json:"grace_seconds"`
-	TotalDeleted      int           `json:"total_deleted"`
-	TotalFreedBytes   int64         `json:"total_freed_bytes"`
-	TotalWouldDelete  int           `json:"total_would_delete"`
-	TotalWouldFree    int64         `json:"total_would_free_bytes"`
-	TotalPendingGrace int           `json:"total_pending_grace"`
-	Owners            []OwnerReport `json:"owners"`
+	RunID             string              `json:"run_id"`
+	DryRun            bool                `json:"dry_run"`
+	Force             bool                `json:"force"`
+	UnknownPurge      bool                `json:"unknown_purge,omitempty"`
+	GraceSeconds      int64               `json:"grace_seconds"`
+	TotalDeleted      int                 `json:"total_deleted"`
+	TotalFreedBytes   int64               `json:"total_freed_bytes"`
+	TotalWouldDelete  int                 `json:"total_would_delete"`
+	TotalWouldFree    int64               `json:"total_would_free_bytes"`
+	TotalPendingGrace int                 `json:"total_pending_grace"`
+	UnknownBlobs      UnknownBlobsSummary `json:"unknown_blobs"`
+	Owners            []OwnerReport       `json:"owners"`
 }
 
 // Service implements two-pass tombstone mark-and-sweep chunk GC.
@@ -193,6 +208,9 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (Report, error) {
 	if req.Actor == "" {
 		req.Actor = "api"
 	}
+	if req.UnknownPurge && !req.Force {
+		return Report{}, fmt.Errorf("%w: unknown_purge requires force=true", ErrInvalidRequest)
+	}
 
 	var owners []string
 	if req.OwnerID != "" {
@@ -220,6 +238,7 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (Report, error) {
 		RunID:        runID,
 		DryRun:       req.DryRun,
 		Force:        req.Force,
+		UnknownPurge: req.UnknownPurge,
 		GraceSeconds: int64(s.grace.Seconds()),
 		Owners:       make([]OwnerReport, 0, len(owners)),
 	}
@@ -237,6 +256,14 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (Report, error) {
 		rep.TotalWouldDelete += oRep.WouldDeleteCount
 		rep.TotalWouldFree += oRep.WouldFreeBytes
 		rep.TotalPendingGrace += oRep.PendingGraceCount
+		rep.UnknownBlobs.Count += oRep.UnknownBlobs.Count
+		rep.UnknownBlobs.Bytes += oRep.UnknownBlobs.Bytes
+		for _, sid := range oRep.UnknownBlobs.SampleIDs {
+			if len(rep.UnknownBlobs.SampleIDs) >= maxUnknownSampleIDs {
+				break
+			}
+			rep.UnknownBlobs.SampleIDs = append(rep.UnknownBlobs.SampleIDs, sid)
+		}
 		if err != nil && req.OwnerID != "" {
 			singleErr = err
 		}
@@ -290,6 +317,15 @@ func (s *Service) runOwnerGC(ctx context.Context, runID, ownerID string, req Run
 	}
 	oRep.StoreBlobs = len(storeSet)
 
+	// Classify unknown-provenance store blobs (present in store, absent from daemon's chunks table
+	// and not in referenced checkpoints/in-flight runs) BEFORE sanity brakes so callers and events
+	// always see accurate unknown_blobs telemetry.
+	unknownSummary, unknownSizes, err := s.classifyUnknownBlobs(ctx, ownerID, referenced, storeSet)
+	if err != nil {
+		return s.abortOwner(ctx, runID, oRep, "mark_unknown_inspect_error", err)
+	}
+	oRep.UnknownBlobs = unknownSummary
+
 	// DB-vs-Store consistency check: any referenced chunk missing from store?
 	missingRefCount := 0
 	for id := range referenced {
@@ -326,13 +362,17 @@ func (s *Service) runOwnerGC(ctx context.Context, runID, ownerID string, req Run
 		}
 	}
 
-	// Update two-pass tombstones in SQLite.
+	// Update two-pass tombstones for known provenance blobs in chunks, and track unknown_blobs separately.
+	// Unknown blobs are NEVER inserted into chunks and NEVER become eligible for normal GC deletion.
 	now := s.now().UTC()
 	nowNs := now.UnixNano()
 	graceNs := s.grace.Nanoseconds()
+	unknownPurgeAgeNs := MinUnknownPurgeAge.Nanoseconds()
 
 	var candidates []sweepCandidate
+	var unknownCandidates []sweepCandidate
 	var staleDBIDs []string
+	var staleUnknownIDs []string
 	if err := s.db.Tx(ctx, func(tx *sql.Tx) error {
 		existing := make(map[string]struct {
 			size      int64
@@ -361,7 +401,33 @@ func (s *Service) runOwnerGC(ctx context.Context, runID, ownerID string, req Run
 		}
 		_ = rows.Close()
 
-		// Clear tombstones for referenced chunks.
+		existingUnknown := make(map[string]struct {
+			size      int64
+			firstSeen int64
+		})
+		uRows, uErr := tx.QueryContext(ctx, `SELECT blob_id, size_bytes, first_seen_unknown_at FROM unknown_blobs WHERE owner_id = ?`, ownerID)
+		if uErr != nil {
+			return uErr
+		}
+		for uRows.Next() {
+			var bid string
+			var sz, fs int64
+			if sErr := uRows.Scan(&bid, &sz, &fs); sErr != nil {
+				_ = uRows.Close()
+				return sErr
+			}
+			existingUnknown[bid] = struct {
+				size      int64
+				firstSeen int64
+			}{size: sz, firstSeen: fs}
+		}
+		if rErr := uRows.Err(); rErr != nil {
+			_ = uRows.Close()
+			return rErr
+		}
+		_ = uRows.Close()
+
+		// Clear tombstones for referenced chunks, and clear any stale unknown_blobs mark for known/referenced blobs.
 		clrStmt, pErr := tx.PrepareContext(ctx, `UPDATE chunks SET first_unreferenced_at = NULL, last_seen_at = ? WHERE owner_id = ? AND chunk_id = ? AND first_unreferenced_at IS NOT NULL`)
 		if pErr != nil {
 			return pErr
@@ -375,28 +441,50 @@ func (s *Service) runOwnerGC(ctx context.Context, runID, ownerID string, req Run
 			}
 		}
 
-		insStmt, pErr := tx.PrepareContext(ctx, `INSERT INTO chunks (owner_id, chunk_id, size_bytes, first_seen_at, last_seen_at, first_unreferenced_at) VALUES (?, ?, 0, ?, ?, ?)`)
-		if pErr != nil {
-			return pErr
-		}
-		defer func() { _ = insStmt.Close() }()
 		tombStmt, pErr := tx.PrepareContext(ctx, `UPDATE chunks SET first_unreferenced_at = ? WHERE owner_id = ? AND chunk_id = ? AND first_unreferenced_at IS NULL`)
 		if pErr != nil {
 			return pErr
 		}
 		defer func() { _ = tombStmt.Close() }()
 
+		uInsStmt, pErr := tx.PrepareContext(ctx, `INSERT INTO unknown_blobs (owner_id, blob_id, size_bytes, first_seen_unknown_at, last_seen_at) VALUES (?, ?, ?, ?, ?)`)
+		if pErr != nil {
+			return pErr
+		}
+		defer func() { _ = uInsStmt.Close() }()
+
+		uUpdStmt, pErr := tx.PrepareContext(ctx, `UPDATE unknown_blobs SET last_seen_at = ?, size_bytes = CASE WHEN size_bytes <= 0 THEN ? ELSE size_bytes END WHERE owner_id = ? AND blob_id = ?`)
+		if pErr != nil {
+			return pErr
+		}
+		defer func() { _ = uUpdStmt.Close() }()
+
 		for id := range storeSet {
 			if _, isRef := referenced[id]; isRef {
 				continue
 			}
-			rec, ok := existing[id]
-			if !ok {
-				if _, iErr := insStmt.ExecContext(ctx, ownerID, id, nowNs, nowNs, nowNs); iErr != nil {
-					return iErr
+			rec, known := existing[id]
+			if !known {
+				// Unknown provenance: record first_seen_unknown_at without adding to chunks or tombstoning.
+				sz := unknownSizes[id]
+				uRec, seenUnknown := existingUnknown[id]
+				firstSeen := nowNs
+				if !seenUnknown {
+					if _, iErr := uInsStmt.ExecContext(ctx, ownerID, id, sz, nowNs, nowNs); iErr != nil {
+						return iErr
+					}
+				} else {
+					firstSeen = uRec.firstSeen
+					if uRec.size > 0 {
+						sz = uRec.size
+					}
+					if _, upErr := uUpdStmt.ExecContext(ctx, nowNs, sz, ownerID, id); upErr != nil {
+						return upErr
+					}
 				}
-				oRep.TombstonedNew++
-				oRep.PendingGraceCount++
+				if req.UnknownPurge && req.Force && nowNs-firstSeen >= unknownPurgeAgeNs {
+					unknownCandidates = append(unknownCandidates, sweepCandidate{id: id, sizeBytes: sz})
+				}
 				continue
 			}
 			if !rec.firstUnrf.Valid {
@@ -421,17 +509,28 @@ func (s *Service) runOwnerGC(ctx context.Context, runID, ownerID string, req Run
 				}
 			}
 		}
+		for id := range existingUnknown {
+			_, inStore := storeSet[id]
+			_, isRef := referenced[id]
+			_, known := existing[id]
+			if !inStore || isRef || known {
+				staleUnknownIDs = append(staleUnknownIDs, id)
+			}
+		}
 		return nil
 	}); err != nil {
 		return s.abortOwner(ctx, runID, oRep, "tombstone_tx_failed", err)
 	}
 
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].id < candidates[j].id })
+	sort.Slice(unknownCandidates, func(i, j int) bool { return unknownCandidates[i].id < unknownCandidates[j].id })
 	oRep.EligibleCount = len(candidates)
 
 	if req.DryRun {
-		oRep.WouldDeleteCount = len(candidates)
-		for i, c := range candidates {
+		allWould := append([]sweepCandidate(nil), candidates...)
+		allWould = append(allWould, unknownCandidates...)
+		oRep.WouldDeleteCount = len(allWould)
+		for i, c := range allWould {
 			oRep.WouldFreeBytes += c.sizeBytes
 			if i < 200 {
 				oRep.WouldDeleteIDs = append(oRep.WouldDeleteIDs, c.id)
@@ -444,6 +543,7 @@ func (s *Service) runOwnerGC(ctx context.Context, runID, ownerID string, req Run
 			"would_delete_count": oRep.WouldDeleteCount,
 			"would_free_bytes":   oRep.WouldFreeBytes,
 			"pending_grace":      oRep.PendingGraceCount,
+			"unknown_blobs":      oRep.UnknownBlobs,
 		})
 		return oRep, nil
 	}
@@ -510,15 +610,88 @@ func (s *Service) runOwnerGC(ctx context.Context, runID, ownerID string, req Run
 		}
 	}
 
-	if len(staleDBIDs) > 0 {
-		_ = s.db.Tx(ctx, func(tx *sql.Tx) error {
-			stmt, pErr := tx.PrepareContext(ctx, `DELETE FROM chunks WHERE owner_id = ? AND chunk_id = ? AND first_unreferenced_at IS NOT NULL`)
-			if pErr != nil {
-				return pErr
+	// Explicit unknown-blob purge path (only when unknown_purge=true, force=true, age >= 7d).
+	if req.UnknownPurge && req.Force && len(unknownCandidates) > 0 {
+		if aErr := s.recordUnknownPurgeAudit(ctx, ownerID, req.Actor, unknownCandidates); aErr != nil {
+			return s.abortOwner(ctx, runID, oRep, "audit_unknown_purge_failed", aErr)
+		}
+		for start := 0; start < len(unknownCandidates); start += s.batchSize {
+			if ctx.Err() != nil {
+				return s.abortOwner(ctx, runID, oRep, "context_canceled", ctx.Err())
 			}
-			defer func() { _ = stmt.Close() }()
-			for _, id := range staleDBIDs {
-				_, _ = stmt.ExecContext(ctx, ownerID, id)
+			curGen, gErr := s.readOwnerGeneration(ctx, ownerID)
+			if gErr != nil {
+				return s.abortOwner(ctx, runID, oRep, "read_generation_failed", gErr)
+			}
+			if curGen != startGen {
+				return s.abortOwner(ctx, runID, oRep, "generation_changed", fmt.Errorf("%w: owner %s generation changed %d -> %d", ErrAborted, ownerID, startGen, curGen))
+			}
+
+			end := min(start+s.batchSize, len(unknownCandidates))
+			batch := unknownCandidates[start:end]
+			liveRefs, _, rErr := s.loadReferencedSet(ctx, ownerID)
+			if rErr != nil {
+				return s.abortOwner(ctx, runID, oRep, "recheck_refs_failed", rErr)
+			}
+			for _, cand := range batch {
+				if _, isRef := liveRefs[cand.id]; isRef {
+					_, _ = s.db.DB().ExecContext(ctx, `DELETE FROM unknown_blobs WHERE owner_id = ? AND blob_id = ?`, ownerID, cand.id)
+					continue
+				}
+				// Also double-check no chunks row appeared before deleting.
+				var knownCnt int
+				if qErr := s.db.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM chunks WHERE owner_id = ? AND chunk_id = ?`, ownerID, cand.id).Scan(&knownCnt); qErr == nil && knownCnt > 0 {
+					_, _ = s.db.DB().ExecContext(ctx, `DELETE FROM unknown_blobs WHERE owner_id = ? AND blob_id = ?`, ownerID, cand.id)
+					continue
+				}
+				if !lastDelete.IsZero() && minInterval > 0 {
+					if wait := minInterval - time.Since(lastDelete); wait > 0 {
+						timer := time.NewTimer(wait)
+						select {
+						case <-ctx.Done():
+							timer.Stop()
+							return s.abortOwner(ctx, runID, oRep, "context_canceled", ctx.Err())
+						case <-timer.C:
+						}
+					}
+				}
+				if s.faultHook != nil {
+					if fErr := s.faultHook("gc_sweep_unknown", ownerID); fErr != nil {
+						return s.abortOwner(ctx, runID, oRep, "fault_injected", fErr)
+					}
+				}
+				lastDelete = time.Now()
+				if dErr := s.blobs.Delete(ctx, ownerID, cand.id); dErr != nil && !errors.Is(dErr, blobstore.ErrNotFound) {
+					return s.abortOwner(ctx, runID, oRep, "blobstore_delete_failed", dErr)
+				}
+				_, _ = s.db.DB().ExecContext(ctx, `DELETE FROM unknown_blobs WHERE owner_id = ? AND blob_id = ?`, ownerID, cand.id)
+				oRep.DeletedCount++
+				oRep.FreedBytes += cand.sizeBytes
+			}
+		}
+	}
+
+	if len(staleDBIDs) > 0 || len(staleUnknownIDs) > 0 {
+		_ = s.db.Tx(ctx, func(tx *sql.Tx) error {
+			if len(staleDBIDs) > 0 {
+				stmt, pErr := tx.PrepareContext(ctx, `DELETE FROM chunks WHERE owner_id = ? AND chunk_id = ? AND first_unreferenced_at IS NOT NULL`)
+				if pErr != nil {
+					return pErr
+				}
+				defer func() { _ = stmt.Close() }()
+				for _, id := range staleDBIDs {
+					_, _ = stmt.ExecContext(ctx, ownerID, id)
+				}
+			}
+			if len(staleUnknownIDs) > 0 {
+				uStmt, pErr := tx.PrepareContext(ctx, `DELETE FROM unknown_blobs WHERE owner_id = ? AND blob_id = ?`)
+				if pErr != nil {
+					return pErr
+				}
+				defer func() { _ = uStmt.Close() }()
+				for _, id := range staleUnknownIDs {
+					_, _ = uStmt.ExecContext(ctx, ownerID, id)
+				}
 			}
 			return nil
 		})
@@ -530,6 +703,7 @@ func (s *Service) runOwnerGC(ctx context.Context, runID, ownerID string, req Run
 		"deleted_count": oRep.DeletedCount,
 		"freed_bytes":   oRep.FreedBytes,
 		"pending_grace": oRep.PendingGraceCount,
+		"unknown_blobs": oRep.UnknownBlobs,
 	})
 	return oRep, nil
 }
@@ -538,11 +712,12 @@ func (s *Service) abortOwner(ctx context.Context, runID string, oRep OwnerReport
 	oRep.Aborted = true
 	oRep.AbortReason = reason
 	s.emitEvent(context.WithoutCancel(ctx), events.EventGCAborted, oRep.OwnerID, runID, map[string]any{
-		"owner_id":     oRep.OwnerID,
-		"reason":       reason,
-		"error":        err.Error(),
-		"freed_bytes":  oRep.FreedBytes,
-		"sanity_brake": oRep.SanityBrakeTriggered,
+		"owner_id":      oRep.OwnerID,
+		"reason":        reason,
+		"error":         err.Error(),
+		"freed_bytes":   oRep.FreedBytes,
+		"sanity_brake":  oRep.SanityBrakeTriggered,
+		"unknown_blobs": oRep.UnknownBlobs,
 	})
 	return oRep, err
 }
@@ -555,6 +730,7 @@ func (s *Service) discoverOwners(ctx context.Context) ([]string, error) {
 		`SELECT DISTINCT owner_id FROM checkpoints`,
 		`SELECT DISTINCT owner_id FROM chunks`,
 		`SELECT DISTINCT owner_id FROM inflight_run_chunks`,
+		`SELECT DISTINCT owner_id FROM unknown_blobs`,
 	} {
 		rows, err := s.db.DB().QueryContext(ctx, q)
 		if err != nil {
@@ -714,6 +890,126 @@ func (s *Service) listOwnerStoreBlobs(ctx context.Context, ownerID string) (map[
 		cursor = next
 	}
 	return out, nil
+}
+
+type blobStatProvider interface {
+	Stat(ctx context.Context, owner, id string) (int64, error)
+}
+
+func (s *Service) classifyUnknownBlobs(
+	ctx context.Context,
+	ownerID string,
+	referenced map[string]int64,
+	storeSet map[string]struct{},
+) (UnknownBlobsSummary, map[string]int64, error) {
+	knownSet := make(map[string]struct{})
+	rows, err := s.db.DB().QueryContext(ctx, `SELECT chunk_id FROM chunks WHERE owner_id = ?`, ownerID)
+	if err != nil {
+		return UnknownBlobsSummary{}, nil, fmt.Errorf("gc: query known chunks: %w", err)
+	}
+	for rows.Next() {
+		var cid string
+		if sErr := rows.Scan(&cid); sErr != nil {
+			_ = rows.Close()
+			return UnknownBlobsSummary{}, nil, sErr
+		}
+		knownSet[cid] = struct{}{}
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return UnknownBlobsSummary{}, nil, rErr
+	}
+	_ = rows.Close()
+
+	cachedSizes := make(map[string]int64)
+	uRows, uErr := s.db.DB().QueryContext(ctx, `SELECT blob_id, size_bytes FROM unknown_blobs WHERE owner_id = ?`, ownerID)
+	if uErr != nil {
+		return UnknownBlobsSummary{}, nil, fmt.Errorf("gc: query unknown blobs: %w", uErr)
+	}
+	for uRows.Next() {
+		var bid string
+		var sz int64
+		if sErr := uRows.Scan(&bid, &sz); sErr != nil {
+			_ = uRows.Close()
+			return UnknownBlobsSummary{}, nil, sErr
+		}
+		cachedSizes[bid] = sz
+	}
+	if rErr := uRows.Err(); rErr != nil {
+		_ = uRows.Close()
+		return UnknownBlobsSummary{}, nil, rErr
+	}
+	_ = uRows.Close()
+
+	var unknownIDs []string
+	for id := range storeSet {
+		if _, isRef := referenced[id]; isRef {
+			continue
+		}
+		if _, isKnown := knownSet[id]; isKnown {
+			continue
+		}
+		unknownIDs = append(unknownIDs, id)
+	}
+	sort.Strings(unknownIDs)
+
+	var sum UnknownBlobsSummary
+	sizes := make(map[string]int64, len(unknownIDs))
+	for i, id := range unknownIDs {
+		sz, ok := cachedSizes[id]
+		if !ok || sz <= 0 {
+			sz = s.measureStoreBlobSize(ctx, ownerID, id)
+		}
+		sizes[id] = sz
+		sum.Count++
+		sum.Bytes += sz
+		if i < maxUnknownSampleIDs {
+			sum.SampleIDs = append(sum.SampleIDs, id)
+		}
+	}
+	return sum, sizes, nil
+}
+
+func (s *Service) measureStoreBlobSize(ctx context.Context, ownerID, blobID string) int64 {
+	if statter, ok := s.blobs.(blobStatProvider); ok {
+		if sz, err := statter.Stat(ctx, ownerID, blobID); err == nil && sz >= 0 {
+			return sz
+		}
+	}
+	rc, err := s.blobs.Get(ctx, ownerID, blobID)
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = rc.Close() }()
+	n, _ := io.Copy(io.Discard, io.LimitReader(rc, blobstore.MaxBlobSizeBytes+1))
+	if n > blobstore.MaxBlobSizeBytes {
+		return blobstore.MaxBlobSizeBytes
+	}
+	return n
+}
+
+func (s *Service) recordUnknownPurgeAudit(ctx context.Context, ownerID, actor string, cands []sweepCandidate) error {
+	var totalBytes int64
+	sample := make([]string, 0, min(len(cands), maxUnknownSampleIDs))
+	for i, c := range cands {
+		totalBytes += c.sizeBytes
+		if i < maxUnknownSampleIDs {
+			sample = append(sample, c.id)
+		}
+	}
+	details, _ := json.Marshal(map[string]any{
+		"unknown_count": len(cands),
+		"total_bytes":   totalBytes,
+		"min_age_days":  7,
+		"sample_ids":    sample,
+	})
+	_, err := s.db.DB().ExecContext(
+		ctx,
+		`INSERT INTO audit (actor, owner_id, sandbox_id, action, resource, outcome, details_json, created_at)
+		 VALUES (?, ?, '', 'gc.purge_unknown', ?, 'purged', ?, ?)`,
+		actor, ownerID, "owner/"+ownerID, string(details), s.now().UTC().UnixNano(),
+	)
+	return err
 }
 
 func (s *Service) recordForceGCAudit(ctx context.Context, ownerID, actor string, reasons []string) error {

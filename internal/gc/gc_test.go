@@ -13,6 +13,7 @@ import (
 	mrand "math/rand"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -409,8 +410,10 @@ func TestGCModelBasedRandomized(t *testing.T) {
 	var ckpts []*modelCkpt
 	var inflight []*modelInFlight
 	storeTruth := map[string]map[string]bool{"u_m1": {}, "u_m2": {}}
+	unknownTruth := map[string]map[string]bool{"u_m1": {}, "u_m2": {}}
 	ckptCounter := 0
 	jobCounter := 0
+	unknownCounter := 0
 
 	assertInvariants := func(step int) {
 		t.Helper()
@@ -430,6 +433,9 @@ func TestGCModelBasedRandomized(t *testing.T) {
 					}
 				}
 			}
+			for cid := range unknownTruth[o] {
+				protected[cid] = true
+			}
 			var ids []string
 			for cid := range protected {
 				ids = append(ids, cid)
@@ -447,7 +453,7 @@ func TestGCModelBasedRandomized(t *testing.T) {
 	}
 
 	for step := range 200 {
-		switch rng.Intn(7) {
+		switch rng.Intn(8) {
 		case 0, 1: // Start in-flight run + upload chunks
 			sbx := "sbx_m1"
 			if rng.Intn(2) == 1 {
@@ -524,19 +530,30 @@ func TestGCModelBasedRandomized(t *testing.T) {
 		case 5: // Advance clock by 4..18 hours
 			*now = now.Add(time.Duration(4+rng.Intn(15)) * time.Hour)
 
-		case 6: // Run GC (with random dry_run / owner filter / force for empty store)
+		case 6: // Run GC (with random dry_run / owner filter / force, never unknown_purge)
 			targetOwner := ""
 			if rng.Intn(2) == 0 {
 				targetOwner = owners[rng.Intn(len(owners))]
 			}
 			dryRun := rng.Intn(4) == 0
 			_, _ = svc.Run(ctx, gc.RunRequest{OwnerID: targetOwner, DryRun: dryRun, Force: true, Actor: "model"})
+
+		case 7: // Inject an unknown-provenance blob directly into BlobStore (no chunks row).
+			owner := owners[rng.Intn(len(owners))]
+			unknownCounter++
+			uid := testID(fmt.Sprintf("model-unknown-%d", unknownCounter))
+			payload := make([]byte, 256)
+			if err := spy.Put(ctx, owner, uid, bytes.NewReader(payload), int64(len(payload))); err != nil {
+				t.Fatalf("inject unknown blob: %v", err)
+			}
+			unknownTruth[owner][uid] = true
+			storeTruth[owner][uid] = true
 		}
 		assertInvariants(step)
 	}
 
-	// Final invariant: advance clock by 48h and run forced GC -> all unreferenced chunks reclaimed!
-	*now = now.Add(48 * time.Hour)
+	// Advance well past 7 days: even with Force=true (without UnknownPurge=true), unknown blobs stay safe!
+	*now = now.Add(8 * 24 * time.Hour)
 	_, _ = svc.Run(ctx, gc.RunRequest{Force: true, Actor: "model"}) // Pass 1 tombstones any newly unreferenced
 	*now = now.Add(48 * time.Hour)
 	if _, err := svc.Run(ctx, gc.RunRequest{Force: true, Actor: "model"}); err != nil { // Pass 2 sweeps
@@ -565,8 +582,14 @@ func TestGCModelBasedRandomized(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, b := range blobs {
-			if !stillLive[b] {
+			if !stillLive[b] && !unknownTruth[o][b] {
 				t.Fatalf("unreferenced blob %s for %s was NOT reclaimed after 2x48h grace", b, o)
+			}
+		}
+		for unk := range unknownTruth[o] {
+			var inChunks int
+			if qErr := db.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM chunks WHERE owner_id = ? AND chunk_id = ?`, o, unk).Scan(&inChunks); qErr != nil || inChunks != 0 {
+				t.Fatalf("unknown blob %s for %s was improperly inserted into chunks (%d, err=%v)", unk, o, inChunks, qErr)
 			}
 		}
 	}
@@ -753,4 +776,115 @@ func TestGCConcurrencyWithCheckpoints(t *testing.T) {
 		t.Fatalf("concurrent GC deleted live chunks: missing=%v err=%v", missing, err)
 	}
 	_ = json.Marshal
+}
+
+func TestGCUnknownProvenancePreservedAndExplicitPurge(t *testing.T) {
+	ctx := context.Background()
+	db, spy, bus, _, svc, now := setupGCEnv(t, 24*time.Hour, 0.10, 10)
+	const owner = "u_unk_prov"
+
+	// Seed 10 live referenced chunks so normal sanity ratio passes cleanly without Force.
+	liveIDs := make([]string, 10)
+	for i := range liveIDs {
+		liveIDs[i] = testID(fmt.Sprintf("live-ref-%d", i))
+		insertChunkBlob(t, ctx, db, spy, owner, liveIDs[i], 512, *now)
+	}
+	insertCheckpointWithChunks(t, ctx, db, owner, "sbx_unk", "ckpt_unk", 1, liveIDs, 512, *now)
+
+	// Write 2 unknown-provenance blobs directly to BlobStore (no chunks row).
+	unkA := testID("unknown-blob-a")
+	unkB := testID("unknown-blob-b")
+	if err := spy.Put(ctx, owner, unkA, bytes.NewReader(make([]byte, 1024)), 1024); err != nil {
+		t.Fatal(err)
+	}
+	if err := spy.Put(ctx, owner, unkB, bytes.NewReader(make([]byte, 2048)), 2048); err != nil {
+		t.Fatal(err)
+	}
+
+	sub, unsub := bus.Subscribe(events.Filter{OwnerID: owner})
+	defer unsub()
+
+	// 1. Normal GC observes and reports unknown_blobs (count=2, bytes=3072, sample_ids), never deletes them.
+	rep1, err := svc.Run(ctx, gc.RunRequest{OwnerID: owner, Actor: "test"})
+	if err != nil {
+		t.Fatalf("first GC Run: %v", err)
+	}
+	if rep1.UnknownBlobs.Count != 2 || rep1.UnknownBlobs.Bytes != 3072 || len(rep1.UnknownBlobs.SampleIDs) != 2 {
+		t.Fatalf("unexpected UnknownBlobs report: %+v", rep1.UnknownBlobs)
+	}
+	if rep1.TotalDeleted != 0 {
+		t.Fatalf("expected 0 deletions on unknown blobs, got %d", rep1.TotalDeleted)
+	}
+
+	// Verify event carries unknown_blobs payload.
+	var sawCompleted bool
+	for range 10 {
+		select {
+		case ev := <-sub:
+			if ev.Type == events.EventGCCompleted && strings.Contains(string(ev.Payload), `"unknown_blobs":{"count":2,"bytes":3072`) {
+				sawCompleted = true
+			}
+		default:
+		}
+	}
+	if !sawCompleted {
+		t.Fatal("expected gc.completed event to include unknown_blobs summary")
+	}
+
+	// 2. Advance past normal 48h grace + run Force=true (without UnknownPurge) -> still never deleted!
+	*now = now.Add(72 * time.Hour)
+	repForceNoPurge, err := svc.Run(ctx, gc.RunRequest{OwnerID: owner, Force: true, Actor: "test"})
+	if err != nil {
+		t.Fatalf("GC Force without UnknownPurge: %v", err)
+	}
+	if repForceNoPurge.TotalDeleted != 0 {
+		t.Fatalf("expected 0 deleted even with Force=true when UnknownPurge=false, got %d", repForceNoPurge.TotalDeleted)
+	}
+	if miss, err := spy.Check(ctx, owner, []string{unkA, unkB}); err != nil || len(miss) != 0 {
+		t.Fatalf("unknown blobs were deleted without unknown_purge! missing=%v err=%v", miss, err)
+	}
+
+	// 3. UnknownPurge without Force MUST fail cleanly with ErrInvalidRequest.
+	if _, err := svc.Run(ctx, gc.RunRequest{OwnerID: owner, UnknownPurge: true, Force: false}); !errors.Is(err, gc.ErrInvalidRequest) {
+		t.Fatalf("expected ErrInvalidRequest for unknown_purge without force, got %v", err)
+	}
+
+	// 4. At age < 7 days (total +6d since first observation): UnknownPurge + Force MUST NOT delete!
+	*now = now.Add(3 * 24 * time.Hour) // total elapsed = 6 days (< 7d)
+	repYoung, err := svc.Run(ctx, gc.RunRequest{OwnerID: owner, Force: true, UnknownPurge: true, Actor: "test"})
+	if err != nil {
+		t.Fatalf("GC UnknownPurge <7d: %v", err)
+	}
+	if repYoung.TotalDeleted != 0 {
+		t.Fatalf("expected 0 deletions before 7d unknown age, got %d", repYoung.TotalDeleted)
+	}
+
+	// 5. Advance past 7d: DryRun reports both; then actual UnknownPurge + Force deletes both and writes audit row.
+	*now = now.Add(25 * time.Hour) // total elapsed = 7d + 1h (>= 7d)
+	repDry, err := svc.Run(ctx, gc.RunRequest{OwnerID: owner, DryRun: true, Force: true, UnknownPurge: true, Actor: "test"})
+	if err != nil {
+		t.Fatalf("GC UnknownPurge dry run: %v", err)
+	}
+	if repDry.TotalWouldDelete != 2 || repDry.TotalWouldFree != 3072 {
+		t.Fatalf("unexpected dry run would_delete=%d would_free=%d", repDry.TotalWouldDelete, repDry.TotalWouldFree)
+	}
+
+	repPurge, err := svc.Run(ctx, gc.RunRequest{OwnerID: owner, Force: true, UnknownPurge: true, Actor: "admin"})
+	if err != nil {
+		t.Fatalf("GC UnknownPurge >=7d: %v", err)
+	}
+	if repPurge.TotalDeleted != 2 || repPurge.TotalFreedBytes != 3072 {
+		t.Fatalf("expected 2 unknown blobs (3072B) deleted, got %d (%dB)", repPurge.TotalDeleted, repPurge.TotalFreedBytes)
+	}
+	if miss, err := spy.Check(ctx, owner, []string{unkA, unkB}); err != nil || len(miss) != 2 {
+		t.Fatalf("expected both unknown blobs deleted from store, missing=%v err=%v", miss, err)
+	}
+	if missLive, err := spy.Check(ctx, owner, liveIDs); err != nil || len(missLive) != 0 {
+		t.Fatalf("live chunks accidentally deleted during unknown purge: %v", missLive)
+	}
+
+	var auditCnt int
+	if err := db.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM audit WHERE owner_id = ? AND action = 'gc.purge_unknown' AND actor = 'admin'`, owner).Scan(&auditCnt); err != nil || auditCnt != 1 {
+		t.Fatalf("expected 1 gc.purge_unknown audit row, got %d err=%v", auditCnt, err)
+	}
 }

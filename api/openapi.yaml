@@ -2884,8 +2884,27 @@ components:
           type: boolean
         force:
           type: boolean
+        unknown_purge:
+          type: boolean
         actor:
           type: string
+
+    GCUnknownBlobsSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - count
+        - bytes
+      properties:
+        count:
+          type: integer
+        bytes:
+          type: integer
+          format: int64
+        sample_ids:
+          type: array
+          items:
+            type: string
 
     GCOwnerReport:
       type: object
@@ -2901,6 +2920,7 @@ components:
         - freed_bytes
         - would_delete_count
         - would_free_bytes
+        - unknown_blobs
       properties:
         owner_id:
           type: string
@@ -2928,6 +2948,8 @@ components:
           type: array
           items:
             type: string
+        unknown_blobs:
+          $ref: "#/components/schemas/GCUnknownBlobsSummary"
         aborted:
           type: boolean
         abort_reason:
@@ -2948,6 +2970,7 @@ components:
         - total_would_delete
         - total_would_free_bytes
         - total_pending_grace
+        - unknown_blobs
         - owners
       properties:
         run_id:
@@ -2955,6 +2978,8 @@ components:
         dry_run:
           type: boolean
         force:
+          type: boolean
+        unknown_purge:
           type: boolean
         grace_seconds:
           type: integer
@@ -2971,6 +2996,8 @@ components:
           format: int64
         total_pending_grace:
           type: integer
+        unknown_blobs:
+          $ref: "#/components/schemas/GCUnknownBlobsSummary"
         owners:
           type: array
           items:

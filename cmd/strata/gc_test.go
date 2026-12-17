@@ -21,6 +21,7 @@ func TestCLIGCAndUsageAgainstFakeServer(t *testing.T) {
 			RunID:            "gc_cli01",
 			DryRun:           req.DryRun,
 			Force:            req.Force,
+			UnknownPurge:     req.UnknownPurge,
 			GraceSeconds:     86400,
 			TotalWouldDelete: 3,
 			TotalWouldFree:   4096,
@@ -72,6 +73,16 @@ func TestCLIGCAndUsageAgainstFakeServer(t *testing.T) {
 	code, out, errOut := runCLI("gc", "--dry-run", "--owner", "u_cli")
 	if code != ExitOK || !strings.Contains(out, "would delete 3 chunk(s), would free 4096 bytes") {
 		t.Fatalf("strata gc failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+
+	code, _, errOut = runCLI("gc", "--purge-unknown")
+	if code != ExitUsage || !strings.Contains(errOut, "--purge-unknown requires --force") {
+		t.Fatalf("expected ExitUsage for --purge-unknown without --force, got code=%d err=%s", code, errOut)
+	}
+
+	code, out, errOut = runCLI("gc", "--purge-unknown", "--force", "--owner", "u_cli", "-o", "json")
+	if code != ExitOK || !strings.Contains(out, `"unknown_purge":true`) {
+		t.Fatalf("strata gc --purge-unknown --force failed: code=%d out=%s err=%s", code, out, errOut)
 	}
 
 	code, out, errOut = runCLI("usage", "--owner", "u_cli")
