@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -785,9 +786,19 @@ func TestRestoreHostileManifestCorpusRejectedWithoutEscape(t *testing.T) {
 	})
 
 	// Hostile Case 3: Direct raw unvalidated traversal entry inserted by sealing raw JSON+stream bypassing Writer.
-	c3 := sealRawHostileRoot(t, ctx, h, sb, manKey, idKey, "ckpt_hostile_raw_trav", "../outside-secret.txt")
+	c3 := sealRawHostileRootWithIDs(t, ctx, h, sb, manKey, idKey, "ckpt_hostile_raw_trav", "../outside-secret.txt", 0o644, 0, 0, 20)
+	// Hostile Case 4 (F6): uid = 2^32 - uidBase wrapping host root 0 with setuid 0o4755.
+	wrapUID := uint32(uint64(1<<32) - uint64(sb.UsernsUIDBase))
+	if sb.UsernsUIDBase == 0 {
+		// Force a realistic uid_base on the DB record to test wrap math end-to-end too.
+		_, _ = h.db.DB().ExecContext(ctx, `UPDATE sandboxes SET userns_uid_base = 200000 WHERE id = ?`, sb.ID)
+		wrapUID = uint32(uint64(1<<32) - 200000)
+	}
+	c4 := sealRawHostileRootWithIDs(t, ctx, h, sb, manKey, idKey, "ckpt_hostile_uid_wrap", "setuid-wrap.bin", 0o4755, wrapUID, 0, 21)
+	// Hostile Case 5 (F6): gid = 65536 (userns boundary overflow) with setgid 0o2755.
+	c5 := sealRawHostileRootWithIDs(t, ctx, h, sb, manKey, idKey, "ckpt_hostile_gid_overflow", "setgid-overflow.bin", 0o2755, 1000, 65536, 22)
 
-	for _, cid := range []string{c1, c2, c3} {
+	for _, cid := range []string{c1, c2, c3, c4, c5} {
 		if cid == "" {
 			continue
 		}
@@ -810,6 +821,85 @@ func TestRestoreHostileManifestCorpusRejectedWithoutEscape(t *testing.T) {
 			if len(ent.Name()) > 13 && ent.Name()[:14] == ".restore-stage" {
 				t.Fatalf("staging leaked after hostile failure: %s", ent.Name())
 			}
+		}
+	}
+
+	// Reset userns_uid_base back to 0 so unprivileged restore test can also verify in-range
+	// setuid/setgid/sticky preservation (`0o4755`, `0o2755`, `0o1777`) when uid/gid < 65536.
+	if _, err := h.db.DB().ExecContext(ctx, `UPDATE sandboxes SET userns_uid_base = 0 WHERE id = ?`, sb.ID); err != nil {
+		t.Fatal(err)
+	}
+	mw, err := manifest.NewWriter(manifest.WriterConfig{
+		SandboxID:   sb.ID,
+		OwnerID:     sb.OwnerID,
+		Kind:        manifest.ScopeHome,
+		Seq:         30,
+		CreatedAt:   time.Now().UTC(),
+		Sealer:      h.sealer,
+		Compressor:  comp,
+		ManifestKey: manKey,
+		IDKey:       idKey,
+		EmitChunk: func(_ context.Context, chunkID string, sealed []byte, _ chunker.CompressionCodec, _ int) error {
+			return h.blobs.Put(ctx, sb.OwnerID, chunkID, bytes.NewReader(sealed), int64(len(sealed)))
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.WriteEntry(ctx, manifest.Entry{Path: []byte("setgid.bin"), Kind: manifest.KindFile, Mode: 0o2755, UID: 0, GID: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.WriteEntry(ctx, manifest.Entry{Path: []byte("setuid.bin"), Kind: manifest.KindFile, Mode: 0o4755, UID: 1000, GID: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.WriteEntry(ctx, manifest.Entry{Path: []byte("sticky-dir"), Kind: manifest.KindDir, Mode: 0o1777, UID: 1000, GID: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	inRangeRoot, sealedInRange, inRangeID, inRangeSHA, err := mw.Finalize(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.blobs.Put(ctx, sb.OwnerID, inRangeID, bytes.NewReader(sealedInRange), int64(len(sealedInRange))); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().UnixNano()
+	if _, err := h.db.DB().ExecContext(
+		ctx,
+		`INSERT INTO checkpoints (
+			id, sandbox_id, owner_id, seq, scope, kind, label, pinned,
+			manifest_blob_id, manifest_sha256, parent_manifest_hash, tree_summary_hash,
+			base_image_digest, entry_count, bytes_raw, bytes_stored, status, meta_json, created_at, completed_at
+		) VALUES ('ckpt_special_bits', ?, ?, ?, 'home', 'manual', '', 0, ?, ?, '', ?, '', ?, 0, 100, 'completed', '{}', ?, ?)`,
+		sb.ID, sb.OwnerID, inRangeRoot.Seq, inRangeID, inRangeSHA, inRangeRoot.TreeSummaryHash, inRangeRoot.EntryCount, now, now,
+	); err != nil {
+		t.Fatal(err)
+	}
+	rjSpec, err := h.restoreSvc.RestoreAsync(ctx, sb.ID, "ckpt_special_bits", restore.Request{Force: true}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rdSpec := waitJob(t, h.runner, rjSpec.ID)
+	if rdSpec.Status != jobs.StatusCompleted {
+		t.Fatalf("in-range special mode restore failed: %s (%s)", rdSpec.Status, rdSpec.ErrorMsg)
+	}
+	for _, chk := range []struct {
+		rel      string
+		wantBits uint32
+	}{
+		{"setuid.bin", 0o4755},
+		{"setgid.bin", 0o2755},
+		{"sticky-dir", 0o1777},
+	} {
+		st, sErr := os.Stat(filepath.Join(sbDir, "home", chk.rel))
+		if sErr != nil {
+			t.Fatal(sErr)
+		}
+		var unixSt unix.Stat_t
+		if err := unix.Stat(filepath.Join(sbDir, "home", chk.rel), &unixSt); err != nil {
+			t.Fatal(err)
+		}
+		if got := unixSt.Mode & 0o7777; got != chk.wantBits {
+			t.Fatalf("%s mode=%#o (go %v), want %#o", chk.rel, got, st.Mode(), chk.wantBits)
 		}
 	}
 }
@@ -904,13 +994,15 @@ func TestRestoreFaultRecoveryReconcileAndHTTPCLI(t *testing.T) {
 	}
 }
 
-func sealRawHostileRoot(
+func sealRawHostileRootWithIDs(
 	t *testing.T,
 	ctx context.Context,
 	h *restoreHarness,
 	sb *sandbox.Sandbox,
 	manKey, idKey keys.DerivedKey,
 	ckptID, hostilePath string,
+	mode, uid, gid uint32,
+	seq uint64,
 ) string {
 	t.Helper()
 	var buf bytes.Buffer
@@ -918,7 +1010,7 @@ func sealRawHostileRoot(
 	copy(magic[:], "STRM")
 	buf.Write(magic[:])
 	buf.Write([]byte{byte(manifest.FormatVersion)})
-	// Write simple hostile stream manually with bad path so OpenRoot succeeds and ReadEntries decodes -> rejects.
+	// Write simple hostile stream manually bypassing Writer so OpenRoot succeeds and ReadEntries decodes -> rejects.
 	var l [2]byte
 	writeLP := func(s []byte) {
 		l[0] = byte(len(s) >> 8)
@@ -929,10 +1021,15 @@ func sealRawHostileRoot(
 	writeLP([]byte(sb.ID))
 	writeLP([]byte(sb.OwnerID))
 	writeLP([]byte(manifest.ScopeHome))
-	buf.Write([]byte{0, 0, 0, 0, 0, 0, 0, 20})
-	// Entry kind=file + flags=0 + mode + uid + gid + size=0 + mtime=0 + path + target="" + xattrs=0
+	var seqBuf [8]byte
+	binary.BigEndian.PutUint64(seqBuf[:], seq)
+	buf.Write(seqBuf[:])
+	// Entry kind=file(0) + flags(1) + mode(2..6) + uid(6..10) + gid(10..14) + size=0(14..22) + mtime=0(22..30)
 	var fixed [30]byte
 	fixed[0] = byte(manifest.KindFile)
+	binary.BigEndian.PutUint32(fixed[2:6], mode)
+	binary.BigEndian.PutUint32(fixed[6:10], uid)
+	binary.BigEndian.PutUint32(fixed[10:14], gid)
 	buf.Write(fixed[:])
 	writeLP([]byte(hostilePath))
 	writeLP(nil)
@@ -948,7 +1045,7 @@ func sealRawHostileRoot(
 		SandboxID:       sb.ID,
 		OwnerID:         sb.OwnerID,
 		Kind:            manifest.ScopeHome,
-		Seq:             20,
+		Seq:             seq,
 		CreatedAt:       time.Now().UTC(),
 		TreeSummaryHash: hex.EncodeToString(make([]byte, 32)),
 		EntryCount:      1,
@@ -972,8 +1069,8 @@ func sealRawHostileRoot(
 			id, sandbox_id, owner_id, seq, scope, kind, label, pinned,
 			manifest_blob_id, manifest_sha256, parent_manifest_hash, tree_summary_hash,
 			base_image_digest, entry_count, bytes_raw, bytes_stored, status, meta_json, created_at, completed_at
-		) VALUES (?, ?, ?, 20, 'home', 'manual', '', 0, ?, ?, '', ?, '', 1, 0, 100, 'completed', '{}', ?, ?)`,
-		ckptID, sb.ID, sb.OwnerID, rBlobID, rSHA, root.TreeSummaryHash, now, now,
+		) VALUES (?, ?, ?, ?, 'home', 'manual', '', 0, ?, ?, '', ?, '', 1, 0, 100, 'completed', '{}', ?, ?)`,
+		ckptID, sb.ID, sb.OwnerID, seq, rBlobID, rSHA, root.TreeSummaryHash, now, now,
 	); err != nil {
 		t.Fatal(err)
 	}

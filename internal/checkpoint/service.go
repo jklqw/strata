@@ -79,6 +79,7 @@ type Options struct {
 	MaxReadBPS        int64
 	MaxRetries        int
 	RetryBaseDelay    time.Duration
+	UsernsSize        uint32
 	Logger            *slog.Logger
 	FaultHook         func(phase, sandboxID string) error
 }
@@ -104,6 +105,7 @@ type Service struct {
 	maxReadBPS      int64
 	maxRetries      int
 	retryBaseDelay  time.Duration
+	usernsSize      uint32
 	logger          *slog.Logger
 	faultHook       func(phase, sandboxID string) error
 	watermarks      *manifest.WatermarkStore
@@ -204,6 +206,7 @@ func NewService(opts Options) (*Service, error) {
 		maxReadBPS:      opts.MaxReadBPS,
 		maxRetries:      maxRetries,
 		retryBaseDelay:  retryBase,
+		usernsSize:      manifest.NormalizeUsernsSize(opts.UsernsSize),
 		logger:          logger,
 		faultHook:       opts.FaultHook,
 		watermarks:      wm,
@@ -732,6 +735,7 @@ func (s *Service) runScopeCheckpoint(
 		Kind:           scope,
 		SandboxDir:     sbDir,
 		UIDBase:        sb.UsernsUIDBase,
+		NamespaceSize:  s.usernsSize,
 		Mode:           scanMode,
 		Freezer:        s.freezer,
 		ForceRehash:    req.ForceRehash,
@@ -773,6 +777,14 @@ func (s *Service) runScopeCheckpoint(
 				})
 			}
 			return mw.WriteEntry(ctx, entry)
+		},
+		OnAnomaly: func(aCtx context.Context, kind string, _ []byte, detail string) {
+			s.emitEvent(aCtx, events.EventCheckpointAnomaly, sb.OwnerID, sb.ID, jobID, map[string]any{
+				"checkpoint_id": ckptID,
+				"scope":         scope,
+				"anomaly":       kind,
+				"detail":        detail,
+			})
 		},
 	}
 

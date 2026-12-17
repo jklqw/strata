@@ -55,6 +55,7 @@ type materializeRequest struct {
 	targetName   string
 	uidBase      uint32
 	homeUID      uint32
+	usernsSize   uint32
 	maxBytes     int64
 	parallelism  int
 	root         manifest.Root
@@ -164,11 +165,11 @@ func materializeAndSwap(ctx context.Context, req materializeRequest) (materializ
 		return fmt.Errorf("%w", ErrCorrupt)
 	}
 
-	readErr := manifest.ReadEntries(ctx, req.root, req.sealer, req.manKey, req.fetchChunk, func(e manifest.Entry) error {
+	readErr := manifest.ReadEntriesInNamespace(ctx, req.root, req.sealer, req.manKey, req.usernsSize, req.fetchChunk, func(e manifest.Entry) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := manifest.ValidateEntry(&e); err != nil {
+		if err := manifest.ValidateEntryWithNamespace(&e, req.usernsSize); err != nil {
 			return markCorrupt(err)
 		}
 		if hasPrev && bytes.Compare(prevPath, e.Path) >= 0 {
@@ -177,9 +178,6 @@ func materializeAndSwap(ctx context.Context, req materializeRequest) (materializ
 		prevPath = append(prevPath[:0], e.Path...)
 		hasPrev = true
 
-		if e.UID > manifest.MaxContainerUID || e.GID > manifest.MaxContainerUID {
-			return markCorrupt(fmt.Errorf("entry UID/GID exceeds MaxContainerUID"))
-		}
 		if e.Kind == manifest.KindWhiteout && req.scope != manifest.ScopeSystem {
 			return markCorrupt(fmt.Errorf("whiteout disallowed outside system scope"))
 		}
@@ -189,7 +187,11 @@ func materializeAndSwap(ctx context.Context, req materializeRequest) (materializ
 			return markCorrupt(fmt.Errorf("entry traverses non-directory ancestor"))
 		}
 
-		hostUID, hostGID := mapHostUIDs(req.uidBase, e.UID, e.GID)
+		hostUID, hostGID, uErr := mapHostUIDs(req.uidBase, e.UID, e.GID, req.usernsSize)
+		if uErr != nil {
+			return markCorrupt(uErr)
+		}
+		safeMode := manifest.SanitizeModeForIDs(e.Mode, e.UID, e.GID, req.usernsSize)
 
 		switch e.Kind {
 		case manifest.KindDir:
@@ -218,7 +220,7 @@ func materializeAndSwap(ctx context.Context, req materializeRequest) (materializ
 			}
 			dirs = append(dirs, pendingDirMeta{
 				path:    append([]byte(nil), e.Path...),
-				mode:    e.Mode & 0o7777,
+				mode:    safeMode,
 				hostUID: hostUID,
 				hostGID: hostGID,
 				mtimeNs: e.MtimeNs,
@@ -376,7 +378,7 @@ func materializeAndSwap(ctx context.Context, req materializeRequest) (materializ
 	applyTopLevelStageAttrs(stageFD, req)
 
 	// Verify the materialized staging filesystem tree matches expected count, safety, and invariants.
-	diskCount, err := verifyStageRooted(stageFD, req.scope, req.uidBase)
+	diskCount, err := verifyStageRooted(stageFD, req.scope, req.uidBase, req.usernsSize)
 	if err != nil {
 		_ = unix.Close(stageFD)
 		return materializeStats{}, true, markCorrupt(err)
@@ -563,7 +565,7 @@ func materializeRegularFile(
 			return fmt.Errorf("restore: chown %q: %w", string(e.Path), err)
 		}
 	}
-	if err := unix.Fchmod(tmpFD, e.Mode&0o7777); err != nil {
+	if err := unix.Fchmod(tmpFD, manifest.SanitizeModeForIDs(e.Mode, e.UID, e.GID, req.usernsSize)); err != nil {
 		return fmt.Errorf("restore: chmod %q: %w", string(e.Path), err)
 	}
 	if err := unix.Fsync(tmpFD); err != nil {
@@ -799,12 +801,12 @@ func applyDirMetadata(parentFD int, baseName string, dirFD int, d pendingDirMeta
 
 func applyTopLevelStageAttrs(stageFD int, req materializeRequest) {
 	mode := uint32(0o755)
-	owner := int(req.uidBase)
+	owner, _, err := mapHostUIDs(req.uidBase, 0, 0, req.usernsSize)
 	if req.scope == manifest.ScopeHome {
 		mode = 0o750
-		owner = int(req.uidBase + req.homeUID)
+		owner, _, err = mapHostUIDs(req.uidBase, req.homeUID, req.homeUID, req.usernsSize)
 	}
-	if os.Geteuid() == 0 && req.uidBase > 0 {
+	if err == nil && os.Geteuid() == 0 && req.uidBase > 0 {
 		_ = unix.Fchown(stageFD, owner, owner)
 	}
 	_ = unix.Fchmod(stageFD, mode)
@@ -821,7 +823,14 @@ func setMtimeNoFollow(parentFD int, name string, mtimeNs int64) error {
 	return unix.UtimesNanoAt(parentFD, name, ts[:], unix.AT_SYMLINK_NOFOLLOW)
 }
 
-func verifyStageRooted(stageFD int, scope manifest.ScopeKind, uidBase uint32) (uint64, error) {
+func verifyStageRooted(stageFD int, scope manifest.ScopeKind, uidBase, usernsSize uint32) (uint64, error) {
+	nsSize := uint64(manifest.NormalizeUsernsSize(usernsSize))
+	inRange := func(uid, gid uint32) bool {
+		return uint64(uid) >= uint64(uidBase) &&
+			uint64(gid) >= uint64(uidBase) &&
+			uint64(uid) < uint64(uidBase)+nsSize &&
+			uint64(gid) < uint64(uidBase)+nsSize
+	}
 	var count uint64
 	var walk func(dirFD int) error
 	walk = func(dirFD int) error {
@@ -852,7 +861,7 @@ func verifyStageRooted(stageFD int, scope manifest.ScopeKind, uidBase uint32) (u
 			switch st.Mode & unix.S_IFMT {
 			case unix.S_IFDIR:
 				if uidBase > 0 && os.Geteuid() == 0 {
-					if st.Uid < uidBase || st.Gid < uidBase || st.Uid > uidBase+manifest.MaxContainerUID || st.Gid > uidBase+manifest.MaxContainerUID {
+					if !inRange(st.Uid, st.Gid) {
 						return fmt.Errorf("dir owner outside sandbox uid range")
 					}
 				}
@@ -867,7 +876,7 @@ func verifyStageRooted(stageFD int, scope manifest.ScopeKind, uidBase uint32) (u
 				}
 			case unix.S_IFREG, unix.S_IFLNK:
 				if uidBase > 0 && os.Geteuid() == 0 {
-					if st.Uid < uidBase || st.Gid < uidBase || st.Uid > uidBase+manifest.MaxContainerUID || st.Gid > uidBase+manifest.MaxContainerUID {
+					if !inRange(st.Uid, st.Gid) {
 						return fmt.Errorf("entry owner outside sandbox uid range")
 					}
 				}
@@ -970,11 +979,8 @@ func removeChildrenFD(dirFD int) error {
 	return nil
 }
 
-func mapHostUIDs(uidBase, uid, gid uint32) (int, int) {
-	if uidBase == 0 {
-		return int(uid), int(gid)
-	}
-	return int(uidBase + uid), int(uidBase + gid)
+func mapHostUIDs(uidBase, uid, gid, usernsSize uint32) (int, int, error) {
+	return manifest.MapHostIDs(uidBase, uid, gid, usernsSize)
 }
 
 func pathDigest64(p []byte) uint64 {

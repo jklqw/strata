@@ -24,6 +24,7 @@ func newManifestSource(
 	root manifest.Root,
 	sealer *crypto.Sealer,
 	manKey keys.DerivedKey,
+	namespaceSize uint32,
 	fetchChunk func(ctx context.Context, chunkID string) ([]byte, error),
 ) EntrySource {
 	streamCtx, cancel := context.WithCancel(ctx)
@@ -36,7 +37,7 @@ func newManifestSource(
 	go func() {
 		defer s.wg.Done()
 		defer close(s.ch)
-		err := manifest.ReadEntries(streamCtx, root, sealer, manKey, fetchChunk, func(ent manifest.Entry) error {
+		err := manifest.ReadEntriesInNamespace(streamCtx, root, sealer, manKey, namespaceSize, fetchChunk, func(ent manifest.Entry) error {
 			select {
 			case s.ch <- ent:
 				return nil

@@ -55,6 +55,7 @@ type Options struct {
 	OwnerLocker     OwnerLocker
 	Cipher          crypto.CipherID
 	ChunkConfig     chunker.Config
+	UsernsSize      uint32
 	CursorSecret    []byte
 	TopChangesLimit int
 	Logger          *slog.Logger
@@ -72,6 +73,7 @@ type Service struct {
 	fileIndex       *snapshot.FileIndexStore
 	sealer          *crypto.Sealer
 	chunker         *chunker.Chunker
+	usernsSize      uint32
 	cursorSecret    []byte
 	topChangesLimit int
 	logger          *slog.Logger
@@ -143,6 +145,7 @@ func NewService(opts Options) (*Service, error) {
 		fileIndex:       fi,
 		sealer:          sealer,
 		chunker:         ch,
+		usernsSize:      manifest.NormalizeUsernsSize(opts.UsernsSize),
 		cursorSecret:    secret,
 		topChangesLimit: topN,
 		logger:          logger,
@@ -269,10 +272,11 @@ func (s *Service) Diff(ctx context.Context, sandboxID string, req Request) (Resp
 				layerDirs = append(layerDirs, vl.DiffDir)
 			}
 			leftSrc, compareBaseFn, err = newOverlayBaseSource(scanCtx, baseSourceOptions{
-				LayerDirs: layerDirs,
-				Chunker:   s.chunker,
-				IDKey:     idKey,
-				Logger:    s.logger,
+				LayerDirs:     layerDirs,
+				NamespaceSize: s.usernsSize,
+				Chunker:       s.chunker,
+				IDKey:         idKey,
+				Logger:        s.logger,
 			})
 			if err != nil {
 				return Response{}, err
@@ -289,7 +293,7 @@ func (s *Service) Diff(ctx context.Context, sandboxID string, req Request) (Resp
 			consistent = false
 			consistencyNotes = append(consistencyNotes, fmt.Sprintf("source checkpoint %s contains volatile files", cp.id))
 		}
-		leftSrc = newManifestSource(scanCtx, root, s.sealer, manKey, func(fCtx context.Context, chunkID string) ([]byte, error) {
+		leftSrc = newManifestSource(scanCtx, root, s.sealer, manKey, s.usernsSize, func(fCtx context.Context, chunkID string) ([]byte, error) {
 			return s.fetchBlobWithRetry(fCtx, sb.OwnerID, chunkID)
 		})
 	}
@@ -313,16 +317,17 @@ func (s *Service) Diff(ctx context.Context, sandboxID string, req Request) (Resp
 			forceHash = true
 		}
 		rightSrc, liveStatsFn, err = newLiveSource(scanCtx, liveScanOptions{
-			SandboxID:  sb.ID,
-			OwnerID:    sb.OwnerID,
-			SandboxDir: sbDir,
-			Kind:       scope,
-			UIDBase:    sb.UsernsUIDBase,
-			ForceHash:  forceHash,
-			Chunker:    s.chunker,
-			IDKey:      idKey,
-			Index:      idxStore,
-			Logger:     s.logger,
+			SandboxID:     sb.ID,
+			OwnerID:       sb.OwnerID,
+			SandboxDir:    sbDir,
+			Kind:          scope,
+			UIDBase:       sb.UsernsUIDBase,
+			NamespaceSize: s.usernsSize,
+			ForceHash:     forceHash,
+			Chunker:       s.chunker,
+			IDKey:         idKey,
+			Index:         idxStore,
+			Logger:        s.logger,
 		})
 		if err != nil {
 			return Response{}, err
@@ -337,7 +342,7 @@ func (s *Service) Diff(ctx context.Context, sandboxID string, req Request) (Resp
 			consistent = false
 			consistencyNotes = append(consistencyNotes, fmt.Sprintf("target checkpoint %s contains volatile files", cp.id))
 		}
-		rightSrc = newManifestSource(scanCtx, root, s.sealer, manKey, func(fCtx context.Context, chunkID string) ([]byte, error) {
+		rightSrc = newManifestSource(scanCtx, root, s.sealer, manKey, s.usernsSize, func(fCtx context.Context, chunkID string) ([]byte, error) {
 			return s.fetchBlobWithRetry(fCtx, sb.OwnerID, chunkID)
 		})
 	}
@@ -352,6 +357,7 @@ func (s *Service) Diff(ctx context.Context, sandboxID string, req Request) (Resp
 		HasCursor:              hasCursor,
 		Limit:                  norm.Limit,
 		TopN:                   s.topChangesLimit,
+		NamespaceSize:          s.usernsSize,
 		Deadline:               deadline,
 		CompareBaseFileContent: compareBaseFn,
 	})

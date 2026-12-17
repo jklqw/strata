@@ -552,3 +552,12 @@ func TestServiceCheckpointDiffPaginationTamperAndAuth(t *testing.T) {
 	_ = checkpoint.KindManual
 	_ = json.Marshal
 }
+
+func TestMergeRejectsOutOfRangeUID(t *testing.T) {
+	bad := diff.NewSliceSource([]manifest.Entry{
+		{Path: []byte("bad"), Kind: manifest.KindFile, Mode: 0o4755, UID: 65536, Size: 1},
+	})
+	if _, err := diff.Merge(context.Background(), diff.EmptySource{}, bad, diff.MergeOptions{NamespaceSize: 65536}); !errors.Is(err, manifest.ErrInvalidManifest) {
+		t.Fatalf("expected ErrInvalidManifest for out-of-range UID in diff, got %v", err)
+	}
+}

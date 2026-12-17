@@ -609,3 +609,73 @@ func TestScan100kDirectory(t *testing.T) {
 		t.Fatalf("expected %d entries, got %d", dirs+dirs*filesPerDir, stats.Entries)
 	}
 }
+
+func TestScanRejectsOutOfRangeUIDAndPreservesInRangeSetuid(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	suidPath := filepath.Join(env.homeDir, "suid-helper")
+	if err := os.WriteFile(suidPath, []byte("helper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Chmod(suidPath, 0o4755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Out-of-range host UID (< uidBase=200000): scanner MUST emit uid_out_of_range anomaly and skip entry.
+	var anomalies []string
+	var emitted []manifest.Entry
+	statsOut, err := Scan(t.Context(), &ScanRequest{
+		SandboxID:     "sbx_uid_oor",
+		OwnerID:       "u_alice",
+		Kind:          manifest.ScopeHome,
+		SandboxDir:    env.sandboxDir,
+		UIDBase:       200000,
+		NamespaceSize: 65536,
+		Chunker:       env.chunker,
+		Compressor:    env.comp,
+		Sealer:        env.sealer,
+		EncKey:        env.encKey,
+		IDKey:         env.idKey,
+		OnDataChunk:   func(_ context.Context, _ string, _ []byte, _ chunker.CompressionCodec, _ int) error { return nil },
+		OnAnomaly: func(_ context.Context, kind string, relPath []byte, _ string) {
+			anomalies = append(anomalies, kind+":"+string(relPath))
+		},
+		OnEntry: func(_ context.Context, e manifest.Entry) error {
+			emitted = append(emitted, e)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Scan with out-of-range UID failed: %v", err)
+	}
+	if statsOut.Anomalies != 1 || len(anomalies) != 1 || anomalies[0] != "uid_out_of_range:suid-helper" {
+		t.Fatalf("expected 1 uid_out_of_range anomaly, got stats=%d anomalies=%v", statsOut.Anomalies, anomalies)
+	}
+	if len(emitted) != 0 {
+		t.Fatalf("expected out-of-range setuid file to be skipped, got %v", emitted)
+	}
+
+	// 2. When host UID is within NamespaceSize with uidBase=0, setuid 04755 IS preserved.
+	var inRange []manifest.Entry
+	statsIn, err := Scan(t.Context(), &ScanRequest{
+		SandboxID:     "sbx_uid_ok",
+		OwnerID:       "u_alice",
+		Kind:          manifest.ScopeHome,
+		SandboxDir:    env.sandboxDir,
+		UIDBase:       0,
+		NamespaceSize: 65536,
+		SkipSealing:   true,
+		Chunker:       env.chunker,
+		IDKey:         env.idKey,
+		OnEntry: func(_ context.Context, e manifest.Entry) error {
+			inRange = append(inRange, e)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Scan in-range failed: %v", err)
+	}
+	if statsIn.Anomalies != 0 || len(inRange) != 1 || inRange[0].Mode != 0o4755 {
+		t.Fatalf("expected 1 in-range entry with 04755, got anomalies=%d entries=%+v", statsIn.Anomalies, inRange)
+	}
+}

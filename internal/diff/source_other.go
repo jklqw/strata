@@ -13,16 +13,17 @@ import (
 )
 
 type liveScanOptions struct {
-	SandboxID  string
-	OwnerID    string
-	SandboxDir string
-	Kind       manifest.ScopeKind
-	UIDBase    uint32
-	ForceHash  bool
-	Chunker    *chunker.Chunker
-	IDKey      keys.DerivedKey
-	Index      *snapshot.FileIndexStore
-	Logger     *slog.Logger
+	SandboxID     string
+	OwnerID       string
+	SandboxDir    string
+	Kind          manifest.ScopeKind
+	UIDBase       uint32
+	NamespaceSize uint32
+	ForceHash     bool
+	Chunker       *chunker.Chunker
+	IDKey         keys.DerivedKey
+	Index         *snapshot.FileIndexStore
+	Logger        *slog.Logger
 }
 
 type liveStats struct {
@@ -36,11 +37,12 @@ func newLiveSource(_ context.Context, _ liveScanOptions) (EntrySource, func() li
 }
 
 type baseSourceOptions struct {
-	LayerDirs []string
-	Excludes  []string
-	Chunker   *chunker.Chunker
-	IDKey     keys.DerivedKey
-	Logger    *slog.Logger
+	LayerDirs     []string
+	Excludes      []string
+	NamespaceSize uint32
+	Chunker       *chunker.Chunker
+	IDKey         keys.DerivedKey
+	Logger        *slog.Logger
 }
 
 func newOverlayBaseSource(_ context.Context, _ baseSourceOptions) (EntrySource, func(context.Context, *manifest.Entry, *manifest.Entry) (bool, error), error) {

@@ -22,6 +22,7 @@ type materializeRequest struct {
 	targetName   string
 	uidBase      uint32
 	homeUID      uint32
+	usernsSize   uint32
 	maxBytes     int64
 	parallelism  int
 	root         manifest.Root

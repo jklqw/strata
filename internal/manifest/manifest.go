@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -53,8 +54,10 @@ const (
 	MaxTotalChunksPerFile = 262144
 	// MaxManifestChunks caps the number of sealed manifest stream chunks in Root.
 	MaxManifestChunks = 4096
+	// DefaultUsernsSize is the default subordinate UID/GID namespace size per sandbox.
+	DefaultUsernsSize uint32 = 65536
 	// MaxContainerUID is the upper bound for unmapped UIDs/GIDs in a 65,536-ID userns.
-	MaxContainerUID uint32 = 65535
+	MaxContainerUID uint32 = DefaultUsernsSize - 1
 	// MaxFileSizeBytes caps an individual regular file size (64 GiB).
 	MaxFileSizeBytes int64 = 64 * 1024 * 1024 * 1024
 
@@ -303,8 +306,59 @@ func ValidateRelPathBytes(p []byte) error {
 	return nil
 }
 
-// ValidateEntry validates every field, invariant, and safety cap of an Entry.
+// NormalizeUsernsSize returns namespaceSize when > 0, or DefaultUsernsSize (65536).
+func NormalizeUsernsSize(namespaceSize uint32) uint32 {
+	if namespaceSize == 0 {
+		return DefaultUsernsSize
+	}
+	return namespaceSize
+}
+
+// ValidateNamespaceIDs enforces uid < namespaceSize and gid < namespaceSize.
+func ValidateNamespaceIDs(uid, gid, namespaceSize uint32) error {
+	ns := NormalizeUsernsSize(namespaceSize)
+	if uid >= ns || gid >= ns {
+		return fmt.Errorf("%w: unmapped uid/gid (%d:%d) outside userns size %d", ErrInvalidManifest, uid, gid, ns)
+	}
+	return nil
+}
+
+// MapHostIDs safely maps unmapped container IDs into host subordinate IDs using checked
+// uint64 arithmetic, rejecting out-of-namespace IDs, uint32 wrap-around, and (uid_t)-1.
+func MapHostIDs(uidBase, uid, gid, namespaceSize uint32) (int, int, error) {
+	if err := ValidateNamespaceIDs(uid, gid, namespaceSize); err != nil {
+		return 0, 0, err
+	}
+	if uidBase == 0 {
+		return int(uid), int(gid), nil
+	}
+	hUID := uint64(uidBase) + uint64(uid)
+	hGID := uint64(uidBase) + uint64(gid)
+	// Reject >= MaxUint32 both to prevent uint32 wrap-around and Linux chown's (uid_t)-1 no-op sentinel.
+	if hUID >= math.MaxUint32 || hGID >= math.MaxUint32 || hUID > uint64(math.MaxInt) || hGID > uint64(math.MaxInt) {
+		return 0, 0, fmt.Errorf("%w: mapped host uid/gid (%d:%d) overflows uint32 range", ErrInvalidManifest, hUID, hGID)
+	}
+	return int(hUID), int(hGID), nil
+}
+
+// SanitizeModeForIDs preserves setuid/setgid/sticky bits (0o7000) ONLY for entries whose unmapped
+// UID and GID are strictly inside the sandbox user namespace (< namespaceSize). Out-of-range IDs
+// are always rejected hard by validation, and this provides defense-in-depth mode stripping.
+func SanitizeModeForIDs(mode, uid, gid, namespaceSize uint32) uint32 {
+	m := mode & 0o7777
+	if ValidateNamespaceIDs(uid, gid, namespaceSize) != nil {
+		return m & 0o0777
+	}
+	return m
+}
+
+// ValidateEntry validates every field, invariant, and safety cap of an Entry against DefaultUsernsSize.
 func ValidateEntry(e *Entry) error {
+	return ValidateEntryWithNamespace(e, DefaultUsernsSize)
+}
+
+// ValidateEntryWithNamespace validates an Entry enforcing UID/GID < namespaceSize.
+func ValidateEntryWithNamespace(e *Entry, namespaceSize uint32) error {
 	if e == nil {
 		return fmt.Errorf("%w: nil entry", ErrInvalidManifest)
 	}
@@ -314,8 +368,8 @@ func ValidateEntry(e *Entry) error {
 	if e.Mode&^uint32(0o7777) != 0 {
 		return fmt.Errorf("%w: mode %#o contains non-permission bits", ErrInvalidManifest, e.Mode)
 	}
-	if e.UID > MaxContainerUID || e.GID > MaxContainerUID {
-		return fmt.Errorf("%w: unmapped uid/gid (%d:%d) exceeds %d", ErrInvalidManifest, e.UID, e.GID, MaxContainerUID)
+	if err := ValidateNamespaceIDs(e.UID, e.GID, namespaceSize); err != nil {
+		return err
 	}
 	if e.Size < 0 || e.Size > MaxFileSizeBytes {
 		return fmt.Errorf("%w: invalid size %d", ErrInvalidManifest, e.Size)
@@ -815,6 +869,20 @@ func ReadEntries(
 	fetchChunk func(ctx context.Context, chunkID string) ([]byte, error),
 	onEntry func(Entry) error,
 ) error {
+	return ReadEntriesInNamespace(ctx, root, sealer, manifestKey, DefaultUsernsSize, fetchChunk, onEntry)
+}
+
+// ReadEntriesInNamespace behaves like ReadEntries while enforcing uid/gid < namespaceSize.
+func ReadEntriesInNamespace(
+	ctx context.Context,
+	root Root,
+	sealer *crypto.Sealer,
+	manifestKey keys.DerivedKey,
+	namespaceSize uint32,
+	fetchChunk func(ctx context.Context, chunkID string) ([]byte, error),
+	onEntry func(Entry) error,
+) error {
+	nsSize := NormalizeUsernsSize(namespaceSize)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -875,7 +943,7 @@ func ReadEntries(
 			if err != nil {
 				return err
 			}
-			if err := ValidateEntry(&entry); err != nil {
+			if err := ValidateEntryWithNamespace(&entry, nsSize); err != nil {
 				return err
 			}
 			if hasPrev && bytes.Compare(prevPath, entry.Path) >= 0 {

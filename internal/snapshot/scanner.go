@@ -60,6 +60,7 @@ type ScanRequest struct {
 	SandboxDir             string
 	TargetSubdir           string // defaults to "upper" (system) or "home" (home)
 	UIDBase                uint32
+	NamespaceSize          uint32
 	Mode                   ConsistencyMode
 	FreezeTimeout          time.Duration
 	Freezer                Freezer
@@ -137,6 +138,7 @@ func validateScanRequest(req *ScanRequest) ([]string, error) {
 	if req.FreezeTimeout <= 0 {
 		req.FreezeTimeout = defaultFreezeTimeout
 	}
+	req.NamespaceSize = manifest.NormalizeUsernsSize(req.NamespaceSize)
 	if req.MaxEntries <= 0 {
 		req.MaxEntries = manifest.MaxEntriesPerManifest
 	}

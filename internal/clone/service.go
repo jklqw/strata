@@ -899,15 +899,25 @@ func (s *Service) resealScope(
 		return preparedScopeClone{}, err
 	}
 
-	err = manifest.ReadEntries(
+	var nsSize uint32
+	if s.cfg != nil {
+		nsSize = s.cfg.Userns.Pool.Size
+	}
+	nsSize = manifest.NormalizeUsernsSize(nsSize)
+
+	err = manifest.ReadEntriesInNamespace(
 		ctx,
 		srcRoot,
 		s.sealer,
 		manKey,
+		nsSize,
 		func(ctx context.Context, chunkID string) ([]byte, error) {
 			return readBlobBounded(ctx, s.blobs, ownerID, chunkID, manifest.MaxManifestChunkPlaintext+4096)
 		},
 		func(e manifest.Entry) error {
+			if err := manifest.ValidateNamespaceIDs(e.UID, e.GID, nsSize); err != nil {
+				return err
+			}
 			for _, ex := range e.Extents {
 				if ex.Kind != manifest.ExtentData {
 					continue

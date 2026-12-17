@@ -27,16 +27,17 @@ import (
 )
 
 type liveScanOptions struct {
-	SandboxID  string
-	OwnerID    string
-	SandboxDir string
-	Kind       manifest.ScopeKind
-	UIDBase    uint32
-	ForceHash  bool
-	Chunker    *chunker.Chunker
-	IDKey      keys.DerivedKey
-	Index      *snapshot.FileIndexStore
-	Logger     *slog.Logger
+	SandboxID     string
+	OwnerID       string
+	SandboxDir    string
+	Kind          manifest.ScopeKind
+	UIDBase       uint32
+	NamespaceSize uint32
+	ForceHash     bool
+	Chunker       *chunker.Chunker
+	IDKey         keys.DerivedKey
+	Index         *snapshot.FileIndexStore
+	Logger        *slog.Logger
 }
 
 type liveStats struct {
@@ -69,18 +70,19 @@ func newLiveSource(ctx context.Context, opts liveScanOptions) (EntrySource, func
 	}
 
 	req := &snapshot.ScanRequest{
-		SandboxID:   opts.SandboxID,
-		OwnerID:     opts.OwnerID,
-		Kind:        opts.Kind,
-		SandboxDir:  opts.SandboxDir,
-		UIDBase:     opts.UIDBase,
-		Mode:        snapshot.ModeBestEffort,
-		ForceRehash: opts.ForceHash,
-		SkipSealing: true,
-		Chunker:     opts.Chunker,
-		IDKey:       opts.IDKey,
-		Index:       opts.Index,
-		Logger:      opts.Logger,
+		SandboxID:     opts.SandboxID,
+		OwnerID:       opts.OwnerID,
+		Kind:          opts.Kind,
+		SandboxDir:    opts.SandboxDir,
+		UIDBase:       opts.UIDBase,
+		NamespaceSize: opts.NamespaceSize,
+		Mode:          snapshot.ModeBestEffort,
+		ForceRehash:   opts.ForceHash,
+		SkipSealing:   true,
+		Chunker:       opts.Chunker,
+		IDKey:         opts.IDKey,
+		Index:         opts.Index,
+		Logger:        opts.Logger,
 		OnEntry: func(c context.Context, ent manifest.Entry) error {
 			select {
 			case s.ch <- ent:
@@ -142,11 +144,12 @@ func (s *liveStreamSource) Close() error {
 }
 
 type baseSourceOptions struct {
-	LayerDirs []string
-	Excludes  []string
-	Chunker   *chunker.Chunker
-	IDKey     keys.DerivedKey
-	Logger    *slog.Logger
+	LayerDirs     []string
+	Excludes      []string
+	NamespaceSize uint32
+	Chunker       *chunker.Chunker
+	IDKey         keys.DerivedKey
+	Logger        *slog.Logger
 }
 
 type opaqueLayerPrefix struct {
@@ -181,7 +184,7 @@ func newOverlayBaseSource(
 		}
 	}
 	for _, dir := range opts.LayerDirs {
-		w, err := newLayerDirWalker(dir, opts.Logger)
+		w, err := newLayerDirWalker(dir, opts.NamespaceSize, opts.Logger)
 		if err != nil {
 			cleanup()
 			return nil, nil, err
@@ -499,11 +502,12 @@ type layerFrame struct {
 
 type layerDirWalker struct {
 	rootFD int
+	nsSize uint32
 	stack  []*layerFrame
 	logger *slog.Logger
 }
 
-func newLayerDirWalker(dir string, logger *slog.Logger) (*layerDirWalker, error) {
+func newLayerDirWalker(dir string, nsSize uint32, logger *slog.Logger) (*layerDirWalker, error) {
 	rootFD, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, fmt.Errorf("diff: open layer dir %q: %w", dir, err)
@@ -515,6 +519,7 @@ func newLayerDirWalker(dir string, logger *slog.Logger) (*layerDirWalker, error)
 	}
 	return &layerDirWalker{
 		rootFD: rootFD,
+		nsSize: manifest.NormalizeUsernsSize(nsSize),
 		stack: []*layerFrame{
 			{
 				dirFD: rootFD,
@@ -609,7 +614,7 @@ func (w *layerDirWalker) next() (manifest.Entry, bool, error) {
 				_ = unix.Close(childFD)
 				continue
 			}
-			ent, ok := buildBaseEntry(childFD, manifest.KindDir, relPath, &fst, nil)
+			ent, ok := buildBaseEntry(childFD, manifest.KindDir, relPath, &fst, nil, w.nsSize)
 			if !ok {
 				_ = unix.Close(childFD)
 				continue
@@ -636,7 +641,7 @@ func (w *layerDirWalker) next() (manifest.Entry, bool, error) {
 				}
 				return manifest.Entry{}, false, fmt.Errorf("diff: readlink base %q: %w", relPath, err)
 			}
-			ent, ok := buildBaseEntry(-1, manifest.KindSymlink, relPath, &st, target)
+			ent, ok := buildBaseEntry(-1, manifest.KindSymlink, relPath, &st, target, w.nsSize)
 			if !ok {
 				continue
 			}
@@ -669,7 +674,7 @@ func (w *layerDirWalker) next() (manifest.Entry, bool, error) {
 			} else {
 				fst = st
 			}
-			ent, ok := buildBaseEntry(xfd, manifest.KindFile, relPath, &fst, nil)
+			ent, ok := buildBaseEntry(xfd, manifest.KindFile, relPath, &fst, nil, w.nsSize)
 			if xfd >= 0 {
 				_ = unix.Close(xfd)
 			}
@@ -700,8 +705,8 @@ func (w *layerDirWalker) pushDir(sub pendingLayerDir) error {
 	return nil
 }
 
-func buildBaseEntry(fd int, kind manifest.EntryKind, relPath []byte, st *unix.Stat_t, target []byte) (manifest.Entry, bool) {
-	if st.Uid > manifest.MaxContainerUID || st.Gid > manifest.MaxContainerUID {
+func buildBaseEntry(fd int, kind manifest.EntryKind, relPath []byte, st *unix.Stat_t, target []byte, nsSize uint32) (manifest.Entry, bool) {
+	if manifest.ValidateNamespaceIDs(st.Uid, st.Gid, nsSize) != nil {
 		return manifest.Entry{}, false
 	}
 	var xattrs []manifest.Xattr
@@ -711,7 +716,7 @@ func buildBaseEntry(fd int, kind manifest.EntryKind, relPath []byte, st *unix.St
 			xattrs, opaque, _ = manifest.FilterScanXattrs(kind, rawX)
 		}
 	}
-	mode := st.Mode & 0o7777
+	mode := manifest.SanitizeModeForIDs(st.Mode, st.Uid, st.Gid, nsSize)
 	if kind == manifest.KindSymlink {
 		mode = 0o777
 	}

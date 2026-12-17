@@ -65,6 +65,7 @@ type Options struct {
 	Parallelism     int
 	MaxRetries      int
 	RetryBaseDelay  time.Duration
+	UsernsSize      uint32
 	Logger          *slog.Logger
 	FaultHook       func(phase, sandboxID string) error
 }
@@ -87,6 +88,7 @@ type Service struct {
 	parallelism     int
 	maxRetries      int
 	retryBaseDelay  time.Duration
+	usernsSize      uint32
 	logger          *slog.Logger
 	faultHook       func(phase, sandboxID string) error
 
@@ -174,6 +176,7 @@ func NewService(opts Options) (*Service, error) {
 		parallelism:     parallelism,
 		maxRetries:      maxRetries,
 		retryBaseDelay:  retryBase,
+		usernsSize:      manifest.NormalizeUsernsSize(opts.UsernsSize),
 		logger:          logger,
 		faultHook:       opts.FaultHook,
 		sb:              make(map[string]*sync.Mutex),
@@ -662,6 +665,7 @@ func (s *Service) executeRestore(ctx context.Context, payload restorePayload, re
 		targetName:   targetName,
 		uidBase:      sb.UsernsUIDBase,
 		homeUID:      sb.UID,
+		usernsSize:   s.usernsSize,
 		maxBytes:     maxBytes,
 		parallelism:  s.parallelism,
 		root:         root,

@@ -68,6 +68,7 @@ type MergeOptions struct {
 	HasCursor              bool
 	Limit                  int
 	TopN                   int
+	NamespaceSize          uint32
 	Deadline               time.Time
 	CompareBaseFileContent func(ctx context.Context, leftBase, rightUpper *manifest.Entry) (bool, error)
 }
@@ -121,6 +122,9 @@ func Merge(ctx context.Context, left, right EntrySource, opts MergeOptions) (Mer
 			curL = manifest.Entry{}
 			return nil
 		}
+		if err := manifest.ValidateNamespaceIDs(ent.UID, ent.GID, opts.NamespaceSize); err != nil {
+			return err
+		}
 		if hasPrevL && bytes.Compare(prevL, ent.Path) >= 0 {
 			return fmt.Errorf("%w: left stream not strictly sorted at %x", manifest.ErrInvalidManifest, ent.Path)
 		}
@@ -140,6 +144,9 @@ func Merge(ctx context.Context, left, right EntrySource, opts MergeOptions) (Mer
 			hasR = false
 			curR = manifest.Entry{}
 			return nil
+		}
+		if err := manifest.ValidateNamespaceIDs(ent.UID, ent.GID, opts.NamespaceSize); err != nil {
+			return err
 		}
 		if hasPrR && bytes.Compare(prevR, ent.Path) >= 0 {
 			return fmt.Errorf("%w: right stream not strictly sorted at %x", manifest.ErrInvalidManifest, ent.Path)

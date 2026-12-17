@@ -897,9 +897,10 @@ func (s *scanState) buildEntryMeta(
 	st *unix.Stat_t,
 	target []byte,
 ) (manifest.Entry, bool) {
-	uid, gid, ok := unmapUIDGID(st.Uid, st.Gid, s.req.UIDBase)
+	uid, gid, ok := unmapUIDGID(st.Uid, st.Gid, s.req.UIDBase, s.req.NamespaceSize)
 	if !ok {
-		s.recordAnomaly(ctx, "uid_out_of_range", relPath, fmt.Sprintf("host uid:gid %d:%d outside uid_base=%d..%d", st.Uid, st.Gid, s.req.UIDBase, s.req.UIDBase+manifest.MaxContainerUID))
+		nsSize := manifest.NormalizeUsernsSize(s.req.NamespaceSize)
+		s.recordAnomaly(ctx, "uid_out_of_range", relPath, fmt.Sprintf("host uid:gid %d:%d outside uid_base=%d..%d", st.Uid, st.Gid, uint64(s.req.UIDBase), uint64(s.req.UIDBase)+uint64(nsSize)-1))
 		return manifest.Entry{}, false
 	}
 
@@ -921,7 +922,7 @@ func (s *scanState) buildEntryMeta(
 		}
 	}
 
-	mode := st.Mode & 0o7777
+	mode := manifest.SanitizeModeForIDs(st.Mode, uid, gid, s.req.NamespaceSize)
 	if kind == manifest.KindSymlink {
 		mode = 0o777
 	}
@@ -956,9 +957,10 @@ func (s *scanState) recordAnomaly(ctx context.Context, kind string, relPath []by
 	}
 }
 
-func unmapUIDGID(hostUID, hostGID, uidBase uint32) (uint32, uint32, bool) {
+func unmapUIDGID(hostUID, hostGID, uidBase, namespaceSize uint32) (uint32, uint32, bool) {
+	nsSize := uint64(manifest.NormalizeUsernsSize(namespaceSize))
 	if uidBase == 0 {
-		if hostUID > manifest.MaxContainerUID || hostGID > manifest.MaxContainerUID {
+		if uint64(hostUID) >= nsSize || uint64(hostGID) >= nsSize {
 			return 0, 0, false
 		}
 		return hostUID, hostGID, true
@@ -966,12 +968,12 @@ func unmapUIDGID(hostUID, hostGID, uidBase uint32) (uint32, uint32, bool) {
 	if hostUID < uidBase || hostGID < uidBase {
 		return 0, 0, false
 	}
-	u := hostUID - uidBase
-	g := hostGID - uidBase
-	if u > manifest.MaxContainerUID || g > manifest.MaxContainerUID {
+	u := uint64(hostUID) - uint64(uidBase)
+	g := uint64(hostGID) - uint64(uidBase)
+	if u >= nsSize || g >= nsSize || u > uint64(math.MaxUint32) || g > uint64(math.MaxUint32) {
 		return 0, 0, false
 	}
-	return u, g, true
+	return uint32(u), uint32(g), true
 }
 
 func readSortedDirNames(dirFD int) ([]string, error) {

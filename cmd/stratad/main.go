@@ -277,6 +277,7 @@ func run(args []string) error {
 		},
 		ZstdLevel:   cfg.Checkpoint.ZstdLevel,
 		Parallelism: cfg.Checkpoint.Parallelism,
+		UsernsSize:  cfg.Userns.Pool.Size,
 		Logger:      logger,
 	})
 	if err != nil {
@@ -299,6 +300,7 @@ func run(args []string) error {
 		Runner:          runner,
 		Cipher:          cipherID,
 		Parallelism:     cfg.Checkpoint.Parallelism,
+		UsernsSize:      cfg.Userns.Pool.Size,
 		Logger:          logger,
 	})
 	if err != nil {
@@ -456,7 +458,8 @@ func run(args []string) error {
 			AvgSize: cfg.Chunk.Avg,
 			MaxSize: cfg.Chunk.Max,
 		},
-		Logger: logger,
+		UsernsSize: cfg.Userns.Pool.Size,
+		Logger:     logger,
 	})
 	if err != nil {
 		return fmt.Errorf("init diff service: %w", err)

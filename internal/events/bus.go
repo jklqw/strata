@@ -28,6 +28,7 @@ const (
 	EventCheckpointCompleted    = "checkpoint.completed"
 	EventCheckpointFailed       = "checkpoint.failed"
 	EventCheckpointCorrupt      = "checkpoint.corrupt"
+	EventCheckpointAnomaly      = "checkpoint.anomaly"
 	EventCheckpointDeleted      = "checkpoint.deleted"
 	EventCheckpointPruneBlocked = "checkpoint.prune_blocked"
 	EventGCStarted              = "gc.started"

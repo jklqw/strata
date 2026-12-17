@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -266,6 +267,8 @@ func TestHostileManifestCorpusAndTamperCrossTenant(t *testing.T) {
 		{"empty_segment", Entry{Path: []byte("etc//passwd"), Kind: KindFile, Mode: 0o644}},
 		{"nul_path", Entry{Path: []byte("etc/pass\x00wd"), Kind: KindFile, Mode: 0o644}},
 		{"uid_overflow", Entry{Path: []byte("a"), Kind: KindFile, Mode: 0o644, UID: 65536}},
+		{"gid_overflow", Entry{Path: []byte("a"), Kind: KindFile, Mode: 0o644, GID: 65536}},
+		{"uid_uint32_wrap", Entry{Path: []byte("a"), Kind: KindFile, Mode: 0o4755, UID: math.MaxUint32 - 200000 + 1, GID: 0}},
 		{"whiteout_uid_nonzero", Entry{Path: []byte("a"), Kind: KindWhiteout, UID: 1000}},
 		{"disallowed_xattr_cap", Entry{Path: []byte("a"), Kind: KindFile, Mode: 0o644, Xattrs: []Xattr{{Name: "security.capability", Value: []byte{1}}}}},
 		{"disallowed_xattr_selinux", Entry{Path: []byte("a"), Kind: KindFile, Mode: 0o644, Xattrs: []Xattr{{Name: "security.selinux", Value: []byte("x")}}}},
@@ -590,6 +593,53 @@ func FuzzDecodeManifest(f *testing.F) {
 			_ = ValidateEntry(&e)
 		}
 	})
+}
+
+func TestNamespaceBoundsCheckedArithmeticAndSetuidPolicy(t *testing.T) {
+	t.Parallel()
+
+	const uidBase uint32 = 200000
+	wrapUID := uint32(uint64(1<<32) - uint64(uidBase)) // 2^32 - uidBase
+
+	// Checked uint64 arithmetic rejects uint32 wrap-around and out-of-namespace IDs.
+	for _, tc := range []struct {
+		name               string
+		base, uid, gid, ns uint32
+	}{
+		{"wrap_to_host_root", uidBase, wrapUID, 0, 65536},
+		{"gid_65536", uidBase, 0, 65536, 65536},
+		{"uid_65536", uidBase, 65536, 0, 65536},
+		{"custom_ns_boundary", uidBase, 1024, 0, 1024},
+		{"uint32_max_minus_1_and_invalid_uid", math.MaxUint32 - 10, 10, 0, 65536},
+		{"uint32_overflow", math.MaxUint32 - 10, 20, 0, 65536},
+	} {
+		if _, _, err := MapHostIDs(tc.base, tc.uid, tc.gid, tc.ns); !errors.Is(err, ErrInvalidManifest) {
+			t.Errorf("%s: expected ErrInvalidManifest, got %v", tc.name, err)
+		}
+	}
+
+	// Valid in-range mapping succeeds.
+	hu, hg, err := MapHostIDs(uidBase, 1000, 65535, 65536)
+	if err != nil || hu != 201000 || hg != 265535 {
+		t.Fatalf("valid MapHostIDs = (%d, %d, %v), want (201000, 265535, nil)", hu, hg, err)
+	}
+
+	// Setuid/setgid/sticky policy: preserved only for validated in-namespace IDs, stripped otherwise.
+	if got := SanitizeModeForIDs(0o4755, 0, 0, 65536); got != 0o4755 {
+		t.Fatalf("in-range setuid mode = %#o, want 04755", got)
+	}
+	if got := SanitizeModeForIDs(0o2755, 65535, 65535, 65536); got != 0o2755 {
+		t.Fatalf("in-range max uid setgid mode = %#o, want 02755", got)
+	}
+	if got := SanitizeModeForIDs(0o1777, 1000, 1000, 65536); got != 0o1777 {
+		t.Fatalf("in-range sticky mode = %#o, want 01777", got)
+	}
+	if got := SanitizeModeForIDs(0o4755, wrapUID, 0, 65536); got != 0o0755 {
+		t.Fatalf("out-of-range wrap uid mode = %#o, want 0755 (special bits stripped)", got)
+	}
+	if got := SanitizeModeForIDs(0o2755, 0, 65536, 65536); got != 0o0755 {
+		t.Fatalf("out-of-range gid mode = %#o, want 0755 (special bits stripped)", got)
+	}
 }
 
 func writeTestFile(path string, data []byte, mode os.FileMode) error {
