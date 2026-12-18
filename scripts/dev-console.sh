@@ -55,21 +55,22 @@ echo "[3/3] Starting dev stratad + strata-console inside strata-dev..."
 
   CFG_FILE="$STATE_DIR/config.yaml"
   cat > "$CFG_FILE" <<EOF
-server:
-  unix_socket: $RUN_DIR/strata.sock
-  socket_mode: "0660"
 data_dir: $STATE_DIR/data
+listen:
+  unix: $RUN_DIR/strata.sock
 runtime:
   driver: crun
+  root: $RUN_DIR/runtime
 quota:
   mode: xfs-prjquota
   proj_id_base: 40000
-checkpoint:
-  blobstore:
-    type: localfs
-    local_dir: $STATE_DIR/blobs
-  keys:
-    provider: local
+blobstore:
+  type: localfs
+  localfs:
+    path: $STATE_DIR/blobs
+keys:
+  type: local
+  local:
     master_key_file: $KEY_FILE
 EOF
 
