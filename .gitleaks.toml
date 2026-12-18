@@ -12,3 +12,10 @@ regexTarget = "line"
 regexes = [
   '''^\s*"(?:vector_material_hex|nonce_hex|plaintext_hex|aad_hex|blob_hex)":\s*"[0-9a-f]*"(?:,)?\s*$''',
 ]
+
+[[allowlists]]
+description = "Pinned minified @xterm/xterm@6.0.0 bundle (SHA-256 verified by TestVendoredAssetsChecksums)"
+condition = "AND"
+paths = [
+  '''^cmd/strata-console/static/vendor/xterm\.js$''',
+]

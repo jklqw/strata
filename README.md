@@ -2,7 +2,17 @@
 
 **Strata** is a single-host Linux sandbox engine that creates many persistent Ubuntu sandboxes from one shared, read-only base image, stores per-sandbox system diffs and `/home/<username>` directories separately, enforces per-sandbox resource limits, reports per-sandbox usage, and backs up state as encrypted, deduplicated checkpoints in a pluggable `BlobStore`.
 
-> **Status:** Active development (Phase S3 — sandbox runtime). See [`docs/runtime.md`](docs/runtime.md), [`docs/cli.md`](docs/cli.md), and [`.agent/memory/PROGRESS.md`](.agent/memory/PROGRESS.md) for current progress.
+> **Status:** Active development (Phase S4 — checkpoints & encryption). See [`docs/runtime.md`](docs/runtime.md), [`docs/checkpoints.md`](docs/checkpoints.md), [`docs/cli.md`](docs/cli.md), and [`.agent/memory/PROGRESS.md`](.agent/memory/PROGRESS.md) for current progress.
+
+## Try It (Local Web Test Console — Dev/Test Only)
+
+To exercise sandboxes, terminal, Home API files, checkpoints, diff, evict/hydrate, clone, and GC in a browser against the `strata-dev` VM:
+
+```bash
+./scripts/dev-console.sh
+```
+
+Open the printed `http://127.0.0.1:8088/login?token=...` URL (stop with `./scripts/dev-console.sh stop`). See [`docs/console.md`](docs/console.md) for the security model and 15-minute walkthrough checklist. Never expose the console beyond localhost.
 
 ## Architecture Overview
 

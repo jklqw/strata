@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Strata Test Console — Login</title>
+  <link rel="stylesheet" href="/static/console.css">
+</head>
+<body class="login-body">
+  <main class="login-card">
+    <div class="brand-row">
+      <span class="brand-mark" aria-hidden="true">S</span>
+      <div>
+        <h1>Strata Test Console</h1>
+        <p class="muted">Dev/Test Tool · Loopback Only · {{.Version}}</p>
+      </div>
+    </div>
+    <p class="warn-banner">
+      Local developer console only. Never expose this port beyond localhost.
+    </p>
+    {{if .Error}}
+      <div class="alert alert-error" role="alert">{{.Error}}</div>
+    {{end}}
+    <form method="post" action="/login" class="stack">
+      <label for="token">One-time startup token</label>
+      <input id="token" name="token" type="password" autocomplete="off" required autofocus placeholder="Paste the 64-hex token printed at startup">
+      <button type="submit" class="btn btn-primary">Sign In</button>
+    </form>
+    <p class="muted small">
+      The token is printed to the terminal and saved to a mode-0600 file at startup. It is exchanged once for an HttpOnly, SameSite=Strict session cookie.
+    </p>
+  </main>
+</body>
+</html>

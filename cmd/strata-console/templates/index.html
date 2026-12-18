@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{.CSRFToken}}">
+  <meta name="daemon-endpoint" content="{{.Daemon}}">
+  <meta name="console-version" content="{{.Version}}">
+  <title>Strata Test Console</title>
+  <link rel="stylesheet" href="/static/vendor/xterm.css">
+  <link rel="stylesheet" href="/static/console.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar" aria-label="Primary navigation">
+      <div class="sidebar-brand">
+        <span class="brand-mark" aria-hidden="true">S</span>
+        <div>
+          <div class="brand-name">Strata Console</div>
+          <div class="brand-sub">DEV/TEST · {{.Version}}</div>
+        </div>
+      </div>
+      <nav class="nav-list">
+        <button type="button" class="nav-btn active" data-view="dashboard">Dashboard</button>
+        <button type="button" class="nav-btn" data-view="images">Images &amp; Layers</button>
+        <button type="button" class="nav-btn" data-view="jobs">Jobs</button>
+        <button type="button" class="nav-btn" data-view="gc">GC &amp; Blobs</button>
+        <button type="button" class="nav-btn" data-view="usage">Owners Usage</button>
+        <button type="button" class="nav-btn" data-view="doctor">Doctor</button>
+        <button type="button" class="nav-btn" data-view="about">About</button>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="pill pill-warn">Never expose beyond localhost</div>
+        <button type="button" id="btn-logout" class="btn btn-ghost btn-sm">Sign Out</button>
+      </div>
+    </aside>
+
+    <div class="main-col">
+      <header class="topbar">
+        <div id="topbar-title" class="topbar-title">Dashboard</div>
+        <div class="topbar-actions">
+          <span id="sse-indicator" class="status-dot dot-off" title="Event stream status"></span>
+          <span id="sse-label" class="muted small">Events: connecting</span>
+          <button type="button" id="btn-refresh" class="btn btn-sm">Refresh</button>
+          <button type="button" id="btn-new-sandbox" class="btn btn-primary btn-sm">+ Create Sandbox</button>
+        </div>
+      </header>
+      <main id="app-root" class="content" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+  <div id="modal-root" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div id="modal-card" class="modal-card"></div>
+  </div>
+
+  <script src="/static/vendor/xterm.js"></script>
+  <script src="/static/vendor/addon-fit.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

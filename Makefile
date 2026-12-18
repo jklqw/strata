@@ -10,9 +10,9 @@ BIN_DIR ?= bin
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-CMDS := stratad strata strata-init
+CMDS := stratad strata strata-init strata-console
 
-.PHONY: help fmt lint lint-integration test itest build clean vuln secrets verify-vectors hooks vm-up vm-test vm-shell vm-down
+.PHONY: help fmt lint lint-integration test itest build console clean vuln secrets verify-vectors hooks vm-up vm-test vm-shell vm-down
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} /^[a-zA-Z0-9_-]+:.*?##/ { printf "  %-14s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -39,7 +39,7 @@ itest: ## Run gated integration tests (requires root/Linux VM and STRATA_ITEST=1
 	fi
 	STRATA_ITEST=1 $(GO) test -v -p 1 -timeout=60m -tags=integration ./...
 
-build: ## Build stratad, strata, and strata-init binaries
+build: ## Build stratad, strata, strata-init, and strata-console binaries
 	@mkdir -p $(BIN_DIR)
 	@for cmd in $(CMDS); do \
 		echo "Building $$cmd..."; \
@@ -49,6 +49,10 @@ build: ## Build stratad, strata, and strata-init binaries
 			$(GO) build -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$$cmd ./cmd/$$cmd; \
 		fi; \
 	done
+
+console: ## Build strata-console binary only
+	@mkdir -p $(BIN_DIR)
+	$(GO) build -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/strata-console ./cmd/strata-console
 
 vuln: ## Run govulncheck
 	$(GOVULNCHECK) ./...
