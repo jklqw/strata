@@ -67,6 +67,11 @@ See [`config.example.yaml`](../config.example.yaml) for a complete, validated te
 ## Related Documentation
 
 - [`docs/runtime.md`](runtime.md) — runtime drivers, rootfs/userns, cgroups v2, disk quotas, exec/PTY, logs.
+- [`docs/checkpoints.md`](checkpoints.md) — checkpoints, restore, retention, clone, streaming diff, and experimental rebase.
+- [`docs/encryption.md`](encryption.md) — key hierarchy, `STRB v2` envelope, AAD, key rotation, rollback protection, threat model.
+- [`docs/gc.md`](gc.md) — two-pass tombstone mark-and-sweep GC, provenance safety, sanity brakes, usage tracking.
+- [`docs/eviction.md`](eviction.md) — warm↔cold eviction, F1 post-trash verification, lock order, cold-to-warm hydration.
+- [`docs/hearth-contract.md`](hearth-contract.md) — Hearth Appendix A.1–A.3 BlobStore, KeyProvider, and webhook contracts.
 - [`docs/security.md`](security.md) — sandbox isolation model, seccomp/capabilities, verification matrix, known limits.
 - [`docs/networking.md`](networking.md) — pure-L3 veth/nft/tc topology, DNS, port discovery & tunnels.
 - [`docs/home-api.md`](home-api.md) — `openat2`-confined Home API endpoints and invariants.

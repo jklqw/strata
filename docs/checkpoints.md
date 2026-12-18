@@ -2,6 +2,36 @@
 
 Strata captures per-sandbox **System Diff** (`upper/`, separated into `scope=system`) and **Home** (`/home/<username>`, `scope=home`) as content-defined-chunked, `zstd`-compressed, AEAD-encrypted blobs (`XChaCha20-Poly1305` default or `AES-256-GCM`) with per-owner key isolation (`ADR-0007`) and lossless raw byte manifests (`ADR-0014`).
 
+Related guides:
+- [`docs/encryption.md`](encryption.md) — Key hierarchy, `STRB v2` & AAD, key rotation, rollback protection, threat model.
+- [`docs/gc.md`](gc.md) — Two-pass tombstone GC, provenance tracking, `unknown_blobs` safety, sanity brakes, usage accounting.
+- [`docs/eviction.md`](eviction.md) — Warm↔cold eviction, F1 post-trash verification, lock order, auto-hydrate on start.
+- [`docs/chunker.md`](chunker.md) — Normalized FastCDC chunking & `zstd` incompressibility bypass.
+
+## Checkpoint & Restore Lifecycle
+
+- **Create (`POST /v1/sandboxes/{id}/checkpoints`, `strata checkpoint create`):**
+  - Scopes: `system` (`upper/`), `home` (`/home/<username>`), or `both`.
+  - Modes: `consistent` (freezes running sandbox via cgroup v2 `cgroup.freeze` while scanning metadata with `always-thaw` guarantee, or direct stopped scan) and `live` (`ModeBestEffort`, 3-retry volatile file tolerance).
+  - Resumable two-phase commit (`S055`): tracks in-progress uploads in `checkpoint_runs` & `inflight_run_chunks`, deduplicates unchanged files against `snapshot_file_index` + existing blobs via batched `BlobStore.Check`, re-verifies every referenced chunk exists before atomically committing `manifest_watermarks`, `checkpoints`, `chunk_refs`, `chunks`, and `owner_gc_state.generation` in SQLite.
+- **Inspect & Package Manifest (`GET /v1/sandboxes/{id}/checkpoints/{cid}`, `strata checkpoint inspect`):** Returns seq, hashes, chunk counts/sizes, and (for `system`) the untrusted-safe encrypted `PackageManifest`.
+- **Restore (`POST /v1/sandboxes/{id}/checkpoints/{cid}:restore`, `strata checkpoint restore`):**
+  - Supported for `stopped` (warm) or `cold` sandboxes (`S056`, `ADR-0015`).
+  - Fetches & authenticates manifest root + chunks (resolving historical `key_version` from blob header `key_id`), verifies monotonic rollback/fork rules, materializes into a same-filesystem `projid=0` `.restore-stage-*` tree via `openat2(RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS)` (avoiding `disk_mb * 0.5` XFS quota exhaustion on overwrite), atomically swaps via `renameat2(RENAME_EXCHANGE)`, drops old tree, enforces `proj_id`, clears `snapshot_file_index`, and advances/audits `manifest_watermarks`. Crash `Reconcile` resumes or removes staging dirs without leaving partial trees.
+
+## Retention Policy, Pinning & Deletion (`S057`)
+
+- Per-sandbox `checkpoint_policy` (`PATCH /v1/sandboxes/{id}`, defaults from `checkpoint.{keep_last_auto,keep_daily,keep_weekly}`): keeps newest N auto checkpoints plus optional daily/weekly auto checkpoints.
+- **Safety floors:** Always keeps at least the **2 newest completed checkpoints** per `(sandbox_id, scope)` regardless of policy; manual, labeled, pinned (`strata checkpoint pin|unpin|label`), active-job (`restore_runs`/`checkpoint_runs`/`jobs`), and dependency-referenced (`checkpoint_references`) checkpoints are never auto-pruned.
+- **Verify-before-prune:** Auto-pruning verifies that the newest remaining checkpoint in each scope is actually restorable (`OpenRoot` + `BlobStore.Check`) before deleting older metadata; if verification fails, pruning aborts with an event.
+- **Crash-safe metadata deletion (`DELETE .../{cid}`, `strata checkpoint rm`):** Marks `deleting`, deletes `chunk_refs` + `checkpoints`, writes a `checkpoint.delete` audit row (`manual|policy`), and leaves `BlobStore` blobs untouched (reclaimed later by `S058` GC). Watermarks are never lowered. Pinned/labeled manual deletion requires `?force=true` (`--force`).
+
+## Same-Owner Clone (`POST /v1/sandboxes/{id}:clone`, `strata clone`, `ADR-0016`)
+
+- Clones a sandbox (same `owner_id` only; cross-owner returns `403 Forbidden`) by streaming & validating source manifests and **re-sealing** only the manifest root & chunks into a new cold sandbox (`sandbox_id` updated, `seq = 1`, empty `parent_manifest_hash`, `cloned_from` provenance preserved without altering `TreeSummaryHash`, active `key_version` applied).
+- **Zero data-chunk copying:** Data chunk IDs stay referenced directly in the new clone's `chunk_refs` inside the same owner's deduplicated store. While re-sealing, `OwnerLocker`, `inflight_run_chunks`, and temporary `checkpoint_references` prevent concurrent GC or retention deletion; once committed, deleting the source checkpoint or source sandbox has zero effect on the clone.
+- Supports `--checkpoint`, `--no-home`, `--no-system`, `--limits`, and admission capacity checks; hooks are never copied automatically.
+
 ## Encrypted Manifest & Snapshot Index
 
 - Streams strictly in canonical `bytes.Compare` byte-path order so manifests can be verified, restored, cloned, and diffed with bounded memory.

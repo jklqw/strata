@@ -75,8 +75,8 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S062** `feat(diff): add diff API against base, checkpoint and current state` (2026-12-16, `df8a72d`)
 - [x] **S063** `feat(rebase): record package manifest at checkpoint and add experimental rebase` (2026-12-17, `7ccdea7`)
 - [x] **S064** `test(checkpoint): add round-trip fuzz, crash-point and tamper tests` (2026-12-17, `75ba7af`)
-- [x] **S065** `test(crypto): add nonce uniqueness, AAD mismatch, rollback and cross-owner isolation tests` (2026-12-17)
-- [ ] **S066** `docs(checkpoint): document checkpoint format and encryption threat model`
+- [x] **S065** `test(crypto): add nonce uniqueness, AAD mismatch, rollback and cross-owner isolation tests` (2026-12-17, `093dc08`)
+- [x] **S066** `docs(checkpoint): document checkpoint format and encryption threat model` (2026-12-19)
 
 ## Phase S5 — Resources, idle, scheduling, observability (`phase/05-ops`)
 - [ ] **S067** `feat(stats): add per-sandbox stats collector`
