@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/jklqw/strata/internal/blobstore"
 	"github.com/jklqw/strata/internal/events"
@@ -57,30 +59,44 @@ type Options struct {
 
 // SandboxUsage reports storage usage for one sandbox (excluding shared base/toolchain layers).
 type SandboxUsage struct {
-	SandboxID             string `json:"sandbox_id"`
-	OwnerID               string `json:"owner_id"`
-	HomeBytes             int64  `json:"home_bytes"`
-	SystemDiffBytes       int64  `json:"system_diff_bytes"`
-	DiskTotalBytes        int64  `json:"disk_total_bytes"`
-	DiskLimitBytes        int64  `json:"disk_limit_bytes"`
-	CheckpointsUniqueByte int64  `json:"checkpoints_unique_bytes"`
-	CheckpointsCount      int    `json:"checkpoints_count"`
-	SharedBaseExcluded    bool   `json:"shared_base_excluded"`
+	SandboxID             string    `json:"sandbox_id"`
+	OwnerID               string    `json:"owner_id"`
+	State                 string    `json:"state,omitempty"`
+	HomeBytes             int64     `json:"home_bytes"`
+	SystemDiffBytes       int64     `json:"system_diff_bytes"`
+	DiskTotalBytes        int64     `json:"disk_total_bytes"`
+	DiskLimitBytes        int64     `json:"disk_limit_bytes"`
+	DiskUsagePct          float64   `json:"disk_usage_pct"`
+	CheckpointsUniqueByte int64     `json:"checkpoints_unique_bytes"`
+	CheckpointsCount      int       `json:"checkpoints_count"`
+	SharedBaseBytes       int64     `json:"shared_base_bytes"`
+	SharedBaseExcluded    bool      `json:"shared_base_excluded"`
+	LastMeasuredAt        time.Time `json:"last_measured_at"`
 }
 
 // OwnerUsage reports aggregated per-owner storage usage and BlobStore drift telemetry.
 type OwnerUsage struct {
-	OwnerID                      string `json:"owner_id"`
-	SandboxCount                 int    `json:"sandbox_count"`
-	HomeBytes                    int64  `json:"home_bytes"`
-	SystemDiffBytes              int64  `json:"system_diff_bytes"`
-	CheckpointsUniqueBytes       int64  `json:"checkpoints_unique_bytes"`
-	CheckpointsUnreferencedBytes int64  `json:"checkpoints_unreferenced_bytes"`
-	DBTrackedChunkBytes          int64  `json:"db_tracked_chunk_bytes"`
-	BlobStoreUsageBytes          int64  `json:"blobstore_usage_bytes"`
-	DriftBytes                   int64  `json:"drift_bytes"`
-	DriftDetected                bool   `json:"drift_detected"`
-	SharedBaseExcluded           bool   `json:"shared_base_excluded"`
+	OwnerID                      string         `json:"owner_id"`
+	SandboxCount                 int            `json:"sandbox_count"`
+	HomeBytes                    int64          `json:"home_bytes"`
+	SystemDiffBytes              int64          `json:"system_diff_bytes"`
+	DiskLimitBytes               int64          `json:"disk_limit_bytes"`
+	CheckpointsUniqueBytes       int64          `json:"checkpoints_unique_bytes"`
+	CheckpointsUnreferencedBytes int64          `json:"checkpoints_unreferenced_bytes"`
+	DBTrackedChunkBytes          int64          `json:"db_tracked_chunk_bytes"`
+	BlobStoreUsageBytes          int64          `json:"blobstore_usage_bytes"`
+	DriftBytes                   int64          `json:"drift_bytes"`
+	DriftDetected                bool           `json:"drift_detected"`
+	SharedBaseExcluded           bool           `json:"shared_base_excluded"`
+	LastMeasuredAt               time.Time      `json:"last_measured_at"`
+	Sandboxes                    []SandboxUsage `json:"sandboxes,omitempty"`
+}
+
+type lastKnownDisk struct {
+	home       int64
+	systemDiff int64
+	total      int64
+	measuredAt time.Time
 }
 
 // Service computes per-sandbox and per-owner usage from SQLite chunk tables and live quota/blobstore readers.
@@ -92,6 +108,8 @@ type Service struct {
 	bus                 *events.Bus
 	driftThresholdBytes int64
 	driftThresholdPct   float64
+	mu                  sync.RWMutex
+	lastDisk            map[string]lastKnownDisk
 }
 
 // NewService constructs a usage Service.
@@ -115,6 +133,7 @@ func NewService(opts Options) (*Service, error) {
 		bus:                 opts.Bus,
 		driftThresholdBytes: absThresh,
 		driftThresholdPct:   pctThresh,
+		lastDisk:            make(map[string]lastKnownDisk),
 	}, nil
 }
 
@@ -131,11 +150,14 @@ func (s *Service) Sandbox(ctx context.Context, sandboxID string) (SandboxUsage, 
 		return SandboxUsage{}, err
 	}
 
+	now := time.Now().UTC()
 	out := SandboxUsage{
 		SandboxID:          sb.ID,
 		OwnerID:            sb.OwnerID,
+		State:              string(sb.State),
 		DiskLimitBytes:     sb.Limits.DiskMB * 1024 * 1024,
 		SharedBaseExcluded: true,
+		LastMeasuredAt:     now,
 	}
 
 	if s.quota != nil && sb.State != sandbox.StateCold && sb.State != sandbox.StateDeleted {
@@ -143,7 +165,29 @@ func (s *Service) Sandbox(ctx context.Context, sandboxID string) (SandboxUsage, 
 			out.HomeBytes = uint64ToInt64(q.HomeBytes)
 			out.SystemDiffBytes = uint64ToInt64(q.SystemDiffBytes)
 			out.DiskTotalBytes = uint64ToInt64(q.TotalBytes)
+			s.mu.Lock()
+			s.lastDisk[sb.ID] = lastKnownDisk{
+				home:       out.HomeBytes,
+				systemDiff: out.SystemDiffBytes,
+				total:      out.DiskTotalBytes,
+				measuredAt: now,
+			}
+			s.mu.Unlock()
 		}
+	} else if sb.State == sandbox.StateCold {
+		// Report last known local usage for cold sandboxes until next hydration.
+		s.mu.RLock()
+		prev, ok := s.lastDisk[sb.ID]
+		s.mu.RUnlock()
+		if ok {
+			out.HomeBytes = prev.home
+			out.SystemDiffBytes = prev.systemDiff
+			out.DiskTotalBytes = prev.total
+			out.LastMeasuredAt = prev.measuredAt
+		}
+	}
+	if out.DiskLimitBytes > 0 {
+		out.DiskUsagePct = math.Min(100, (float64(out.DiskTotalBytes)/float64(out.DiskLimitBytes))*100)
 	}
 
 	var uniqueBytes int64
@@ -185,6 +229,7 @@ func (s *Service) Owner(ctx context.Context, ownerID string) (OwnerUsage, error)
 	out := OwnerUsage{
 		OwnerID:            ownerID,
 		SharedBaseExcluded: true,
+		LastMeasuredAt:     time.Now().UTC(),
 	}
 
 	sbs, err := s.sandboxes.List(ctx, sandbox.ListFilter{OwnerID: ownerID})
@@ -192,14 +237,18 @@ func (s *Service) Owner(ctx context.Context, ownerID string) (OwnerUsage, error)
 		return OwnerUsage{}, err
 	}
 	out.SandboxCount = len(sbs)
-	if s.quota != nil {
-		for _, sb := range sbs {
-			if sb.State == sandbox.StateCold || sb.State == sandbox.StateDeleted {
-				continue
-			}
-			if q, qErr := s.quota.Usage(ctx, sb.ID); qErr == nil && q != nil {
-				out.HomeBytes += uint64ToInt64(q.HomeBytes)
-				out.SystemDiffBytes += uint64ToInt64(q.SystemDiffBytes)
+	out.Sandboxes = make([]SandboxUsage, 0, len(sbs))
+	for _, sb := range sbs {
+		if sb.State == sandbox.StateDeleted {
+			continue
+		}
+		su, sErr := s.Sandbox(ctx, sb.ID)
+		if sErr == nil {
+			out.Sandboxes = append(out.Sandboxes, su)
+			out.DiskLimitBytes += su.DiskLimitBytes
+			if sb.State != sandbox.StateCold {
+				out.HomeBytes += su.HomeBytes
+				out.SystemDiffBytes += su.SystemDiffBytes
 			}
 		}
 	}
