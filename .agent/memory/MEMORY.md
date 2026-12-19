@@ -12,9 +12,9 @@
 
 ## State of the World (<= 80 lines)
 - **Repository:** `strata` (greenfield Go single-host sandbox engine).
-- **Current branch:** `phase/04-checkpoints` (branched from `main` at `714f9d6` / tag `phase-03-done`). Do NOT merge until Phase S4 completes (`S066`).
-- **Current phase:** Phase S4 — Checkpoints & encryption (`S049`–`S066`) **COMPLETE** (awaiting human review to merge into `main`); next = Phase S5 (`S067` stats collector).
-- **Completed:** `phase-00-done`, `phase-01-done`, `phase-02-done` (`a04c80b`), `phase-03-done` (`714f9d6`), `S049`–`S063`, `F1`–`F8` (`1f5c298`..`5e07208`), `S064` (`75ba7af`), `S065` (`093dc08`), `X1` (`68b82de`, `f760894`), `S066` (2026-12-19).
+- **Current branch:** `phase/05-ops` (`phase-04-done` merged). Do NOT merge until Phase S5 completes (`S079`).
+- **Current phase:** Phase S5 — Resources, idle, scheduling, observability (`S067`–`S079`). Completed `S067`–`S072` + `X2`; next = **`S073`** (`feat(abuse)`).
+- **Completed:** `phase-00-done`..`phase-04-done`, `S067` (`acda544`), `S068` (`1f1b088`), `S069` (`3573d08`), `S070` (`eac19c6`), `S071` (`497aaa0`), `S072` (`fab5d18`), `X2` (2026-12-19).
 - **Phase S4A–S4E Shipped (`S049`–`S063`):** `internal/keys`, `internal/crypto` (`STRB v2`, `ADR-0013`), `internal/blobstore`, `internal/chunker`, `internal/manifest` (`ADR-0014`, `ClonedFrom` provenance, time-travel vs rollback fix `9eadfa3`, encrypted `PackageManifest`), `internal/snapshot`, `internal/checkpoint` (`0011`, `0013` retention `S057`, `openat2` package extraction `S063`), `internal/restore` (`ADR-0015`, `0012` atomic swap + single-scope `Hydrate`), `internal/gc` + `internal/usage` (`0014` `S058`), `internal/runtime/evict*` (`0015` `S059`), `internal/hooks` (`0016` lock-free signed `pre_start`/`post_stop` + SSRF `Control`, `docs/hearth-contract.md`, `S060`), `internal/clone` (`ADR-0016`, `0017` same-owner manifest re-seal + GC/retention coord, `S061`), `internal/diff` (bounded-memory canonical merge across base/checkpoint/live `S062`), `internal/rebase` (`0018`, opt-in experimental rebase `S063`), and `testharness` shared apt helper + dir/projID leak detection (`H1`/`H2`).
 - **Selected Core Stack (`ADR-0001`..`0013`):**
   - Runtime: **`crun` (`runc`-compatible) + per-sandbox `userns` + idmapped OverlayFS** (`21.7 ms` p50, `10.2 MiB PSS` at `N=20`); `runsc --overlay2=none` optional secondary driver.

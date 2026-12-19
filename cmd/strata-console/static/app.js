@@ -123,12 +123,19 @@
       capacity_exceeded: "Host capacity exceeded — stop/evict another sandbox or lower limits",
       quota: "Disk or storage quota exceeded — free space or increase disk_mb",
       quota_exceeded: "Disk or storage quota exceeded — free space or increase disk_mb",
+      hook_failed: "Lifecycle hook delivery failed — check hook endpoint status",
       checkpoint_corrupt: "Checkpoint integrity check failed — restore was aborted safely",
       not_found: "Requested resource was not found",
     };
     const prefix = hints[code];
     let msg = prefix ? (prefix + " (" + rawMsg + ")") : rawMsg;
-    if (reqID) msg += " [request_id: " + reqID + "]";
+    if (data && data.details && Array.isArray(data.details.candidates) && data.details.candidates.length) {
+      msg += " | Stop one of these: " + data.details.candidates.join(", ");
+    }
+    const metaParts = [];
+    if (code) metaParts.push("code: " + code);
+    if (reqID) metaParts.push("request_id: " + reqID);
+    if (metaParts.length) msg += " [" + metaParts.join(" | ") + "]";
     return msg;
   }
 
@@ -693,26 +700,38 @@
     const fCPU = el("input", { type: "number", value: String(lim.cpu_millis || 500) });
     const fPids = el("input", { type: "number", value: String(lim.pids || 512) });
     const fDisk = el("input", { type: "number", value: String(lim.disk_mb || 2048) });
+    const ip = sb.idle_policy || {};
+    const fStopS = el("input", { type: "number", value: String(ip.stop_after_s ?? 1800) });
+    const fFreezeS = el("input", { type: "number", value: String(ip.freeze_after_s ?? 300) });
+    const fEvictS = el("input", { type: "number", value: String(ip.evict_after_s ?? 21600) });
+    const oomEvents = state.events.filter((e) => e.sandbox_id === sb.id && String(e.type || "").includes("oom"));
+
     panel.appendChild(el("div", { class: "card" },
-      el("h3", { text: "Live Limits Editor (PATCH)" }),
+      el("h3", { text: "Live Limits & Idle Policy (PATCH)" }),
       el("div", { class: "form-grid" },
         el("div", {}, el("label", { text: "Memory (MiB)" }), fMem),
         el("div", {}, el("label", { text: "CPU (millis)" }), fCPU),
         el("div", {}, el("label", { text: "PIDs" }), fPids),
-        el("div", {}, el("label", { text: "Disk (MiB)" }), fDisk)
+        el("div", {}, el("label", { text: "Disk (MiB)" }), fDisk),
+        el("div", {}, el("label", { text: "Idle stop_after_s" }), fStopS),
+        el("div", {}, el("label", { text: "Idle freeze_after_s" }), fFreezeS),
+        el("div", {}, el("label", { text: "Idle evict_after_s" }), fEvictS)
       ),
       el("div", { class: "mt-1" },
         el("button", {
           type: "button",
           class: "btn btn-primary btn-sm",
-          text: "Save Limits",
+          text: "Save Limits & Idle Policy",
           onclick: async () => {
             try {
               await apiJSON("/v1/sandboxes/" + encodeURIComponent(sb.id), {
                 method: "PATCH",
-                json: { limits: { memory_mb: Number(fMem.value), cpu_millis: Number(fCPU.value), pids: Number(fPids.value), disk_mb: Number(fDisk.value), swap_mb: 0 } },
+                json: {
+                  limits: { memory_mb: Number(fMem.value), cpu_millis: Number(fCPU.value), pids: Number(fPids.value), disk_mb: Number(fDisk.value), swap_mb: 0 },
+                  idle_policy: { stop_after_s: Number(fStopS.value), freeze_after_s: Number(fFreezeS.value), evict_after_s: Number(fEvictS.value) },
+                },
               });
-              toast("Limits updated", "ok");
+              toast("Limits and idle policy updated", "ok");
               render();
             } catch (err) {
               toast(err.message, "error");
@@ -720,6 +739,10 @@
           },
         })
       )
+    ));
+    panel.appendChild(el("div", { class: "card" },
+      el("h3", { text: "OOM Events (" + oomEvents.length + ")" }),
+      el("pre", { class: "pre", text: oomEvents.length ? JSON.stringify(oomEvents, null, 2) : "No OOM events recorded in this session." })
     ));
   }
 

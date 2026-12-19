@@ -71,3 +71,10 @@ Open the printed `http://127.0.0.1:8088/login?token=...` URL (or paste the token
 - [ ] **10. Clone:** On **Checkpoints**, enter a clone name and click **Clone Sandbox** (confirm). Verify the cloned sandbox appears on **Dashboard**.
 - [ ] **11. GC Dry-Run:** Open **GC & Blobs**, click **Dry-Run**, and inspect candidate counts and `unknown_blobs`.
 - [ ] **12. Cleanup:** Open each test sandbox, click **Purge** (type `PURGE <name>`), and verify it is removed cleanly.
+
+## 10-Minute Phase S5 Walkthrough (Idle, OOM, Capacity)
+
+- [ ] **1. Short idle policy:** Open a running sandbox → **Overview & Limits**, set `stop_after_s=120`, click **Save Limits & Idle Policy**. Leave idle; confirm final checkpoint runs and state becomes `stopped` (with `idle.stopped` in **Events**). Click **Start** to verify data is intact.
+- [ ] **2. OOM diagnostics:** In **Terminal & Exec**, run a memory allocation beyond `memory_mb` (e.g., `python3 -c 'a = bytearray(2 * 1024**3); a[::4096] = b"x" * (len(a)//4096)'`). Check **Overview & Limits → OOM Events** and confirm `sandbox.oom` appears.
+- [ ] **3. Capacity & error UX:** Inspect **Dashboard** host capacity & RAM/disk bars. Attempt to start sandboxes beyond host memory budget and confirm the console shows a human-readable `capacity_exceeded` message with `Stop one of these:`, raw `code`, and `request_id`.
+- [ ] **4. Non-running tab guards:** With a sandbox `stopped` or `cold`, open **Terminal & Exec**, **Files (Home)**, and **Ports**; confirm controls are disabled and the **Start sandbox** / **Hydrate** banner appears.

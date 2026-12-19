@@ -105,6 +105,10 @@ func TestStaticJSStateGuardsAndErrorMapping(t *testing.T) {
 		"Hydrate",
 		"renderTabPorts",
 		"disabled: !isRunning",
+		"hook_failed:",
+		"Stop one of these:",
+		"Save Limits & Idle Policy",
+		"OOM Events",
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("app.js missing expected UX guard/mapping %q", want)
