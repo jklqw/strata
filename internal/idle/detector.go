@@ -22,6 +22,8 @@ const (
 	// DefaultMaxParallelCheckpoints bounds concurrent final checkpoints so idling sandboxes never stampede BlobStore.
 	DefaultMaxParallelCheckpoints = 2
 
+	// EventIdlePaused is emitted when an idle sandbox is frozen via cgroup.freeze.
+	EventIdlePaused = "sandbox.idle_paused"
 	// EventIdleStopped is emitted when an idle sandbox stops.
 	EventIdleStopped = "idle.stopped"
 	// EventIdleEvicted is emitted when an idle sandbox is evicted to cold.
@@ -62,6 +64,7 @@ type Checks struct {
 type Dependencies interface {
 	ListSandboxes(ctx context.Context) ([]*sandbox.Sandbox, error)
 	ActivityChecks(ctx context.Context, sandboxID string) Checks
+	FreezeSandbox(ctx context.Context, sandboxID string) error
 	FinalCheckpoint(ctx context.Context, sandboxID string) error
 	StopSandbox(ctx context.Context, sandboxID string) error
 	EvictSandbox(ctx context.Context, sandboxID string) error
@@ -315,8 +318,8 @@ func (d *Detector) SweepOnce(ctx context.Context) {
 		}
 		checks := d.deps.ActivityChecks(ctx, sb.ID)
 		dec := Evaluate(sb, sp, checks, d.cpuPctThresh, d.netBPSThresh, now)
-		if dec.Action == ActionNone || dec.Action == ActionFreeze {
-			if dec.Action == ActionNone && dec.Reason != "not_expired" && dec.Reason != "state_stopped" {
+		if dec.Action == ActionNone {
+			if dec.Reason != "not_expired" && dec.Reason != "state_stopped" {
 				d.emit(ctx, EventIdleSkipped, sb, map[string]any{"reason": dec.Reason, "idle_s": dec.IdleS})
 			}
 			d.unlock(sb.ID)
@@ -340,6 +343,13 @@ func (d *Detector) SweepOnce(ctx context.Context) {
 
 func (d *Detector) execute(ctx context.Context, sb *sandbox.Sandbox, dec Decision) {
 	switch dec.Action {
+	case ActionFreeze:
+		if err := d.deps.FreezeSandbox(ctx, sb.ID); err != nil {
+			d.emit(ctx, EventIdleSkipped, sb, map[string]any{"reason": "freeze_failed", "detail": err.Error()})
+			return
+		}
+		d.emit(ctx, EventIdlePaused, sb, map[string]any{"idle_s": dec.IdleS})
+
 	case ActionStop:
 		// Rate-limit parallel final checkpoints.
 		select {

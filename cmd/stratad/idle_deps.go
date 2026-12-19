@@ -24,6 +24,11 @@ func (d *daemonIdleDeps) ActivityChecks(_ context.Context, _ string) idle.Checks
 	return idle.Checks{}
 }
 
+func (d *daemonIdleDeps) FreezeSandbox(ctx context.Context, sandboxID string) error {
+	_, err := d.ctrl.Pause(ctx, sandboxID)
+	return err
+}
+
 func (d *daemonIdleDeps) FinalCheckpoint(ctx context.Context, sandboxID string) error {
 	if d.checkpoints == nil {
 		return nil

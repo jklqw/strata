@@ -57,15 +57,20 @@ func TestEvaluateRulesTable(t *testing.T) {
 }
 
 type fakeDeps struct {
-	list     []*sandbox.Sandbox
-	ckptErr  error
-	ckptCnt  atomic.Int32
-	stopCnt  atomic.Int32
-	evictCnt atomic.Int32
+	list      []*sandbox.Sandbox
+	ckptErr   error
+	freezeCnt atomic.Int32
+	ckptCnt   atomic.Int32
+	stopCnt   atomic.Int32
+	evictCnt  atomic.Int32
 }
 
 func (f *fakeDeps) ListSandboxes(_ context.Context) ([]*sandbox.Sandbox, error) { return f.list, nil }
 func (f *fakeDeps) ActivityChecks(_ context.Context, _ string) Checks           { return Checks{} }
+func (f *fakeDeps) FreezeSandbox(_ context.Context, _ string) error {
+	f.freezeCnt.Add(1)
+	return nil
+}
 func (f *fakeDeps) FinalCheckpoint(_ context.Context, _ string) error {
 	f.ckptCnt.Add(1)
 	return f.ckptErr

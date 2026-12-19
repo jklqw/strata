@@ -825,6 +825,38 @@ func (c *Controller) Resume(ctx context.Context, sandboxID string) (*sandbox.San
 	return c.sandboxes.TransitionState(ctx, sandboxID, sandbox.StatePaused, sandbox.StateRunning)
 }
 
+// EnsureRunning auto-thaws a paused sandbox transparently under the per-sandbox lock (S074).
+// Concurrent callers serialize cleanly so only one cgroup thaw occurs.
+func (c *Controller) EnsureRunning(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
+	if err := sandbox.ValidateID(sandboxID); err != nil {
+		return nil, err
+	}
+	unlock := c.lockSandbox(sandboxID)
+	defer unlock()
+	sb, err := c.sandboxes.Get(ctx, sandboxID)
+	if err != nil {
+		return nil, err
+	}
+	if sb.State == sandbox.StateRunning {
+		return sb, nil
+	}
+	if sb.State != sandbox.StatePaused {
+		return nil, fmt.Errorf("%w: sandbox %s is in state %q (expected running or paused)", sandbox.ErrConflict, sandboxID, sb.State)
+	}
+	if c.cgroups == nil {
+		return nil, fmt.Errorf("%w: cgroup manager is required to thaw sandbox", ErrInvalidConfig)
+	}
+	if err := c.cgroups.Thaw(ctx, sandboxID); err != nil {
+		return nil, fmt.Errorf("auto-thaw sandbox %s: %w", sandboxID, err)
+	}
+	updated, err := c.sandboxes.TransitionState(ctx, sandboxID, sandbox.StatePaused, sandbox.StateRunning)
+	if err != nil {
+		return nil, err
+	}
+	_ = c.sandboxes.TouchActivity(ctx, sandboxID, time.Now().UTC())
+	return updated, nil
+}
+
 // Restart stops (when running/paused/stopping/error/stopped) and starts a sandbox,
 // running post_stop and pre_start hooks lock-free between the two transitions.
 func (c *Controller) Restart(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
