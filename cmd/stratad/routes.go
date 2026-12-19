@@ -22,6 +22,7 @@ import (
 	"github.com/jklqw/strata/internal/quota"
 	"github.com/jklqw/strata/internal/restore"
 	"github.com/jklqw/strata/internal/sandbox"
+	"github.com/jklqw/strata/internal/stats"
 	"github.com/jklqw/strata/internal/usage"
 )
 
@@ -46,6 +47,7 @@ type routeDeps struct {
 	Diff       *diff.Service
 	GC         *gc.Service
 	Usage      *usage.Service
+	Stats      *stats.Collector
 }
 
 func registerDaemonRoutes(srv *api.Server, deps routeDeps) {
@@ -81,5 +83,10 @@ func registerDaemonRoutes(srv *api.Server, deps routeDeps) {
 		diff.RegisterRoutes(mux, deps.Diff)
 		gc.RegisterRoutes(mux, gc.HandlerOptions{Service: deps.GC})
 		usage.RegisterRoutes(mux, usage.HandlerOptions{Service: deps.Usage})
+		col := deps.Stats
+		if col == nil {
+			col = stats.NewCollector(stats.Options{})
+		}
+		stats.NewHandler(col).Register(mux)
 	})
 }

@@ -239,6 +239,66 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /v1/stats:
+    get:
+      summary: List latest resource stats for active sandboxes
+      parameters:
+        - name: owner
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Latest per-sandbox resource samples
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /v1/sandboxes/{id}/stats:
+    get:
+      summary: Get latest resource stats and optional history for a sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: history
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Latest sandbox stats sample and optional ring history
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /v1/sandboxes/{id}/stats/stream:
+    get:
+      summary: Stream live resource stats over SSE for a sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Server-Sent Events stream of stats samples
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "429":
+          description: Too many concurrent stats streams
+
   /v1/images:
     get:
       operationId: listImages

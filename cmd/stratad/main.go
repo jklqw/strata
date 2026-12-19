@@ -47,6 +47,7 @@ import (
 	"github.com/jklqw/strata/internal/restore"
 	"github.com/jklqw/strata/internal/runtime"
 	"github.com/jklqw/strata/internal/sandbox"
+	"github.com/jklqw/strata/internal/stats"
 	"github.com/jklqw/strata/internal/store"
 	"github.com/jklqw/strata/internal/usage"
 	"github.com/jklqw/strata/internal/userns"
@@ -550,6 +551,14 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("init api server: %w", err)
 	}
+	statsCol := stats.NewCollector(stats.Options{
+		Sandboxes: sbxMgr,
+		Cgroups:   stats.NewRootedCgroupReader("", ""),
+		Disk:      quotaMgr,
+	})
+	statsCol.Start(ctx)
+	defer statsCol.Close()
+
 	registerDaemonRoutes(srv, routeDeps{
 		Config:     cfg,
 		Bus:        bus,
@@ -571,6 +580,7 @@ func run(args []string) error {
 		Diff:       diffSvc,
 		GC:         gcSvc,
 		Usage:      usageSvc,
+		Stats:      statsCol,
 	})
 	if err := srv.Start(); err != nil {
 		return fmt.Errorf("start api server: %w", err)
