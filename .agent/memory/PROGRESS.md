@@ -84,7 +84,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S069** `feat(usage): add per-sandbox and per-owner usage breakdown API` (2026-12-19)
 - [x] **S070** `feat(idle): add idle detector with final-checkpoint auto-stop` (2026-12-19)
 - [x] **S071** `feat(sched): add admission control and capacity API` (2026-12-19)
-- [ ] **S072** `feat(oom): add OOM policy, events and diagnostics`
+- [x] **S072** `feat(oom): add OOM policy, events and diagnostics` (2026-12-19)
 - [ ] **S073** `feat(abuse): add abuse detectors, events and optional auto-throttle`
 - [ ] **S074** `feat(pause): add freeze-on-idle and auto-thaw`
 - [ ] **S075** `feat(cache): add local chunk cache with LRU eviction`
