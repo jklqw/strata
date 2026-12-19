@@ -673,6 +673,13 @@
     ));
   }
 
+  function decodeBase64Bytes(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
   function renderTabTerminal(panel, sb) {
     const statusLbl = el("span", { class: "small muted", text: "Disconnected" });
     const termBox = el("div", { class: "term-box" });
@@ -707,11 +714,9 @@
           if (msg.type === "ready" && msg.session_id) {
             state.termSessionId = msg.session_id;
             statusLbl.textContent = (msg.reattached ? "Reattached: " : "Connected: ") + msg.session_id;
-          } else if (msg.type === "output" && msg.data) {
-            const bin = atob(msg.data);
-            const bytes = new Uint8Array(bin.length);
-            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-            term.write(bytes);
+            term.focus();
+          } else if ((msg.type === "data" || msg.type === "output") && msg.data) {
+            term.write(decodeBase64Bytes(msg.data));
           } else if (msg.type === "exit") {
             term.writeln("\r\n[process exited: " + msg.exit_code + "]");
           } else if (msg.type === "error") {
@@ -745,12 +750,38 @@
         });
         const reader = resp.body.getReader();
         const dec = new TextDecoder();
+        const outDec = new TextDecoder("utf-8", { fatal: false });
+        let buf = "";
         execOut.textContent = "";
+        const handleLine = (line) => {
+          const trimmed = line.trim();
+          if (!trimmed) return;
+          try {
+            const msg = JSON.parse(trimmed);
+            if ((msg.type === "stdout" || msg.type === "stderr") && msg.data) {
+              execOut.textContent += outDec.decode(decodeBase64Bytes(msg.data), { stream: true });
+            } else if (msg.type === "exit") {
+              execOut.textContent += outDec.decode();
+              execOut.textContent += "\n[exit " + msg.exit_code + " in " + (msg.duration_ms ?? 0) + "ms]\n";
+            } else if (msg.type === "error") {
+              execOut.textContent += "\n[error: " + (msg.message || msg.code || "exec failed") + "]\n";
+            } else if (msg.type === "truncated") {
+              execOut.textContent += "\n[output truncated]\n";
+            }
+          } catch (_) {
+            execOut.textContent += trimmed + "\n";
+          }
+        };
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
-          execOut.textContent += dec.decode(value, { stream: true });
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split("\n");
+          buf = lines.pop() || "";
+          for (const line of lines) handleLine(line);
         }
+        buf += dec.decode();
+        if (buf.trim()) handleLine(buf);
       } catch (err) {
         execOut.textContent = "Error: " + err.message;
       }
