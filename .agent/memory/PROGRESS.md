@@ -83,7 +83,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S068** `feat(metrics): add Prometheus endpoint, stats API and SSE stream` (2026-12-19)
 - [x] **S069** `feat(usage): add per-sandbox and per-owner usage breakdown API` (2026-12-19)
 - [x] **S070** `feat(idle): add idle detector with final-checkpoint auto-stop` (2026-12-19)
-- [ ] **S071** `feat(sched): add admission control and capacity API`
+- [x] **S071** `feat(sched): add admission control and capacity API` (2026-12-19)
 - [ ] **S072** `feat(oom): add OOM policy, events and diagnostics`
 - [ ] **S073** `feat(abuse): add abuse detectors, events and optional auto-throttle`
 - [ ] **S074** `feat(pause): add freeze-on-idle and auto-thaw`
