@@ -96,6 +96,12 @@ type Service struct {
 	defaultTimeout time.Duration
 	maxTimeout     time.Duration
 	logger         *slog.Logger
+	autoThaw       func(ctx context.Context, sandboxID string) error
+}
+
+// SetAutoThaw registers an optional callback that thaws a paused sandbox before exec (S074).
+func (s *Service) SetAutoThaw(fn func(ctx context.Context, sandboxID string) error) {
+	s.autoThaw = fn
 }
 
 // NewService constructs a validated streamed exec Service.
@@ -208,6 +214,11 @@ func (s *Service) Prepare(ctx context.Context, sandboxID string, req Request) (*
 	sb, err := s.sandboxes.Get(ctx, sandboxID)
 	if err != nil {
 		return nil, err
+	}
+	if sb.State == sandbox.StatePaused && s.autoThaw != nil {
+		if tErr := s.autoThaw(ctx, sandboxID); tErr == nil {
+			sb.State = sandbox.StateRunning
+		}
 	}
 	if sb.State != sandbox.StateRunning {
 		return nil, fmt.Errorf("%w: sandbox %s is in state %q (must be running)", sandbox.ErrConflict, sandboxID, sb.State)

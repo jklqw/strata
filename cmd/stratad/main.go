@@ -404,6 +404,8 @@ func run(args []string) error {
 
 	schedSvc := sched.NewScheduler(sched.Options{
 		DB:                   st,
+		ReserveMemoryMB:      cfg.Host.ReserveMemMB,
+		ReserveCPUMillis:     cfg.Host.ReserveCPUMillis,
 		MemCommitRatio:       cfg.Sched.MemCommitRatio,
 		CPUOvercommit:        cfg.Sched.CPUOvercommit,
 		DiskFreeWatermarkPct: cfg.Sched.DiskFreeWatermarkPct,
@@ -540,6 +542,14 @@ func run(args []string) error {
 		return fmt.Errorf("init logs service: %w", err)
 	}
 	rtCtrl.RegisterStopHook(logsSvc.OnSandboxStop)
+	execSvc.SetAutoThaw(func(tCtx context.Context, sandboxID string) error {
+		_, tErr := rtCtrl.EnsureRunning(tCtx, sandboxID)
+		return tErr
+	})
+	ptySvc.SetAutoThaw(func(tCtx context.Context, sandboxID string) error {
+		_, tErr := rtCtrl.EnsureRunning(tCtx, sandboxID)
+		return tErr
+	})
 	logsSvc.StartLoop(ctx)
 	defer func() { _ = logsSvc.Close() }()
 

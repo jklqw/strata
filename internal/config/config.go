@@ -86,6 +86,7 @@ type Config struct {
 	Idle         IdleConfig         `yaml:"idle" json:"idle"`
 	Cache        CacheConfig        `yaml:"cache" json:"cache"`
 	Abuse        AbuseConfig        `yaml:"abuse" json:"abuse"`
+	Host         HostConfig         `yaml:"host" json:"host"`
 	Metrics      MetricsConfig      `yaml:"metrics" json:"metrics"`
 	Events       EventsConfig       `yaml:"events" json:"events"`
 	Log          LogConfig          `yaml:"log" json:"log"`
@@ -265,6 +266,13 @@ type AbuseConfig struct {
 	AutoThrottle       bool     `yaml:"auto_throttle" json:"auto_throttle"`
 	ThrottleCPUMillis  int64    `yaml:"throttle_cpu_millis" json:"throttle_cpu_millis"`
 	ThrottleEgressKBps int64    `yaml:"throttle_egress_kbps" json:"throttle_egress_kbps"`
+}
+
+// HostConfig reserves host OS/daemon headroom subtracted from allocatable sandbox capacity.
+type HostConfig struct {
+	ReserveMemMB     int64 `yaml:"reserve_mem_mb" json:"reserve_mem_mb"`
+	ReserveCPUMillis int64 `yaml:"reserve_cpu_millis" json:"reserve_cpu_millis"`
+	ReserveDiskMB    int64 `yaml:"reserve_disk_mb" json:"reserve_disk_mb"`
 }
 
 // MetricsConfig configures the optional loopback Prometheus /metrics TCP listener.
