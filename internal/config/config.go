@@ -254,11 +254,17 @@ type CacheConfig struct {
 
 // AbuseConfig configures resource and network abuse detection thresholds.
 type AbuseConfig struct {
-	CPUPct       float64  `yaml:"cpu_pct" json:"cpu_pct"`
-	Window       Duration `yaml:"window" json:"window"`
-	ConnRatePerS int      `yaml:"conn_rate_per_s" json:"conn_rate_per_s"`
-	ScanPorts    int      `yaml:"scan_ports" json:"scan_ports"`
-	AutoThrottle bool     `yaml:"auto_throttle" json:"auto_throttle"`
+	Enabled            bool     `yaml:"enabled" json:"enabled"`
+	CPUPct             float64  `yaml:"cpu_pct" json:"cpu_pct"`
+	Window             Duration `yaml:"window" json:"window"`
+	Cooldown           Duration `yaml:"cooldown" json:"cooldown"`
+	ConnRatePerS       int      `yaml:"conn_rate_per_s" json:"conn_rate_per_s"`
+	ScanPorts          int      `yaml:"scan_ports" json:"scan_ports"`
+	BlockedPortHits    int64    `yaml:"blocked_port_hits" json:"blocked_port_hits"`
+	BWPct              float64  `yaml:"bw_pct" json:"bw_pct"`
+	AutoThrottle       bool     `yaml:"auto_throttle" json:"auto_throttle"`
+	ThrottleCPUMillis  int64    `yaml:"throttle_cpu_millis" json:"throttle_cpu_millis"`
+	ThrottleEgressKBps int64    `yaml:"throttle_egress_kbps" json:"throttle_egress_kbps"`
 }
 
 // MetricsConfig configures the optional loopback Prometheus /metrics TCP listener.

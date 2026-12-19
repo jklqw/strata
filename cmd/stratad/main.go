@@ -17,8 +17,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jklqw/strata/internal/abuse"
 	"github.com/jklqw/strata/internal/api"
 	"github.com/jklqw/strata/internal/blobstore"
+	"github.com/jklqw/strata/internal/cache"
 	"github.com/jklqw/strata/internal/cgroup"
 	"github.com/jklqw/strata/internal/checkpoint"
 	"github.com/jklqw/strata/internal/chunker"
@@ -241,6 +243,16 @@ func run(args []string) error {
 	blobStore, closeBlobs, err := initBlobStore(cfg)
 	if err != nil {
 		return fmt.Errorf("init blob store: %w", err)
+	}
+	var chunkCache *cache.ChunkCache
+	if cfg.Cache.MaxGB > 0 {
+		maxBytes := int64(cfg.Cache.MaxGB) * 1024 * 1024 * 1024
+		if cc, cErr := cache.NewChunkCache(cfg.CacheChunksDir(), maxBytes, blobStore); cErr != nil {
+			logger.Warn("chunk cache disabled due to init error", slog.String("err", cErr.Error()))
+		} else {
+			chunkCache = cc
+			blobStore = cc
+		}
 	}
 	defer func() { _ = closeBlobs() }()
 
@@ -578,6 +590,44 @@ func run(args []string) error {
 	cgMgr.SetOOMHistory(oomHist)
 
 	metricsReg := metrics.NewRegistry(version, statsCol, cfg.Metrics.MaxSandboxSeries)
+	if chunkCache != nil {
+		metricsReg.SetCacheStatsFunc(func() (int64, int64, int64, int64) {
+			st := chunkCache.Stats()
+			return st.Hits, st.Misses, st.Evictions, st.Bytes
+		})
+	}
+	abuseDet := abuse.NewDetector(abuse.Options{
+		Config: abuse.Config{
+			CPUPct:          cfg.Abuse.CPUPct,
+			Window:          time.Duration(cfg.Abuse.Window),
+			Cooldown:        time.Duration(cfg.Abuse.Cooldown),
+			ConnRatePerS:    float64(cfg.Abuse.ConnRatePerS),
+			ScanPorts:       cfg.Abuse.ScanPorts,
+			BlockedPortHits: cfg.Abuse.BlockedPortHits,
+			BWSatRatio:      cfg.Abuse.BWPct / 100.0,
+			AutoThrottle:    cfg.Abuse.AutoThrottle,
+		},
+		Bus: bus,
+		OnSuspect: func(_, ownerID, signal string) {
+			metricsReg.IncAbuseSuspect(signal, ownerID)
+		},
+		Throttle: func(tCtx context.Context, sandboxID, _ string) error {
+			if !cfg.Abuse.AutoThrottle || cfg.Abuse.ThrottleCPUMillis <= 0 {
+				return nil
+			}
+			sb, gErr := sbxMgr.Get(tCtx, sandboxID)
+			if gErr != nil {
+				return gErr
+			}
+			lim := sb.Limits
+			lim.CPUMillis = min(lim.CPUMillis, cfg.Abuse.ThrottleCPUMillis)
+			return cgMgr.ApplyLimits(tCtx, sandboxID, lim)
+		},
+	})
+	rtCtrl.RegisterStopHook(abuseDet.Remove)
+	abuseLoop := abuse.NewLoop(abuseDet, statsCol, nil, 10*time.Second)
+	abuseLoop.Start(ctx)
+	defer abuseLoop.Close()
 	if strings.TrimSpace(cfg.Metrics.Listen) != "" {
 		mh, mErr := metricsReg.Handler(cfg.Metrics.BearerTokenFile)
 		if mErr != nil {

@@ -41,6 +41,7 @@ type Registry struct {
 	blobOpDurationMS   atomic.Int64
 	healthy            atomic.Int64
 	abuseByKey         map[string]int64
+	cacheStatsFn       func() (hits, misses, evictions, bytes int64)
 }
 
 // NewRegistry constructs a Prometheus metrics Registry.
@@ -109,6 +110,13 @@ func (r *Registry) IncAbuseSuspect(signal, ownerID string) {
 	r.mu.Unlock()
 }
 
+// SetCacheStatsFunc registers a callback exporting chunk cache Prometheus counters/gauges.
+func (r *Registry) SetCacheStatsFunc(fn func() (hits, misses, evictions, bytes int64)) {
+	r.mu.Lock()
+	r.cacheStatsFn = fn
+	r.mu.Unlock()
+}
+
 // SetJobQueueDepth sets the current queued/running job count.
 func (r *Registry) SetJobQueueDepth(n int64) { r.jobQueueDepth.Store(n) }
 
@@ -144,6 +152,13 @@ func (r *Registry) WritePrometheus(w io.Writer) {
 	writeCounter(w, "strata_hook_deliveries_total", "Total webhook deliveries by outcome.", fmt.Sprintf(`{outcome="ok"} %d`, r.hookSuccessTotal.Load()))
 	_, _ = fmt.Fprintf(w, "strata_hook_deliveries_total{outcome=\"error\"} %d\n", r.hookFailureTotal.Load())
 	writeCounter(w, "strata_abuse_suspect_total", "Total abuse.suspect events emitted.", fmt.Sprintf(" %d", r.abuseSuspectTotal.Load()))
+	if r.cacheStatsFn != nil {
+		hits, misses, evictions, cbytes := r.cacheStatsFn()
+		writeCounter(w, "strata_cache_hits_total", "Total local chunk cache hits.", fmt.Sprintf(" %d", hits))
+		writeCounter(w, "strata_cache_misses_total", "Total local chunk cache misses.", fmt.Sprintf(" %d", misses))
+		writeCounter(w, "strata_cache_evictions_total", "Total local chunk cache LRU evictions.", fmt.Sprintf(" %d", evictions))
+		writeGauge(w, "strata_cache_bytes", "Current bytes stored in local chunk cache.", fmt.Sprintf(" %d", cbytes))
+	}
 
 	if r.statsCollector == nil {
 		return
