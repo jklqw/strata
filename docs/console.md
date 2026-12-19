@@ -34,7 +34,16 @@
 ```bash
 ./scripts/dev-console.sh
 ```
-This builds all binaries, starts `stratad` with a dev config (`localfs` blob store + auto-created `0600` master key), starts `strata-console`, and prints the one-time login URL. To stop both processes:
+This builds all binaries, starts `stratad` with a dev config (`localfs` blob store + auto-created `0600` master key, isolated `data_dir=/var/lib/strata/dev-console/data`), starts `strata-console`, warns if no images are registered yet, and prints the one-time login URL. To also start building images in the background automatically:
+```bash
+./scripts/dev-console.sh --build-images
+```
+To build images separately and monitor progress (~15–25 min total inside the VM):
+```bash
+./scripts/dev-images.sh         # starts in background inside strata-dev
+./scripts/dev-images.sh status  # check status & tail /run/strata-dev-console/dev-images.log
+```
+To stop both console and dev daemon:
 ```bash
 ./scripts/dev-console.sh stop
 ```
@@ -48,8 +57,9 @@ Open the printed `http://127.0.0.1:8088/login?token=...` URL (or paste the token
 
 ## 15-Minute Test Walkthrough Checklist
 
+- [ ] **0. Build Images (first run only, ~15–25 min):** Run `./scripts/dev-images.sh` (or `./scripts/dev-console.sh --build-images`). It builds `ubuntu-24.04@1.0.1` (~11–20 min) plus the 5 toolchain layers (`go`, `node-lts`, `python-3.12`, `jdk-21`, `rust`, ~4–8 min) into `/var/lib/strata/dev-console/data` only (idempotent; skips verified layers). Monitor progress with `./scripts/dev-images.sh status` or `./scripts/vm.sh exec sudo tail -f /run/strata-dev-console/dev-images.log`.
 - [ ] **1. Login:** Open the printed `http://127.0.0.1:8088/login?token=...` URL. Confirm you land on **Dashboard** and see host specs + live green **Events: live** indicator.
-- [ ] **2. Doctor & Images:** Open **Doctor** (checks from `/v1/host`) and **Images & Layers** (confirm `ubuntu-24.04@1.0.1` is listed if cached).
+- [ ] **2. Doctor & Images:** Open **Doctor** (checks from `/v1/host`) and **Images & Layers** (confirm `ubuntu-24.04@1.0.1` is listed).
 - [ ] **3. Create Sandbox:** Click **+ Create Sandbox** (`name=demo`, `username=alice`, `image=ubuntu-24.04@1.0.1`, defaults). Confirm validation errors display inline if you test an invalid name.
 - [ ] **4. Start & Terminal:** Click **Start**, switch to **Terminal & Exec**, click **Connect**, and run:
   `sudo apt-get update && sudo apt-get install -y jq`

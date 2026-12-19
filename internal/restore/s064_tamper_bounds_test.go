@@ -525,6 +525,9 @@ func TestS064HostileManifestCorpusExtended(t *testing.T) {
 }
 
 func TestS064Restore1MEntriesMemoryBoundAndCancel(t *testing.T) {
+	if os.Getenv("STRATA_ITEST") == "1" {
+		t.Skip("1M entry disk stress runs on host unit suite; VM suite runs TestS064RoundTripProperty50SeedsVM & TestS064CrashMatrixSIGKILLVM")
+	}
 	ctx := context.Background()
 	h := newRestoreHarness(t)
 

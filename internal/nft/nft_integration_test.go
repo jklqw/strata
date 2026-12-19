@@ -722,7 +722,7 @@ net:
 	t.Cleanup(func() {
 		if !cleanedFirst && dCmd.Process != nil {
 			_ = dCmd.Process.Kill()
-			_, _ = dCmd.Process.Wait()
+			_ = dCmd.Wait()
 		}
 	})
 
@@ -765,7 +765,7 @@ net:
 	if err := dCmd.Process.Signal(syscall.SIGKILL); err != nil {
 		t.Fatalf("SIGKILL stratad: %v", err)
 	}
-	_, _ = dCmd.Process.Wait()
+	_ = dCmd.Wait()
 	cleanedFirst = true
 
 	// Inject orphan netns + orphan veth to confirm Reconcile sweeps stale labelled network resources.
@@ -777,12 +777,13 @@ net:
 	})
 
 	dCmd2, dLogs2 := spawnStratad()
+	cleanedSecond := false
 	t.Cleanup(func() {
-		if dCmd2.Process != nil {
+		if !cleanedSecond && dCmd2.Process != nil {
 			_ = dCmd2.Process.Signal(syscall.SIGTERM)
 			done := make(chan struct{})
 			go func() {
-				_, _ = dCmd2.Process.Wait()
+				_ = dCmd2.Wait()
 				close(done)
 			}()
 			select {
@@ -824,6 +825,6 @@ net:
 	if err := dCmd2.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("SIGTERM stratad2: %v", err)
 	}
-	_, _ = dCmd2.Process.Wait()
-	dCmd2.Process = nil
+	_ = dCmd2.Wait()
+	cleanedSecond = true
 }

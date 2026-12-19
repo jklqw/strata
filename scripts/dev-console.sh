@@ -8,19 +8,31 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-if [[ "${1:-}" == "stop" ]]; then
-  echo "Stopping strata-console and dev stratad inside strata-dev..."
-  ./scripts/vm.sh exec sudo bash -c '
-    for f in /run/strata-dev-console/console.pid /run/strata-dev-console/stratad.pid; do
-      if [ -f "$f" ]; then
-        kill "$(cat "$f")" 2>/dev/null || true
-        rm -f "$f"
-      fi
-    done
-  '
-  echo "Stopped."
-  exit 0
-fi
+BUILD_IMAGES=0
+for arg in "$@"; do
+  case "$arg" in
+    stop)
+      echo "Stopping strata-console and dev stratad inside strata-dev..."
+      ./scripts/vm.sh exec sudo bash -c '
+        for f in /run/strata-dev-console/console.pid /run/strata-dev-console/stratad.pid; do
+          if [ -f "$f" ]; then
+            kill "$(cat "$f")" 2>/dev/null || true
+            rm -f "$f"
+          fi
+        done
+      '
+      echo "Stopped."
+      exit 0
+      ;;
+    --build-images)
+      BUILD_IMAGES=1
+      ;;
+    *)
+      echo "Usage: $0 [--build-images | stop]" >&2
+      exit 2
+      ;;
+  esac
+done
 
 echo "[1/3] Building Linux binaries (stratad, strata, strata-init, strata-console)..."
 export PATH="$HOME/.local/go/bin:$HOME/.local/bin:$PATH"
@@ -35,7 +47,8 @@ echo "[3/3] Starting dev stratad + strata-console inside strata-dev..."
   RUN_DIR="/run/strata-dev-console"
   BIN_DIR="/workspace/strata/bin"
   mkdir -p "$STATE_DIR/blobs" "$RUN_DIR"
-  chmod 0700 "$STATE_DIR" "$RUN_DIR"
+  chmod 0711 "$STATE_DIR"
+  chmod 0700 "$STATE_DIR/blobs" "$RUN_DIR"
 
   # Stop any prior dev-console instance cleanly.
   for f in "$RUN_DIR/console.pid" "$RUN_DIR/stratad.pid"; do
@@ -75,6 +88,7 @@ keys:
 EOF
 
   mkdir -p "$STATE_DIR/data"
+  chmod 0711 "$STATE_DIR" "$STATE_DIR/data"
   nohup "$BIN_DIR/stratad" --config "$CFG_FILE" > "$RUN_DIR/stratad.log" 2>&1 &
   echo $! > "$RUN_DIR/stratad.pid"
 
@@ -102,6 +116,7 @@ EOF
   done
 
   TOKEN="$(tr -d "\r\n" < "$TOKEN_FILE")"
+  IMG_COUNT="$("$BIN_DIR/strata" --host "unix://$RUN_DIR/strata.sock" image ls --output json 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); imgs=d if isinstance(d,list) else d.get(\"images\",[]); print(len(imgs))" 2>/dev/null || echo 0)"
   echo ""
   echo "=============================================================="
   echo "  Strata Test Console is running inside strata-dev!"
@@ -109,6 +124,19 @@ EOF
   echo "  Token file (VM):   $TOKEN_FILE (mode 0600)"
   echo "  Daemon logs (VM):  $RUN_DIR/stratad.log"
   echo "  Console logs (VM): $RUN_DIR/console.log"
+  echo "  Images registered: $IMG_COUNT"
+  if [ "$IMG_COUNT" = "0" ]; then
+    echo "  WARNING: No images found in /var/lib/strata/dev-console/data!"
+    echo "           Build ubuntu-24.04@1.0.1 + toolchains with:"
+    echo "             ./scripts/dev-images.sh"
+    echo "           (or restart with ./scripts/dev-console.sh --build-images)"
+  fi
   echo "  Stop:              ./scripts/dev-console.sh stop"
   echo "=============================================================="
 '
+
+if [[ "$BUILD_IMAGES" == "1" ]]; then
+  echo ""
+  echo "Starting dev image build in background (--build-images)..."
+  "$REPO_ROOT/scripts/dev-images.sh"
+fi

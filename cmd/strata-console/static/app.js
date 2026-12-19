@@ -18,6 +18,7 @@
     selectedTab: "overview",
     host: null,
     sandboxes: [],
+    images: [],
     events: [],
     trackedJobs: new Map(),
     term: null,
@@ -269,14 +270,25 @@
   }
 
   async function refreshCore() {
-    const [host, sbxResp] = await Promise.allSettled([
+    const [host, sbxResp, imgResp] = await Promise.allSettled([
       apiJSON("/v1/host"),
       apiJSON("/v1/sandboxes"),
+      apiJSON("/v1/images"),
     ]);
     if (host.status === "fulfilled") state.host = host.value;
     if (sbxResp.status === "fulfilled") {
       state.sandboxes = Array.isArray(sbxResp.value) ? sbxResp.value : (sbxResp.value.sandboxes || sbxResp.value.items || []);
     }
+    if (imgResp.status === "fulfilled") {
+      state.images = Array.isArray(imgResp.value) ? imgResp.value : (imgResp.value.images || imgResp.value.items || []);
+    }
+  }
+
+  function imageRef(img) {
+    if (!img) return "";
+    if (img.ref) return img.ref;
+    if (img.name && img.version) return img.name + "@" + img.version;
+    return img.name || "";
   }
 
   async function render() {
@@ -394,11 +406,30 @@
     ));
   }
 
-  function openCreateSandboxModal() {
+  async function openCreateSandboxModal() {
+    try {
+      const imgResp = await apiJSON("/v1/images");
+      state.images = Array.isArray(imgResp) ? imgResp : (imgResp.images || imgResp.items || []);
+    } catch (_) {
+      state.images = [];
+    }
+    const refs = state.images.map(imageRef).filter(Boolean);
+    const hasImages = refs.length > 0;
+
     const fOwner = el("input", { type: "text", value: "demo-owner", required: true });
     const fName = el("input", { type: "text", placeholder: "dev-box", required: true });
     const fUser = el("input", { type: "text", value: "alice", required: true });
-    const fImage = el("input", { type: "text", value: "ubuntu-24.04@1.0.1", required: true });
+    const fImage = el("select", { disabled: !hasImages });
+    if (hasImages) {
+      const preferred = refs.includes("ubuntu-24.04@1.0.1") ? "ubuntu-24.04@1.0.1" : refs[0];
+      for (const r of refs) {
+        const opt = el("option", { value: r, text: r });
+        if (r === preferred) opt.selected = true;
+        fImage.appendChild(opt);
+      }
+    } else {
+      fImage.appendChild(el("option", { value: "", text: "No images available" }));
+    }
     const fToolchains = el("input", { type: "text", placeholder: "node-lts, python-3.12" });
     const fMem = el("input", { type: "number", value: "1024", min: "64" });
     const fCPU = el("input", { type: "number", value: "500", min: "100" });
@@ -407,6 +438,7 @@
     const errBox = el("div", { class: "alert alert-error hidden" });
 
     const body = el("div", { class: "stack" },
+      !hasImages ? el("div", { class: "warn-banner", text: "No images found. Build them with: ./scripts/dev-images.sh (or ./scripts/dev-console.sh --build-images). Create is disabled until an image is registered." }) : null,
       errBox,
       el("div", { class: "form-grid" },
         el("div", {}, el("label", { text: "Owner ID" }), fOwner),
@@ -427,7 +459,10 @@
       type: "button",
       class: "btn btn-primary",
       text: "Create",
+      disabled: !hasImages,
+      title: hasImages ? "Create sandbox" : "No images registered. Run ./scripts/dev-images.sh first.",
       onclick: async () => {
+        if (!hasImages) return;
         errBox.classList.add("hidden");
         const tcs = fToolchains.value.split(",").map((s) => s.trim()).filter(Boolean);
         try {
@@ -992,6 +1027,14 @@
   async function renderImages() {
     topTitle.textContent = "Images & Layers";
     const [imgs, layers] = await Promise.allSettled([apiJSON("/v1/images"), apiJSON("/v1/layers")]);
+    const imgList = imgs.status === "fulfilled" ? (Array.isArray(imgs.value) ? imgs.value : (imgs.value.images || imgs.value.items || [])) : [];
+    state.images = imgList;
+    if (imgs.status === "fulfilled" && imgList.length === 0) {
+      root.appendChild(el("div", {
+        class: "warn-banner",
+        text: "No images found. Build ubuntu-24.04@1.0.1 and the 5 toolchain layers into the dev daemon with: ./scripts/dev-images.sh (or ./scripts/dev-console.sh --build-images). Monitor progress with: ./scripts/dev-images.sh status",
+      }));
+    }
     root.appendChild(el("div", { class: "card" }, el("h2", { text: "Images" }), el("pre", { class: "pre", text: JSON.stringify(imgs.status === "fulfilled" ? imgs.value : imgs.reason.message, null, 2) })));
     root.appendChild(el("div", { class: "card" }, el("h2", { text: "Layers" }), el("pre", { class: "pre", text: JSON.stringify(layers.status === "fulfilled" ? layers.value : layers.reason.message, null, 2) })));
   }

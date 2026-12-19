@@ -9,7 +9,9 @@
 To exercise sandboxes, terminal, Home API files, checkpoints, diff, evict/hydrate, clone, and GC in a browser against the `strata-dev` VM:
 
 ```bash
-./scripts/dev-console.sh
+./scripts/dev-console.sh --build-images
+# Check image build progress (~15-25 min on first run; idempotent thereafter):
+./scripts/dev-images.sh status
 ```
 
 Open the printed `http://127.0.0.1:8088/login?token=...` URL (stop with `./scripts/dev-console.sh stop`). See [`docs/console.md`](docs/console.md) for the security model and 15-minute walkthrough checklist. Never expose the console beyond localhost.

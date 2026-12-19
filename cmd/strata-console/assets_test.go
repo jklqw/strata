@@ -69,3 +69,21 @@ func TestStaticJSNoDangerousDOMSinks(t *testing.T) {
 		}
 	}
 }
+
+func TestStaticJSEmptyImageStateAndCreateGuard(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("static", "app.js"))
+	if err != nil {
+		t.Fatalf("read app.js: %v", err)
+	}
+	src := string(raw)
+	for _, want := range []string{
+		"No images found. Build them with: ./scripts/dev-images.sh",
+		"No images found. Build ubuntu-24.04@1.0.1",
+		"disabled: !hasImages",
+		"No images available",
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("app.js missing expected empty-image guard/message %q", want)
+		}
+	}
+}
