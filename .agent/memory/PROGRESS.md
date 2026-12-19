@@ -80,7 +80,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 
 ## Phase S5 — Resources, idle, scheduling, observability (`phase/05-ops`)
 - [x] **S067** `feat(stats): add per-sandbox stats collector` (2026-12-19)
-- [ ] **S068** `feat(metrics): add Prometheus endpoint, stats API and SSE stream`
+- [x] **S068** `feat(metrics): add Prometheus endpoint, stats API and SSE stream` (2026-12-19)
 - [ ] **S069** `feat(usage): add per-sandbox and per-owner usage breakdown API`
 - [ ] **S070** `feat(idle): add idle detector with final-checkpoint auto-stop`
 - [ ] **S071** `feat(sched): add admission control and capacity API`
