@@ -139,6 +139,8 @@ func RunIO(ctx context.Context, args []string, stdin io.Reader, stdout, stderr i
 		return runGC(ctx, &opts, subArgs, stdout, stderr)
 	case "usage":
 		return runUsage(ctx, &opts, subArgs, stdout, stderr)
+	case "stats":
+		return runStats(ctx, &opts, subArgs, stdout, stderr)
 	case "exec":
 		return runSandboxExec(ctx, &opts, subArgs, stdout, stderr)
 	case "shell":
