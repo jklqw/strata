@@ -87,7 +87,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S072** `feat(oom): add OOM policy, events and diagnostics` (2026-12-19)
 - [x] **S073** `feat(abuse): add abuse detectors, events and optional auto-throttle` (2026-12-19)
 - [x] **S074** `feat(pause): add freeze-on-idle and auto-thaw` (2026-12-19)
-- [ ] **S075** `feat(cache): add local chunk cache with LRU eviction`
+- [x] **S075** `feat(cache): add local chunk cache with LRU eviction` (2026-12-19)
 - [ ] **S076** `feat(limits): add live limit updates`
 - [ ] **S077** `feat(host): add daemon protection, systemd unit hardening and resource reservation`
 - [ ] **S078** `test(ops): add idle, admission, live-limit, abuse and 50-sandbox churn soak tests`
