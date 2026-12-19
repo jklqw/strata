@@ -114,6 +114,51 @@
     return resp;
   }
 
+  function formatAPIError(data, status) {
+    const code = data && data.code ? String(data.code) : "";
+    const rawMsg = data && (data.message || data.error) ? String(data.message || data.error) : ("HTTP " + status);
+    const reqID = data && data.request_id ? String(data.request_id) : "";
+    const hints = {
+      sandbox_conflict: "Sandbox state does not allow this action right now",
+      capacity_exceeded: "Host capacity exceeded — stop/evict another sandbox or lower limits",
+      quota: "Disk or storage quota exceeded — free space or increase disk_mb",
+      quota_exceeded: "Disk or storage quota exceeded — free space or increase disk_mb",
+      checkpoint_corrupt: "Checkpoint integrity check failed — restore was aborted safely",
+      not_found: "Requested resource was not found",
+    };
+    const prefix = hints[code];
+    let msg = prefix ? (prefix + " (" + rawMsg + ")") : rawMsg;
+    if (reqID) msg += " [request_id: " + reqID + "]";
+    return msg;
+  }
+
+  function nonRunningBanner(sb, featureLabel) {
+    const st = String(sb.state || "unknown").toLowerCase();
+    const btns = [];
+    const doAction = async (verb, label) => {
+      try {
+        await apiJSON("/v1/sandboxes/" + encodeURIComponent(sb.id) + ":" + verb, { method: "POST", json: {} });
+        toast(label + " requested", "ok");
+        render();
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    };
+    if (st === "cold") {
+      btns.push(el("button", { type: "button", class: "btn btn-sm", text: "Hydrate", onclick: () => doAction("hydrate", "Hydrate") }));
+    }
+    if (st === "paused") {
+      btns.push(el("button", { type: "button", class: "btn btn-sm btn-primary", text: "Resume sandbox", onclick: () => doAction("resume", "Resume") }));
+    }
+    if (st === "stopped" || st === "cold") {
+      btns.push(el("button", { type: "button", class: "btn btn-sm btn-primary", text: "Start sandbox", onclick: () => doAction("start", "Start") }));
+    }
+    return el("div", { class: "warn-banner row-between" },
+      el("span", { text: featureLabel + " is disabled while sandbox is '" + st + "'." }),
+      btns.length ? el("div", { class: "row" }, btns) : null
+    );
+  }
+
   async function apiJSON(path, opts) {
     const o = Object.assign({}, opts || {});
     const headers = Object.assign({}, o.headers || {});
@@ -130,8 +175,7 @@
       try { data = JSON.parse(text); } catch (_) { data = { raw: text }; }
     }
     if (!resp.ok) {
-      const msg = (data && (data.message || data.error)) ? (data.message || data.error) : ("HTTP " + resp.status);
-      const err = new Error(msg);
+      const err = new Error(formatAPIError(data, resp.status));
       err.status = resp.status;
       err.data = data;
       throw err;
@@ -579,6 +623,7 @@
       ["overview", "Overview & Limits"],
       ["terminal", "Terminal & Exec"],
       ["files", "Files (Home)"],
+      ["ports", "Ports"],
       ["checkpoints", "Checkpoints"],
       ["diff", "Diff"],
       ["logs", "Logs"],
@@ -605,6 +650,7 @@
     if (state.selectedTab === "overview") await renderTabOverview(panel, sb);
     else if (state.selectedTab === "terminal") renderTabTerminal(panel, sb);
     else if (state.selectedTab === "files") await renderTabFiles(panel, sb);
+    else if (state.selectedTab === "ports") await renderTabPorts(panel, sb);
     else if (state.selectedTab === "checkpoints") await renderTabCheckpoints(panel, sb);
     else if (state.selectedTab === "diff") await renderTabDiff(panel, sb);
     else if (state.selectedTab === "logs") await renderTabLogs(panel, sb);
@@ -677,6 +723,27 @@
     ));
   }
 
+  async function renderTabPorts(panel, sb) {
+    const isRunning = String(sb.state || "").toLowerCase() === "running";
+    if (!isRunning) {
+      panel.appendChild(nonRunningBanner(sb, "Port discovery"));
+      return;
+    }
+    const out = el("pre", { class: "pre", text: "Loading listening ports…" });
+    const loadPorts = async () => {
+      const data = await apiJSON("/v1/sandboxes/" + encodeURIComponent(sb.id) + "/ports");
+      out.textContent = JSON.stringify(data.ports || data || [], null, 2);
+    };
+    panel.appendChild(el("div", { class: "card stack" },
+      el("div", { class: "row-between" },
+        el("h3", { class: "m-0", text: "Listening Ports" }),
+        el("button", { type: "button", class: "btn btn-sm", text: "Refresh", onclick: () => loadPorts().catch((err) => toast(err.message, "error")) })
+      ),
+      out
+    ));
+    try { await loadPorts(); } catch (err) { out.textContent = "Error: " + err.message; }
+  }
+
   function decodeBase64Bytes(b64) {
     const bin = atob(b64);
     const bytes = new Uint8Array(bin.length);
@@ -685,7 +752,11 @@
   }
 
   function renderTabTerminal(panel, sb) {
-    const statusLbl = el("span", { class: "small muted", text: "Connecting…" });
+    const isRunning = String(sb.state || "").toLowerCase() === "running";
+    if (!isRunning) {
+      panel.appendChild(nonRunningBanner(sb, "Terminal & Exec"));
+    }
+    const statusLbl = el("span", { class: "small muted", text: isRunning ? "Connecting…" : "Disabled (" + (sb.state || "stopped") + ")" });
     const termBox = el("div", { class: "term-box" });
     const termCard = el("div", { class: "card term-card" });
 
@@ -821,10 +892,11 @@
       },
     });
 
-    const cmdInput = el("input", { type: "text", class: "grow mono", placeholder: "sudo apt update" });
-    cmdInput.addEventListener("keydown", (ev) => { if (ev.key === "Enter") runExec(); });
+    const cmdInput = el("input", { type: "text", class: "grow mono", placeholder: "sudo apt update", disabled: !isRunning });
+    cmdInput.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && isRunning) runExec(); });
     const execOut = el("pre", { class: "pre", text: "" });
     const runExec = async () => {
+      if (!isRunning) return;
       const cmdStr = cmdInput.value.trim();
       if (!cmdStr) return;
       execOut.textContent = "Running…\n";
@@ -834,6 +906,12 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ cmd: ["/bin/sh", "-c", cmdStr], timeout_s: 120 }),
         });
+        if (!resp.ok) {
+          let data = null;
+          try { data = JSON.parse(await resp.text()); } catch (_) {}
+          execOut.textContent = "Error: " + formatAPIError(data, resp.status);
+          return;
+        }
         const reader = resp.body.getReader();
         const dec = new TextDecoder();
         const outDec = new TextDecoder("utf-8", { fatal: false });
@@ -880,31 +958,33 @@
         el("button", { type: "button", class: "btn btn-sm", text: "Copy", onclick: () => { if (state.term && navigator.clipboard) navigator.clipboard.writeText(state.term.getSelection() || "").catch(() => {}); } }),
         el("button", { type: "button", class: "btn btn-sm", text: "Clear", onclick: () => { if (state.term) state.term.clear(); } }),
         fsBtn,
-        el("button", { type: "button", class: "btn btn-sm btn-primary", text: "New Session", onclick: () => connectTerm(false) }),
-        el("button", { type: "button", class: "btn btn-sm", text: "Reconnect", onclick: () => connectTerm(true) }),
-        el("button", { type: "button", class: "btn btn-sm", text: "Disconnect", onclick: () => { cleanupActiveStreams(); statusLbl.textContent = "Disconnected"; } })
+        el("button", { type: "button", class: "btn btn-sm btn-primary", text: "New Session", disabled: !isRunning, onclick: () => connectTerm(false) }),
+        el("button", { type: "button", class: "btn btn-sm", text: "Reconnect", disabled: !isRunning, onclick: () => connectTerm(true) }),
+        el("button", { type: "button", class: "btn btn-sm", text: "Disconnect", disabled: !isRunning, onclick: () => { cleanupActiveStreams(); statusLbl.textContent = "Disconnected"; } })
       )
     ));
     termCard.appendChild(termBox);
     panel.appendChild(termCard);
     panel.appendChild(el("div", { class: "card stack" },
       el("h3", { class: "m-0", text: "One-Shot Exec (streamed)" }),
-      el("div", { class: "row" }, cmdInput, el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Run", onclick: runExec })),
+      el("div", { class: "row" }, cmdInput, el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Run", disabled: !isRunning, onclick: runExec })),
       execOut
     ));
 
     // Auto-connect when the sandbox is running.
-    if (String(sb.state || "").toLowerCase() === "running") {
+    if (isRunning) {
       setTimeout(() => connectTerm(false), 30);
-    } else {
-      statusLbl.textContent = "Sandbox is " + (sb.state || "stopped") + " (start it to connect)";
     }
   }
 
   async function renderTabFiles(panel, sb) {
+    const isRunning = String(sb.state || "").toLowerCase() === "running";
+    if (!isRunning) {
+      panel.appendChild(nonRunningBanner(sb, "File editing"));
+    }
     const pathInput = el("input", { type: "text", class: "grow mono", value: state.homePath, placeholder: "(root of home)" });
     const listBody = el("tbody");
-    const editor = el("textarea", { class: "editor-area", placeholder: "Select a small text file to view/edit." });
+    const editor = el("textarea", { class: "editor-area", placeholder: isRunning ? "Select a small text file to view/edit." : "Start the sandbox to edit files.", disabled: !isRunning });
     const etagLbl = el("span", { class: "small muted mono", text: "ETag: none" });
     const fileTitle = el("span", { class: "mono small", text: state.homeSelectedFile || "No file selected" });
 
@@ -930,8 +1010,8 @@
           el("td", { class: "row" },
             e.type === "dir"
               ? el("button", { type: "button", class: "btn btn-sm", text: "Open", onclick: () => { pathInput.value = entryPath; loadTree().catch((err) => toast(err.message, "error")); } })
-              : (e.type !== "symlink" ? el("button", { type: "button", class: "btn btn-sm", text: "Edit", onclick: () => openFile(entryPath) }) : el("span", { class: "muted small", text: "unsupported" })),
-            el("button", { type: "button", class: "btn btn-sm btn-danger", text: "Delete", onclick: () => confirmDangerous("Delete Home Entry", "Delete " + entryPath + " from home?", entryPath, async () => {
+              : (e.type !== "symlink" ? el("button", { type: "button", class: "btn btn-sm", text: "Edit", disabled: !isRunning, onclick: () => openFile(entryPath) }) : el("span", { class: "muted small", text: "unsupported" })),
+            el("button", { type: "button", class: "btn btn-sm btn-danger", text: "Delete", disabled: !isRunning, onclick: () => confirmDangerous("Delete Home Entry", "Delete " + entryPath + " from home?", entryPath, async () => {
               await apiFetch("/v1/sandboxes/" + encodeURIComponent(sb.id) + "/home/files/" + encodeURIComponent(entryPath), { method: "DELETE" });
               toast("Deleted " + entryPath, "ok");
               await loadTree();
@@ -979,13 +1059,13 @@
       }
     };
 
-    const newFileInput = el("input", { type: "text", placeholder: "hello.txt", class: "mono" });
+    const newFileInput = el("input", { type: "text", placeholder: "hello.txt", class: "mono", disabled: !isRunning });
     panel.appendChild(el("div", { class: "card stack" },
       el("div", { class: "row" },
         pathInput,
         el("button", { type: "button", class: "btn btn-sm btn-primary", text: "List", onclick: () => loadTree().catch((err) => toast(err.message, "error")) }),
         newFileInput,
-        el("button", { type: "button", class: "btn btn-sm", text: "New File", onclick: () => {
+        el("button", { type: "button", class: "btn btn-sm", text: "New File", disabled: !isRunning, onclick: () => {
           const p = (state.homePath ? state.homePath + "/" : "") + newFileInput.value.trim();
           if (!newFileInput.value.trim()) return;
           state.homeSelectedFile = p;
@@ -1004,10 +1084,12 @@
       el("div", { class: "row-between" }, fileTitle, etagLbl),
       editor,
       el("div", { class: "row" },
-        el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Save (If-Match)", onclick: saveFile })
+        el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Save (If-Match)", disabled: !isRunning, onclick: saveFile })
       )
     ));
-    try { await loadTree(); } catch (err) { toast(err.message, "error"); }
+    if (isRunning || String(sb.state || "").toLowerCase() === "stopped") {
+      try { await loadTree(); } catch (err) { toast(err.message, "error"); }
+    }
   }
 
   async function renderTabCheckpoints(panel, sb) {

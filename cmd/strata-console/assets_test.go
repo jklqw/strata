@@ -87,3 +87,27 @@ func TestStaticJSEmptyImageStateAndCreateGuard(t *testing.T) {
 		}
 	}
 }
+
+func TestStaticJSStateGuardsAndErrorMapping(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("static", "app.js"))
+	if err != nil {
+		t.Fatalf("read app.js: %v", err)
+	}
+	src := string(raw)
+	for _, want := range []string{
+		"function formatAPIError(",
+		"sandbox_conflict:",
+		"capacity_exceeded:",
+		"quota:",
+		"request_id",
+		"function nonRunningBanner(",
+		"Start sandbox",
+		"Hydrate",
+		"renderTabPorts",
+		"disabled: !isRunning",
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("app.js missing expected UX guard/mapping %q", want)
+		}
+	}
+}
