@@ -117,3 +117,21 @@ func TestDiskWatermarkAndRelease(t *testing.T) {
 		t.Fatalf("expected 0 reservations after Release, got %d", snap.ReservationsCount)
 	}
 }
+
+func TestHostReservationSubtractedFromBudget(t *testing.T) {
+	s := NewScheduler(Options{
+		HostMemoryMB:     2000,
+		HostCPUMillis:    4000,
+		ReserveMemoryMB:  1000,
+		ReserveCPUMillis: 1000,
+		MemCommitRatio:   0.9,
+		CPUOvercommit:    4.0,
+	})
+	snap, err := s.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if snap.MemoryBudgetMB != 900 || snap.CPUBudgetMillis != 12000 {
+		t.Fatalf("unexpected reserved budgets: mem=%d cpu=%d", snap.MemoryBudgetMB, snap.CPUBudgetMillis)
+	}
+}

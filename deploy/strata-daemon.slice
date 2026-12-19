@@ -1,0 +1,8 @@
+[Unit]
+Description=Strata Daemon Protected Slice (OS and control-plane headroom)
+Before=slices.target
+
+[Slice]
+# Guarantee minimum resident memory and priority CPU scheduling under sandbox pressure.
+MemoryMin=512M
+CPUWeight=1000

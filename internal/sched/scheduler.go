@@ -66,6 +66,8 @@ type Options struct {
 	DB                   *store.Store
 	HostMemoryMB         int64
 	HostCPUMillis        int64
+	ReserveMemoryMB      int64
+	ReserveCPUMillis     int64
 	MemCommitRatio       float64
 	CPUOvercommit        float64
 	DiskFreeWatermarkPct int
@@ -79,6 +81,8 @@ type Scheduler struct {
 	db                   *store.Store
 	hostMemMB            int64
 	hostCPUMillis        int64
+	reserveMemMB         int64
+	reserveCPUMillis     int64
 	memCommitRatio       float64
 	cpuOvercommit        float64
 	diskFreeWatermarkPct int
@@ -105,6 +109,8 @@ func NewScheduler(opts Options) *Scheduler {
 		db:                   opts.DB,
 		hostMemMB:            opts.HostMemoryMB,
 		hostCPUMillis:        opts.HostCPUMillis,
+		reserveMemMB:         max(0, opts.ReserveMemoryMB),
+		reserveCPUMillis:     max(0, opts.ReserveCPUMillis),
 		memCommitRatio:       memRatio,
 		cpuOvercommit:        cpuOver,
 		diskFreeWatermarkPct: diskWM,
@@ -114,14 +120,20 @@ func NewScheduler(opts Options) *Scheduler {
 	}
 }
 
+func (s *Scheduler) budgets() (memBudget, cpuBudget int64) {
+	usableMem := max(0, s.hostMemMB-s.reserveMemMB)
+	usableCPU := max(0, s.hostCPUMillis-s.reserveCPUMillis)
+	return int64(math.Floor(float64(usableMem) * s.memCommitRatio)),
+		int64(math.Floor(float64(usableCPU) * s.cpuOvercommit))
+}
+
 // Reserve atomically checks host capacity inside a SQLite transaction and records a reservation.
 // Concurrent callers serialize cleanly via store.Store.Tx (SetMaxOpenConns(1)).
 func (s *Scheduler) Reserve(ctx context.Context, sb *sandbox.Sandbox) error {
 	if s.db == nil || sb == nil {
 		return nil
 	}
-	memBudget := int64(math.Floor(float64(s.hostMemMB) * s.memCommitRatio))
-	cpuBudget := int64(math.Floor(float64(s.hostCPUMillis) * s.cpuOvercommit))
+	memBudget, cpuBudget := s.budgets()
 
 	return s.db.Tx(ctx, func(tx *sql.Tx) error {
 		// Idempotent: if already reserved for this sandbox, update only if delta fits.
@@ -263,13 +275,14 @@ func (s *Scheduler) Reconcile(ctx context.Context, activeIDs map[string]bool) (i
 
 // Snapshot computes current host capacity, reservations, sandbox counts, and warnings.
 func (s *Scheduler) Snapshot(ctx context.Context) (HostCapacity, error) {
+	memBudget, cpuBudget := s.budgets()
 	snap := HostCapacity{
 		HostMemoryMB:         s.hostMemMB,
 		MemoryCommitRatio:    s.memCommitRatio,
-		MemoryBudgetMB:       int64(math.Floor(float64(s.hostMemMB) * s.memCommitRatio)),
+		MemoryBudgetMB:       memBudget,
 		HostCPUMillis:        s.hostCPUMillis,
 		CPUOvercommit:        s.cpuOvercommit,
-		CPUBudgetMillis:      int64(math.Floor(float64(s.hostCPUMillis) * s.cpuOvercommit)),
+		CPUBudgetMillis:      cpuBudget,
 		DiskFreeWatermarkPct: s.diskFreeWatermarkPct,
 		MaxSandboxes:         s.maxSandboxes,
 		MaxRunning:           s.maxRunning,

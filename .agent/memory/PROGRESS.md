@@ -89,7 +89,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S074** `feat(pause): add freeze-on-idle and auto-thaw` (2026-12-19)
 - [x] **S075** `feat(cache): add local chunk cache with LRU eviction` (2026-12-19)
 - [x] **S076** `feat(limits): add live limit updates` (2026-12-19)
-- [ ] **S077** `feat(host): add daemon protection, systemd unit hardening and resource reservation`
+- [x] **S077** `feat(host): add daemon protection, systemd unit hardening and resource reservation` (2026-12-19)
 - [ ] **S078** `test(ops): add idle, admission, live-limit, abuse and 50-sandbox churn soak tests`
 - [ ] **S079** `docs(ops): add operations guide and runbooks`
 
