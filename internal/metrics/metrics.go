@@ -34,11 +34,13 @@ type Registry struct {
 	blobErrorsTotal    atomic.Int64
 	hookSuccessTotal   atomic.Int64
 	hookFailureTotal   atomic.Int64
+	abuseSuspectTotal  atomic.Int64
 	reconcileDriftLast atomic.Int64
 	jobQueueDepth      atomic.Int64
 	blobOpCount        atomic.Int64
 	blobOpDurationMS   atomic.Int64
 	healthy            atomic.Int64
+	abuseByKey         map[string]int64
 }
 
 // NewRegistry constructs a Prometheus metrics Registry.
@@ -53,6 +55,7 @@ func NewRegistry(version string, collector *stats.Collector, maxSandboxSeries in
 		version:          version,
 		maxSandboxSeries: maxSandboxSeries,
 		statsCollector:   collector,
+		abuseByKey:       make(map[string]int64),
 	}
 	r.healthy.Store(1)
 	return r
@@ -93,6 +96,19 @@ func (r *Registry) IncHookResult(ok bool) {
 	}
 }
 
+// IncAbuseSuspect increments bounded-cardinality abuse suspect counters (signal + hashed owner).
+func (r *Registry) IncAbuseSuspect(signal, ownerID string) {
+	r.abuseSuspectTotal.Add(1)
+	key := promEscape(signal) + "|" + hashOwner(ownerID)
+	r.mu.Lock()
+	if len(r.abuseByKey) < r.maxSandboxSeries {
+		r.abuseByKey[key]++
+	} else if _, ok := r.abuseByKey[key]; ok {
+		r.abuseByKey[key]++
+	}
+	r.mu.Unlock()
+}
+
 // SetJobQueueDepth sets the current queued/running job count.
 func (r *Registry) SetJobQueueDepth(n int64) { r.jobQueueDepth.Store(n) }
 
@@ -127,6 +143,7 @@ func (r *Registry) WritePrometheus(w io.Writer) {
 	writeCounter(w, "strata_blobstore_errors_total", "Total blobstore operation errors.", fmt.Sprintf(" %d", r.blobErrorsTotal.Load()))
 	writeCounter(w, "strata_hook_deliveries_total", "Total webhook deliveries by outcome.", fmt.Sprintf(`{outcome="ok"} %d`, r.hookSuccessTotal.Load()))
 	_, _ = fmt.Fprintf(w, "strata_hook_deliveries_total{outcome=\"error\"} %d\n", r.hookFailureTotal.Load())
+	writeCounter(w, "strata_abuse_suspect_total", "Total abuse.suspect events emitted.", fmt.Sprintf(" %d", r.abuseSuspectTotal.Load()))
 
 	if r.statsCollector == nil {
 		return

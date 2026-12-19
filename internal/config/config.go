@@ -86,6 +86,7 @@ type Config struct {
 	Idle         IdleConfig         `yaml:"idle" json:"idle"`
 	Cache        CacheConfig        `yaml:"cache" json:"cache"`
 	Abuse        AbuseConfig        `yaml:"abuse" json:"abuse"`
+	Metrics      MetricsConfig      `yaml:"metrics" json:"metrics"`
 	Events       EventsConfig       `yaml:"events" json:"events"`
 	Log          LogConfig          `yaml:"log" json:"log"`
 	Hooks        HooksConfig        `yaml:"hooks" json:"hooks"`
@@ -258,6 +259,13 @@ type AbuseConfig struct {
 	ConnRatePerS int      `yaml:"conn_rate_per_s" json:"conn_rate_per_s"`
 	ScanPorts    int      `yaml:"scan_ports" json:"scan_ports"`
 	AutoThrottle bool     `yaml:"auto_throttle" json:"auto_throttle"`
+}
+
+// MetricsConfig configures the optional loopback Prometheus /metrics TCP listener.
+type MetricsConfig struct {
+	Listen           string `yaml:"listen" json:"listen"`
+	BearerTokenFile  string `yaml:"bearer_token_file" json:"bearer_token_file"`
+	MaxSandboxSeries int    `yaml:"max_sandbox_series" json:"max_sandbox_series"`
 }
 
 // EventsConfig configures the persisted event ring buffer size.

@@ -37,6 +37,8 @@ type Manager struct {
 
 	mu               sync.Mutex
 	watchers         map[string]*oomWatcher
+	oomHistory       *OOMHistoryStore
+	oomCallback      func(OOMDiagnostic)
 	daemonProtected  bool
 	origDaemonCgroup string
 	blockDevMajorMin string
@@ -357,6 +359,53 @@ func (m *Manager) WatchOOM(ownerID, sandboxID string) error {
 			slog.String("memory_max", memMaxStr),
 		)
 
+		var memLimit int64
+		if v, pErr := strconv.ParseInt(strings.TrimSpace(memMaxStr), 10, 64); pErr == nil && v > 0 {
+			memLimit = v
+		}
+		var oomCount, oomKillCount int64
+		if cur.OOM > (1<<63 - 1) {
+			oomCount = 1<<63 - 1
+		} else {
+			oomCount = int64(cur.OOM)
+		}
+		if cur.OOMKill > (1<<63 - 1) {
+			oomKillCount = 1<<63 - 1
+		} else {
+			oomKillCount = int64(cur.OOMKill)
+		}
+		diag := OOMDiagnostic{
+			SandboxID:     sandboxID,
+			OwnerID:       ownerID,
+			OOMCount:      oomCount,
+			OOMKillCount:  oomKillCount,
+			MemLimitBytes: memLimit,
+			ScopeKilled:   deltaGroupKill > 0,
+			ActionTaken:   OOMPolicyNone,
+			OccurredAt:    time.Now().UTC(),
+		}
+		m.mu.Lock()
+		hist := m.oomHistory
+		cb := m.oomCallback
+		m.mu.Unlock()
+		if hist != nil {
+			rCtx, rCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			if rErr := hist.Record(rCtx, diag); rErr != nil {
+				m.logger.Warn("failed to persist OOM diagnostic", slog.String("sandbox_id", sandboxID), slog.String("error", rErr.Error()))
+			}
+			rCancel()
+		}
+		if cb != nil {
+			go func(d OOMDiagnostic) {
+				defer func() {
+					if rec := recover(); rec != nil {
+						m.logger.Error("OOM callback recovered panic", slog.Any("panic", rec))
+					}
+				}()
+				cb(d)
+			}(diag)
+		}
+
 		if m.bus != nil {
 			payload, _ := json.Marshal(map[string]any{
 				"oom":                  cur.OOM,
@@ -385,6 +434,20 @@ func (m *Manager) WatchOOM(ownerID, sandboxID string) error {
 	m.watchers[sandboxID] = &oomWatcher{cancel: cancel, handle: handle}
 	m.mu.Unlock()
 	return nil
+}
+
+// SetOOMHistory configures bounded SQLite persistence for OOM diagnostic events.
+func (m *Manager) SetOOMHistory(h *OOMHistoryStore) {
+	m.mu.Lock()
+	m.oomHistory = h
+	m.mu.Unlock()
+}
+
+// SetOOMCallback registers an optional callback invoked asynchronously on OOM kill events.
+func (m *Manager) SetOOMCallback(fn func(OOMDiagnostic)) {
+	m.mu.Lock()
+	m.oomCallback = fn
+	m.mu.Unlock()
 }
 
 // UnwatchOOM stops the active OOM watcher for sandboxID if present.

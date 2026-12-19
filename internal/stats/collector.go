@@ -391,6 +391,16 @@ func (c *Collector) History(sandboxID string, limit int) []Sample {
 	return r.history(limit)
 }
 
+// Remove drops cached samples, counters, and disk cache for a deleted/evicted sandbox
+// so ring memory and Prometheus series cardinality remain strictly bounded.
+func (c *Collector) Remove(sandboxID string) {
+	c.mu.Lock()
+	delete(c.rings, sandboxID)
+	delete(c.prev, sandboxID)
+	delete(c.diskCache, sandboxID)
+	c.mu.Unlock()
+}
+
 // LatestByOwner returns the latest sample for every sandbox belonging to ownerID (or all if empty).
 func (c *Collector) LatestByOwner(ownerID string) []Sample {
 	c.mu.RLock()

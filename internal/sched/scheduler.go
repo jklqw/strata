@@ -31,6 +31,11 @@ func (e *CapacityError) Error() string {
 // Unwrap satisfies errors.Is(err, ErrCapacityExceeded).
 func (e *CapacityError) Unwrap() error { return ErrCapacityExceeded }
 
+// CapacityDetails exposes the machine-readable error code and payload without import cycles.
+func (e *CapacityError) CapacityDetails() (string, any) {
+	return "capacity_exceeded", e
+}
+
 // HostCapacity reports current host capacity, allocations, reservations, and state counts.
 type HostCapacity struct {
 	HostMemoryMB         int64    `json:"host_memory_mb"`

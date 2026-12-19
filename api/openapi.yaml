@@ -299,6 +299,30 @@ paths:
         "429":
           description: Too many concurrent stats streams
 
+  /v1/sandboxes/{id}/oom:
+    get:
+      summary: List recent OOM diagnostic events for a sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Bounded per-sandbox OOM diagnostic history
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
   /v1/images:
     get:
       operationId: listImages

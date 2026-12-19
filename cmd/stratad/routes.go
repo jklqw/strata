@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/jklqw/strata/internal/api"
+	"github.com/jklqw/strata/internal/cgroup"
 	"github.com/jklqw/strata/internal/checkpoint"
 	"github.com/jklqw/strata/internal/config"
 	"github.com/jklqw/strata/internal/diff"
@@ -48,6 +49,7 @@ type routeDeps struct {
 	GC         *gc.Service
 	Usage      *usage.Service
 	Stats      *stats.Collector
+	OOMHistory *cgroup.OOMHistoryStore
 }
 
 func registerDaemonRoutes(srv *api.Server, deps routeDeps) {
@@ -88,5 +90,6 @@ func registerDaemonRoutes(srv *api.Server, deps routeDeps) {
 			col = stats.NewCollector(stats.Options{})
 		}
 		stats.NewHandler(col).Register(mux)
+		cgroup.RegisterOOMRoutes(mux, deps.OOMHistory)
 	})
 }

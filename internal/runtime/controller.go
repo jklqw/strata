@@ -57,6 +57,13 @@ type QuotaManager interface {
 	EnsureSandbox(ctx context.Context, sb *sandbox.Sandbox) error
 }
 
+// Scheduler performs atomic capacity reservations on sandbox start and releases on stop/crash (S071).
+type Scheduler interface {
+	Reserve(ctx context.Context, sb *sandbox.Sandbox) error
+	Release(ctx context.Context, sandboxID string) error
+	Reconcile(ctx context.Context, activeIDs map[string]bool) (int, error)
+}
+
 // HookManager handles lock-free signed pre_start and post_stop webhook execution and eviction gating (S060).
 type HookManager interface {
 	RunPreStart(ctx context.Context, sb *sandbox.Sandbox) error
@@ -79,6 +86,7 @@ type ControllerOptions struct {
 	Cgroups      CgroupManager
 	Net          NetworkManager
 	Quota        QuotaManager
+	Scheduler    Scheduler
 	Driver       Driver
 	Bus          *events.Bus
 	Logger       *slog.Logger
@@ -109,6 +117,7 @@ type Controller struct {
 	cgroups           CgroupManager
 	net               NetworkManager
 	quota             QuotaManager
+	scheduler         Scheduler
 	driver            Driver
 	bus               *events.Bus
 	logger            *slog.Logger
@@ -167,6 +176,7 @@ func NewController(opts ControllerOptions) (*Controller, error) {
 		cgroups:           opts.Cgroups,
 		net:               opts.Net,
 		quota:             opts.Quota,
+		scheduler:         opts.Scheduler,
 		driver:            opts.Driver,
 		bus:               opts.Bus,
 		logger:            logger,
@@ -504,6 +514,16 @@ func (c *Controller) startFromStartingLocked(ctx context.Context, sb *sandbox.Sa
 	_ = os.Remove(readyMarker)
 	consoleOffset := fileSizeOrZero(consoleLog)
 	nowNS := time.Now().UTC().UnixNano()
+
+	// 0. Atomic scheduler capacity reservation (released on every unwind/error path).
+	if c.scheduler != nil {
+		if err := c.scheduler.Reserve(ctx, sb); err != nil {
+			return nil, err
+		}
+		rollbacks = append(rollbacks, func() {
+			_ = c.scheduler.Release(context.WithoutCancel(ctx), sb.ID)
+		})
+	}
 
 	// 4. Record runtime_containers intent BEFORE invoking external runtime CLI (crash recovery).
 	if err := c.upsertRuntimeRecord(ctx, sb.ID, bundle.BundleDir, pidFile, consoleLog, 0, StatusCreating, nowNS); err != nil {
@@ -1121,6 +1141,9 @@ func (c *Controller) cleanupSandboxResources(ctx context.Context, sandboxID, sbD
 		_ = c.net.TeardownSandbox(ctx, sandboxID)
 	}
 	_ = c.overlays.UnmountSandbox(ctx, sandboxID, sbDir)
+	if c.scheduler != nil {
+		_ = c.scheduler.Release(ctx, sandboxID)
+	}
 }
 
 func (c *Controller) emitCrashedEvent(ctx context.Context, ownerID, sandboxID string, prevState sandbox.State, reason string) {

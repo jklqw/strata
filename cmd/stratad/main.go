@@ -8,9 +8,11 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -30,6 +32,7 @@ import (
 	stratahome "github.com/jklqw/strata/internal/home"
 	"github.com/jklqw/strata/internal/hooks"
 	"github.com/jklqw/strata/internal/host"
+	"github.com/jklqw/strata/internal/idle"
 	"github.com/jklqw/strata/internal/imagebuild"
 	"github.com/jklqw/strata/internal/images"
 	"github.com/jklqw/strata/internal/jobs"
@@ -37,6 +40,7 @@ import (
 	"github.com/jklqw/strata/internal/layers"
 	"github.com/jklqw/strata/internal/log"
 	stratalogs "github.com/jklqw/strata/internal/logs"
+	"github.com/jklqw/strata/internal/metrics"
 	stratanet "github.com/jklqw/strata/internal/net"
 	"github.com/jklqw/strata/internal/nft"
 	"github.com/jklqw/strata/internal/overlay"
@@ -47,6 +51,7 @@ import (
 	"github.com/jklqw/strata/internal/restore"
 	"github.com/jklqw/strata/internal/runtime"
 	"github.com/jklqw/strata/internal/sandbox"
+	"github.com/jklqw/strata/internal/sched"
 	"github.com/jklqw/strata/internal/stats"
 	"github.com/jklqw/strata/internal/store"
 	"github.com/jklqw/strata/internal/usage"
@@ -385,6 +390,14 @@ func run(args []string) error {
 	hooksSvc.Start(ctx)
 	defer hooksSvc.Close()
 
+	schedSvc := sched.NewScheduler(sched.Options{
+		DB:                   st,
+		MemCommitRatio:       cfg.Sched.MemCommitRatio,
+		CPUOvercommit:        cfg.Sched.CPUOvercommit,
+		DiskFreeWatermarkPct: cfg.Sched.DiskFreeWatermarkPct,
+		MaxSandboxes:         cfg.Sched.MaxSandboxes,
+	})
+
 	rtCtrl, err := runtime.NewController(runtime.ControllerOptions{
 		DB:                st,
 		Sandboxes:         sbxMgr,
@@ -392,6 +405,7 @@ func run(args []string) error {
 		Cgroups:           cgMgr,
 		Net:               netMgr,
 		Quota:             quotaMgr,
+		Scheduler:         schedSvc,
 		Driver:            rtDriver,
 		Bus:               bus,
 		Logger:            logger,
@@ -556,8 +570,48 @@ func run(args []string) error {
 		Cgroups:   stats.NewRootedCgroupReader("", ""),
 		Disk:      quotaMgr,
 	})
+	rtCtrl.RegisterStopHook(statsCol.Remove)
 	statsCol.Start(ctx)
 	defer statsCol.Close()
+
+	oomHist := cgroup.NewOOMHistoryStore(st, cgroup.MaxOOMHistoryPerSandbox)
+	cgMgr.SetOOMHistory(oomHist)
+
+	metricsReg := metrics.NewRegistry(version, statsCol, cfg.Metrics.MaxSandboxSeries)
+	if strings.TrimSpace(cfg.Metrics.Listen) != "" {
+		mh, mErr := metricsReg.Handler(cfg.Metrics.BearerTokenFile)
+		if mErr != nil {
+			return fmt.Errorf("init metrics handler: %w", mErr)
+		}
+		mSrv := &http.Server{
+			Addr:              cfg.Metrics.Listen,
+			Handler:           mh,
+			ReadHeaderTimeout: 5 * time.Second,
+		}
+		go func() {
+			if sErr := mSrv.ListenAndServe(); sErr != nil && !errors.Is(sErr, http.ErrServerClosed) {
+				logger.Error("metrics listener error", slog.String("err", sErr.Error()))
+			}
+		}()
+		defer func() {
+			shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer shCancel()
+			_ = mSrv.Shutdown(shCtx)
+		}()
+	}
+
+	idleDet := idle.NewDetector(idle.Options{
+		Deps: &daemonIdleDeps{
+			sandboxes:   sbxMgr,
+			ctrl:        rtCtrl,
+			checkpoints: ckptSvc,
+		},
+		Stats:      statsCol,
+		Bus:        bus,
+		IdleCPUPct: cfg.Idle.Defaults.CPUPct,
+	})
+	idleDet.Start(ctx)
+	defer idleDet.Close()
 
 	registerDaemonRoutes(srv, routeDeps{
 		Config:     cfg,
@@ -581,6 +635,7 @@ func run(args []string) error {
 		GC:         gcSvc,
 		Usage:      usageSvc,
 		Stats:      statsCol,
+		OOMHistory: oomHist,
 	})
 	if err := srv.Start(); err != nil {
 		return fmt.Errorf("start api server: %w", err)
