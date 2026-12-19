@@ -8,7 +8,7 @@
   <meta name="console-version" content="{{.Version}}">
   <title>Strata Test Console</title>
   <link rel="stylesheet" href="/static/vendor/xterm.css">
-  <link rel="stylesheet" href="/static/console.css">
+  <link rel="stylesheet" href="/static/console.css?v={{.Version}}">
 </head>
 <body>
   <div class="shell">
@@ -57,6 +57,6 @@
 
   <script src="/static/vendor/xterm.js"></script>
   <script src="/static/vendor/addon-fit.js"></script>
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v={{.Version}}"></script>
 </body>
 </html>

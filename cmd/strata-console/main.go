@@ -101,7 +101,7 @@ func (s *consoleServer) securityMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		cc := "no-store"
-		if strings.HasPrefix(r.URL.Path, "/static/") {
+		if strings.HasPrefix(r.URL.Path, "/static/vendor/") {
 			cc = "private, max-age=3600"
 		}
 		setSecurityHeaders(w, s.port, cc)

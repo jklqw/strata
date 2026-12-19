@@ -244,6 +244,10 @@
   }
 
   function cleanupActiveStreams() {
+    if (state.termResizeObs) {
+      try { state.termResizeObs.disconnect(); } catch (_) {}
+      state.termResizeObs = null;
+    }
     if (state.termWS) {
       try { state.termWS.close(); } catch (_) {}
       state.termWS = null;
@@ -681,15 +685,57 @@
   }
 
   function renderTabTerminal(panel, sb) {
-    const statusLbl = el("span", { class: "small muted", text: "Disconnected" });
+    const statusLbl = el("span", { class: "small muted", text: "Connecting…" });
     const termBox = el("div", { class: "term-box" });
+    const termCard = el("div", { class: "card term-card" });
+
+    const fitAndSync = () => {
+      if (!state.fitAddon || !state.term) return;
+      try {
+        state.fitAddon.fit();
+        if (state.termWS && state.termWS.readyState === WebSocket.OPEN && state.term.cols > 0 && state.term.rows > 0) {
+          state.termWS.send(JSON.stringify({ type: "resize", cols: state.term.cols, rows: state.term.rows }));
+        }
+      } catch (_) {}
+    };
+
     const connectTerm = (reconnect) => {
       cleanupActiveStreams();
+      clear(termBox);
       if (!window.Terminal) {
         statusLbl.textContent = "xterm.js not loaded";
         return;
       }
-      const term = new window.Terminal({ cursorBlink: true, fontFamily: "ui-monospace, monospace", fontSize: 13 });
+      const term = new window.Terminal({
+        cursorBlink: true,
+        cursorStyle: "block",
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+        fontSize: 13,
+        lineHeight: 1.2,
+        scrollback: 5000,
+        theme: {
+          background: "#0d1117",
+          foreground: "#e6edf3",
+          cursor: "#58a6ff",
+          selectionBackground: "#264f78",
+          black: "#484f58",
+          red: "#ff7b72",
+          green: "#3fb950",
+          yellow: "#d29922",
+          blue: "#58a6ff",
+          magenta: "#bc8cff",
+          cyan: "#39c5cf",
+          white: "#b1bac4",
+          brightBlack: "#6e7681",
+          brightRed: "#ffa198",
+          brightGreen: "#56d364",
+          brightYellow: "#e3b341",
+          brightBlue: "#79c0ff",
+          brightMagenta: "#d2a8ff",
+          brightCyan: "#56d4dd",
+          brightWhite: "#f0f6fc",
+        },
+      });
       const fit = window.FitAddon && window.FitAddon.FitAddon ? new window.FitAddon.FitAddon() : null;
       if (fit) term.loadAddon(fit);
       term.open(termBox);
@@ -697,9 +743,15 @@
       state.term = term;
       state.fitAddon = fit;
 
+      if (window.ResizeObserver) {
+        const obs = new window.ResizeObserver(() => fitAndSync());
+        obs.observe(termBox);
+        state.termResizeObs = obs;
+      }
+
       const params = new URLSearchParams();
-      params.set("cols", String(term.cols || 80));
-      params.set("rows", String(term.rows || 24));
+      params.set("cols", String(term.cols || 100));
+      params.set("rows", String(term.rows || 30));
       if (reconnect && state.termSessionId) params.set("session_id", state.termSessionId);
       const wsURL = "ws://" + window.location.host + "/console/api/ws/sandboxes/" + encodeURIComponent(sb.id) + "/terminal?" + params.toString();
       const ws = new WebSocket(wsURL);
@@ -714,13 +766,14 @@
           if (msg.type === "ready" && msg.session_id) {
             state.termSessionId = msg.session_id;
             statusLbl.textContent = (msg.reattached ? "Reattached: " : "Connected: ") + msg.session_id;
+            fitAndSync();
             term.focus();
           } else if ((msg.type === "data" || msg.type === "output") && msg.data) {
             term.write(decodeBase64Bytes(msg.data));
           } else if (msg.type === "exit") {
-            term.writeln("\r\n[process exited: " + msg.exit_code + "]");
+            term.writeln("\r\n\x1b[33m[process exited: " + msg.exit_code + "]\x1b[0m");
           } else if (msg.type === "error") {
-            term.writeln("\r\n[error: " + (msg.message || msg.code) + "]");
+            term.writeln("\r\n\x1b[31m[error: " + (msg.message || msg.code) + "]\x1b[0m");
           }
         } catch (_) {}
       };
@@ -734,9 +787,37 @@
           ws.send(JSON.stringify({ type: "resize", cols: sz.cols, rows: sz.rows }));
         }
       });
+      term.attachCustomKeyEventHandler((ev) => {
+        if (ev.type === "keydown" && ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === "c") {
+          const sel = term.getSelection();
+          if (sel && navigator.clipboard) navigator.clipboard.writeText(sel).catch(() => {});
+          return false;
+        }
+        if (ev.type === "keydown" && ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === "v") {
+          if (navigator.clipboard) {
+            navigator.clipboard.readText().then((txt) => {
+              if (txt && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "data", text: txt }));
+            }).catch(() => {});
+          }
+          return false;
+        }
+        return true;
+      });
     };
 
-    const cmdInput = el("input", { type: "text", class: "grow mono", placeholder: "uname -a" });
+    const fsBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      text: "Fullscreen",
+      onclick: () => {
+        const isFS = termCard.classList.toggle("term-fullscreen");
+        fsBtn.textContent = isFS ? "Exit Fullscreen" : "Fullscreen";
+        setTimeout(() => { fitAndSync(); if (state.term) state.term.focus(); }, 30);
+      },
+    });
+
+    const cmdInput = el("input", { type: "text", class: "grow mono", placeholder: "sudo apt update" });
+    cmdInput.addEventListener("keydown", (ev) => { if (ev.key === "Enter") runExec(); });
     const execOut = el("pre", { class: "pre", text: "" });
     const runExec = async () => {
       const cmdStr = cmdInput.value.trim();
@@ -746,7 +827,7 @@
         const resp = await apiFetch("/v1/sandboxes/" + encodeURIComponent(sb.id) + "/exec", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ cmd: ["/bin/sh", "-c", cmdStr], timeout_s: 60 }),
+          body: JSON.stringify({ cmd: ["/bin/sh", "-c", cmdStr], timeout_s: 120 }),
         });
         const reader = resp.body.getReader();
         const dec = new TextDecoder();
@@ -787,22 +868,32 @@
       }
     };
 
-    panel.appendChild(el("div", { class: "card stack" },
-      el("div", { class: "row-between" },
-        el("h3", { class: "m-0", text: "Interactive PTY Terminal" }),
-        el("div", { class: "row" },
-          statusLbl,
-          el("button", { type: "button", class: "btn btn-sm btn-primary", text: "Connect", onclick: () => connectTerm(false) }),
-          el("button", { type: "button", class: "btn btn-sm", text: "Reconnect", onclick: () => connectTerm(true) })
-        )
-      ),
-      termBox
+    termCard.appendChild(el("div", { class: "row-between" },
+      el("h3", { class: "m-0", text: "Interactive PTY Terminal" }),
+      el("div", { class: "row" },
+        statusLbl,
+        el("button", { type: "button", class: "btn btn-sm", text: "Copy", onclick: () => { if (state.term && navigator.clipboard) navigator.clipboard.writeText(state.term.getSelection() || "").catch(() => {}); } }),
+        el("button", { type: "button", class: "btn btn-sm", text: "Clear", onclick: () => { if (state.term) state.term.clear(); } }),
+        fsBtn,
+        el("button", { type: "button", class: "btn btn-sm btn-primary", text: "New Session", onclick: () => connectTerm(false) }),
+        el("button", { type: "button", class: "btn btn-sm", text: "Reconnect", onclick: () => connectTerm(true) }),
+        el("button", { type: "button", class: "btn btn-sm", text: "Disconnect", onclick: () => { cleanupActiveStreams(); statusLbl.textContent = "Disconnected"; } })
+      )
     ));
+    termCard.appendChild(termBox);
+    panel.appendChild(termCard);
     panel.appendChild(el("div", { class: "card stack" },
       el("h3", { class: "m-0", text: "One-Shot Exec (streamed)" }),
       el("div", { class: "row" }, cmdInput, el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Run", onclick: runExec })),
       execOut
     ));
+
+    // Auto-connect when the sandbox is running.
+    if (String(sb.state || "").toLowerCase() === "running") {
+      setTimeout(() => connectTerm(false), 30);
+    } else {
+      statusLbl.textContent = "Sandbox is " + (sb.state || "stopped") + " (start it to connect)";
+    }
   }
 
   async function renderTabFiles(panel, sb) {
