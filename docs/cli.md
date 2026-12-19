@@ -61,6 +61,7 @@ See [`docs/runtime.md`](runtime.md), [`docs/networking.md`](networking.md), [`do
 | `strata checkpoint prune <sandbox-id>` | Applies the sandbox `checkpoint_policy` retention rules immediately (`POST .../checkpoints:prune`). |
 | `strata gc [--dry-run] [--owner ID] [--force] [--purge-unknown]` | Runs two-pass tombstone mark-and-sweep chunk GC across owners (`POST /v1/gc`; `--purge-unknown` requires `--force` and deletes unknown-provenance blobs observed >= 7 days). |
 | `strata usage [--owner ID] [<sandbox-id>]` | Reports per-owner or per-sandbox storage usage excluding shared base layers (`GET /v1/owners/{owner}/usage`, `GET /v1/sandboxes/{id}/usage`). |
+| `strata stats [--owner ID] [-w] [-o json\|table] [<sandbox-id>]` | Reports live per-sandbox resource stats (`GET /v1/stats`, `GET /v1/sandboxes/{id}/stats`); `-w` polls every 5s. |
 
 ## Exit Codes
 

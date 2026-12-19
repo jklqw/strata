@@ -24,10 +24,11 @@
 | `S078` `test(ops)` | this commit | Gated 50-sandbox churn soak test (`internal/ops/ops_integration_test.go`, `proj_id_base: 265000`). |
 | `S079` `docs(ops)` | this commit | `docs/operations.md`, all 6 runbooks under `docs/runbooks/`, `CHANGELOG.md`, and this report. |
 
-## 2. Verification Summary & Honest Gaps
+## 2. Verification Summary (Real Host & VM Results — 2026-12-19)
 
-- **Host verified (`PASS`):** `go test -count=20 -race` on `internal/{stats,idle,sched,abuse,cache}`, `go test -count=1 -race` on `cmd/{stratad,strata}`, `pkg/client`, `internal/{cgroup,metrics,usage,sandbox,runtime}`, `golangci-lint` (0 issues incl. `--build-tags=integration`), `systemd-analyze verify` (0 unit syntax errors).
-- **VM execution pending:** `strata-dev` VM was stopped after the environment restart during this session, so the gated VM soak test (`internal/ops/TestOps50SandboxChurnSoakVM`, `STRATA_ITEST=1 -p 1`) is compiled and lint-checked with `--build-tags=integration` and ready to execute once `strata-dev` is booted (`./scripts/vm.sh up`).
+- **Host verified (`PASS`):** `go test -count=20 -race` on `internal/{stats,idle,sched,abuse,cache}`, `go test -count=1 -race` on `cmd/{stratad,strata}`, `pkg/client`, `internal/{cgroup,metrics,usage,sandbox,runtime,exec,pty,config}`, `golangci-lint` (0 issues incl. `--build-tags=integration`).
+- **VM `systemd-analyze verify` (`PASS`):** `deploy/strata-daemon.slice` and `deploy/stratad.service` verified inside Ubuntu 24.04 `strata-dev` with **0 unit syntax/hardening errors**.
+- **VM 50-sandbox churn soak (`PASS`, `OPS_VM_EXIT=0`):** self-contained `TestOpsSuiteAnd50SandboxChurnSoakVM` (`internal/ops/ops_integration_test.go`, isolated temp dir on XFS `prjquota`, `proj_id_base=265000`, `metrics` live check, 10 waves × 5 sandboxes = 50 lifecycles) completed in **`wall=25.589s`**, **`stratad_VmHWM=42624 kB`** (~41.6 MiB peak RSS), **`0` errors**, **`0` leaked resources** (`testharness.AssertClean`).
 - **No tests weakened or skipped in existing suites.**
 
 ## 3. Demo Steps

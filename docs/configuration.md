@@ -63,6 +63,9 @@ See [`config.example.yaml`](../config.example.yaml) for a complete, validated te
 | `hooks.max_concurrent` / `hooks.max_per_sandbox_per_minute` | `STRATA_HOOKS_{MAX_CONCURRENT,MAX_PER_SANDBOX_PER_MINUTE}` | `8` / `30` | Bounded concurrent outbound webhook calls and per-sandbox delivery rate cap. |
 | `hooks.max_response_bytes` | `STRATA_HOOKS_MAX_RESPONSE_BYTES` | `65536` | Upper bound on webhook HTTP response body size before aborting delivery. |
 | `experimental.rebase` | `STRATA_EXPERIMENTAL_REBASE` | `false` | Enables `POST /v1/sandboxes/{id}:rebase` (`strata rebase`). Off by default; best-effort experimental rebase onto a newer base image. |
+| `metrics.listen` / `metrics.bearer_token_file` / `metrics.max_sandbox_series` | — | `""` / `""` / `500` | Optional loopback-only Prometheus `/metrics` listener (default disabled), optional bearer token file, and per-sandbox series cardinality cap. |
+| `host.reserve_mem_mb` / `host.reserve_cpu_millis` / `host.reserve_disk_mb` | — | `0` / `0` / `0` | OS/daemon headroom subtracted from host capacity before computing `sched` admission budgets. |
+| `abuse.enabled` / `abuse.cooldown` / `abuse.blocked_port_hits` / `abuse.bw_pct` / `abuse.throttle_cpu_millis` / `abuse.throttle_egress_kbps` | — | `false` / `5m` / `10` / `90.0` / `0` / `0` | Sliding-window abuse detector controls, cooldown dedup window, and optional auto-throttle floors. |
 
 ## Related Documentation
 
