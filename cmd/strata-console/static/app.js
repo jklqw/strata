@@ -709,36 +709,40 @@
       const term = new window.Terminal({
         cursorBlink: true,
         cursorStyle: "block",
+        cursorInactiveStyle: "outline",
+        cursorWidth: 2,
         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
         fontSize: 13,
-        lineHeight: 1.2,
+        lineHeight: 1.25,
         scrollback: 5000,
         theme: {
           background: "#0d1117",
           foreground: "#e6edf3",
           cursor: "#58a6ff",
+          cursorAccent: "#0d1117",
           selectionBackground: "#264f78",
           black: "#484f58",
           red: "#ff7b72",
-          green: "#3fb950",
-          yellow: "#d29922",
-          blue: "#58a6ff",
-          magenta: "#bc8cff",
-          cyan: "#39c5cf",
-          white: "#b1bac4",
-          brightBlack: "#6e7681",
+          green: "#56d364",
+          yellow: "#e3b341",
+          blue: "#79c0ff",
+          magenta: "#d2a8ff",
+          cyan: "#56d4dd",
+          white: "#d0d7de",
+          brightBlack: "#8b949e",
           brightRed: "#ffa198",
-          brightGreen: "#56d364",
-          brightYellow: "#e3b341",
-          brightBlue: "#79c0ff",
-          brightMagenta: "#d2a8ff",
-          brightCyan: "#56d4dd",
-          brightWhite: "#f0f6fc",
+          brightGreen: "#7ee787",
+          brightYellow: "#f2cc60",
+          brightBlue: "#a5d6ff",
+          brightMagenta: "#e2c5ff",
+          brightCyan: "#76e3ea",
+          brightWhite: "#ffffff",
         },
       });
       const fit = window.FitAddon && window.FitAddon.FitAddon ? new window.FitAddon.FitAddon() : null;
       if (fit) term.loadAddon(fit);
       term.open(termBox);
+      termBox.addEventListener("mousedown", () => term.focus());
       if (fit) { try { fit.fit(); } catch (_) {} }
       state.term = term;
       state.fitAddon = fit;
@@ -752,6 +756,7 @@
       const params = new URLSearchParams();
       params.set("cols", String(term.cols || 100));
       params.set("rows", String(term.rows || 30));
+      params.set("term", "xterm-256color");
       if (reconnect && state.termSessionId) params.set("session_id", state.termSessionId);
       const wsURL = "ws://" + window.location.host + "/console/api/ws/sandboxes/" + encodeURIComponent(sb.id) + "/terminal?" + params.toString();
       const ws = new WebSocket(wsURL);
@@ -767,7 +772,7 @@
             state.termSessionId = msg.session_id;
             statusLbl.textContent = (msg.reattached ? "Reattached: " : "Connected: ") + msg.session_id;
             fitAndSync();
-            term.focus();
+            setTimeout(() => term.focus(), 50);
           } else if ((msg.type === "data" || msg.type === "output") && msg.data) {
             term.write(decodeBase64Bytes(msg.data));
           } else if (msg.type === "exit") {

@@ -120,7 +120,8 @@ tr:hover td { background: rgba(255, 255, 255, 0.02); }
 .term-card.term-fullscreen { position: fixed; inset: 0; z-index: 200; border-radius: 0; border: none; background: #0d1117; padding: 12px; height: 100vh; width: 100vw; }
 .term-box { background: #0d1117; border: 1px solid var(--border); border-radius: 6px; padding: 8px; height: 60vh; min-height: 460px; width: 100%; overflow: hidden; }
 .term-card.term-fullscreen .term-box { flex: 1 1 auto; height: auto; min-height: 0; }
-.term-box .xterm { height: 100%; }
+.term-box .xterm { height: 100%; cursor: text; }
+.term-box .xterm-viewport { scrollbar-color: #30363d #0d1117; }
 
 /* File editor */
 .editor-area { width: 100%; min-height: 260px; font-family: var(--mono); font-size: 12px; }
