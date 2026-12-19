@@ -79,7 +79,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S066** `docs(checkpoint): document checkpoint format and encryption threat model` (2026-12-19)
 
 ## Phase S5 — Resources, idle, scheduling, observability (`phase/05-ops`)
-- [ ] **S067** `feat(stats): add per-sandbox stats collector`
+- [x] **S067** `feat(stats): add per-sandbox stats collector` (2026-12-19)
 - [ ] **S068** `feat(metrics): add Prometheus endpoint, stats API and SSE stream`
 - [ ] **S069** `feat(usage): add per-sandbox and per-owner usage breakdown API`
 - [ ] **S070** `feat(idle): add idle detector with final-checkpoint auto-stop`
