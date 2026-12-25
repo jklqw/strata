@@ -598,9 +598,10 @@ func run(args []string) error {
 	}
 
 	srv, err := api.NewServer(api.ServerOptions{
-		Config:     cfg,
-		Logger:     logger,
-		ReadyCheck: st.Ping,
+		Config:      cfg,
+		Logger:      logger,
+		ReadyCheck:  st.Ping,
+		AuditLogger: &sqliteAPIAuditLogger{st: st},
 	})
 	if err != nil {
 		return fmt.Errorf("init api server: %w", err)
@@ -854,6 +855,32 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 		c.truncated = true
 	}
 	return len(p), nil
+}
+
+type sqliteAPIAuditLogger struct {
+	st *store.Store
+}
+
+func (l *sqliteAPIAuditLogger) RecordAPI(ctx context.Context, entry api.AuditEntry) error {
+	if l == nil || l.st == nil {
+		return nil
+	}
+	outcome := "ok"
+	if entry.StatusCode >= 400 {
+		outcome = "error"
+	}
+	details, _ := json.Marshal(map[string]any{
+		"method":      entry.Method,
+		"path":        entry.Path,
+		"status_code": entry.StatusCode,
+		"request_id":  entry.RequestID,
+	})
+	_, err := l.st.DB().ExecContext(ctx, `
+		INSERT INTO audit (actor, owner_id, sandbox_id, action, resource, outcome, details_json, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		entry.Actor, entry.OwnerID, entry.SandboxID, entry.Action, entry.Path, outcome, string(details), entry.Timestamp.UnixNano(),
+	)
+	return err
 }
 
 func initBlobStore(cfg *config.Config) (blobstore.BlobStore, func() error, error) {

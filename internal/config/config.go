@@ -96,11 +96,15 @@ type Config struct {
 
 // ListenConfig configures daemon API listeners and authentication inputs.
 type ListenConfig struct {
-	Unix            string `yaml:"unix" json:"unix"`
-	UnixGroup       string `yaml:"unix_group" json:"unix_group"`
-	TCP             string `yaml:"tcp" json:"tcp"`
-	BearerTokenFile string `yaml:"bearer_token_file" json:"bearer_token_file"`
-	MaxRequestBytes int64  `yaml:"max_request_bytes" json:"max_request_bytes"`
+	Unix                 string  `yaml:"unix" json:"unix"`
+	UnixGroup            string  `yaml:"unix_group" json:"unix_group"`
+	TCP                  string  `yaml:"tcp" json:"tcp"`
+	BearerTokenFile      string  `yaml:"bearer_token_file" json:"bearer_token_file"`
+	MaxRequestBytes      int64   `yaml:"max_request_bytes" json:"max_request_bytes"`
+	RateLimitReadRPS     float64 `yaml:"rate_limit_read_rps" json:"rate_limit_read_rps"`
+	RateLimitReadBurst   int     `yaml:"rate_limit_read_burst" json:"rate_limit_read_burst"`
+	RateLimitMutateRPS   float64 `yaml:"rate_limit_mutate_rps" json:"rate_limit_mutate_rps"`
+	RateLimitMutateBurst int     `yaml:"rate_limit_mutate_burst" json:"rate_limit_mutate_burst"`
 }
 
 // TLSConfig configures server and mTLS client verification certificates.
@@ -318,10 +322,14 @@ func Default() *Config {
 	return &Config{
 		DataDir: "/var/lib/strata",
 		Listen: ListenConfig{
-			Unix:            "/run/strata/strata.sock",
-			UnixGroup:       "strata",
-			TCP:             "",
-			MaxRequestBytes: 1 << 20, // 1 MiB
+			Unix:                 "/run/strata/strata.sock",
+			UnixGroup:            "strata",
+			TCP:                  "",
+			MaxRequestBytes:      1 << 20, // 1 MiB
+			RateLimitReadRPS:     120,
+			RateLimitReadBurst:   240,
+			RateLimitMutateRPS:   20,
+			RateLimitMutateBurst: 40,
 		},
 		Runtime: RuntimeConfig{
 			Driver: "crun",

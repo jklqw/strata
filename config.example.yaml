@@ -11,6 +11,10 @@ listen:
   tcp: ""
   bearer_token_file: ""
   max_request_bytes: 1048576
+  rate_limit_read_rps: 120
+  rate_limit_read_burst: 240
+  rate_limit_mutate_rps: 20
+  rate_limit_mutate_burst: 40
 
 tls:
   cert: ""
