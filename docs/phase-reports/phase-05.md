@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-19
 - **Branch:** `phase/05-ops` (NOT merged yet; awaiting human review)
-- **Plan range:** `S067`–`S079` plus `W1` wiring and `X2` console extension
+- **Plan range:** `S067`–`S079` plus `W1`, `X2`, `F9`–`F15`
 
 ## 1. What Shipped
 
@@ -24,11 +24,20 @@
 | `S078` `test(ops)` | this commit | Gated 50-sandbox churn soak test (`internal/ops/ops_integration_test.go`, `proj_id_base: 265000`). |
 | `S079` `docs(ops)` | this commit | `docs/operations.md`, all 6 runbooks under `docs/runbooks/`, `CHANGELOG.md`, and this report. |
 
-## 2. Verification Summary (Real Host & VM Results — 2026-12-19)
+| `F14` `fix(ops)` | `81234d0` | Wired `PATCH /v1/sandboxes/{id}` → `Controller.ApplyLiveLimits` (audit + rollback + `CapacityDetails` unwrap), `ReserveDiskMB` + `HostMemoryMB`/`HostCPUMillis`/`DiskStats` into `sched.Scheduler`, and `daemon_protection` (`oom_score_adj`) check in `strata doctor`. |
+| `F15` `test(ops)` | this commit | Added live VM subtests `live_limits`, `freeze_auto_thaw`, `idle_auto_stop`, `oom`, `admission` in `internal/ops/ops_integration_test.go`; fixed `writeControllerError` `409 capacity_exceeded` mapping and `Controller.stopLocked` reservation leak. |
 
-- **Host verified (`PASS`):** `go test -count=20 -race` on `internal/{stats,idle,sched,abuse,cache}`, `go test -count=1 -race` on `cmd/{stratad,strata}`, `pkg/client`, `internal/{cgroup,metrics,usage,sandbox,runtime,exec,pty,config}`, `golangci-lint` (0 issues incl. `--build-tags=integration`).
+## 2. Verification Summary (Real Host & VM Results — 2026-12-25)
+
+- **Host verified (`PASS`):** `make lint test build vuln secrets && golangci-lint run --build-tags=integration ./...` (see commit footer/final report).
 - **VM `systemd-analyze verify` (`PASS`):** `deploy/strata-daemon.slice` and `deploy/stratad.service` verified inside Ubuntu 24.04 `strata-dev` with **0 unit syntax/hardening errors**.
-- **VM 50-sandbox churn soak (`PASS`, `OPS_VM_EXIT=0`):** self-contained `TestOpsSuiteAnd50SandboxChurnSoakVM` (`internal/ops/ops_integration_test.go`, isolated temp dir on XFS `prjquota`, `proj_id_base=265000`, `metrics` live check, 10 waves × 5 sandboxes = 50 lifecycles) completed in **`wall=25.589s`**, **`stratad_VmHWM=42624 kB`** (~41.6 MiB peak RSS), **`0` errors**, **`0` leaked resources** (`testharness.AssertClean`).
+- **VM full Phase S5 ops acceptance + 50-sandbox churn soak (`PASS`, `EXIT=0`, `87.99s`):** self-contained `TestOpsSuiteAnd50SandboxChurnSoakVM` (`internal/ops/ops_integration_test.go`, isolated temp dir on XFS `prjquota`, `proj_id_base=265000`, `testharness.AssertClean` **0 leaks**):
+  - `live_limits`: **PASS (0.31s)** (`memory.max` + `pids.max` updated live without restart)
+  - `freeze_auto_thaw`: **PASS (0.37s)** (`cgroup.freeze == 1` then transparent auto-thaw on `exec`)
+  - `idle_auto_stop`: **PASS (11.43s)** (auto-stop after final checkpoint; `keep_alive` stayed running)
+  - `oom`: **PASS (21.57s)** (`sandbox.oom` SSE event + `GET /v1/sandboxes/{id}/oom` history)
+  - `admission`: **PASS (2.26s)** (HTTP `409 capacity_exceeded` with same-owner `candidates`)
+  - `50-sandbox churn soak`: **`cycles=50 wall=36.66s stratad_VmHWM=42368 kB`**, **`0` errors**, **`0` leaked reservations**, **`0` leaked host resources**.
 - **No tests weakened or skipped in existing suites.**
 
 ## 3. Demo Steps

@@ -697,8 +697,15 @@ func (c *Controller) stopLocked(ctx context.Context, sandboxID string) (*sandbox
 			stopErrs = append(stopErrs, err.Error())
 		}
 	}
-	if err := c.overlays.UnmountSandbox(ctx, sandboxID, sbDir); err != nil {
-		stopErrs = append(stopErrs, err.Error())
+	if c.overlays != nil {
+		if err := c.overlays.UnmountSandbox(ctx, sandboxID, sbDir); err != nil {
+			stopErrs = append(stopErrs, err.Error())
+		}
+	}
+	if c.scheduler != nil {
+		if err := c.scheduler.Release(context.WithoutCancel(ctx), sandboxID); err != nil {
+			stopErrs = append(stopErrs, fmt.Sprintf("release scheduler reservation: %v", err))
+		}
 	}
 	if c.preStopHook != nil {
 		if hErr := c.preStopHook(ctx, sb); hErr != nil {
@@ -1426,6 +1433,12 @@ func (c *Controller) listRuntimeRecordIDs(ctx context.Context) ([]string, error)
 }
 
 func writeControllerError(w http.ResponseWriter, r *http.Request, err error) {
+	var capErr interface{ CapacityDetails() (string, any) }
+	if errors.As(err, &capErr) {
+		code, details := capErr.CapacityDetails()
+		api.WriteError(w, r, http.StatusConflict, code, err.Error(), details)
+		return
+	}
 	switch {
 	case errors.Is(err, sandbox.ErrNotFound), errors.Is(err, ErrNotFound):
 		api.WriteError(w, r, http.StatusNotFound, "sandbox_not_found", err.Error(), nil)
