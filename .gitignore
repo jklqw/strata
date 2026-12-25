@@ -1,6 +1,7 @@
 # Binaries & build artifacts
 /bin/
 /dist/
+clients/ts/dist/
 *.exe
 *.out
 *.test

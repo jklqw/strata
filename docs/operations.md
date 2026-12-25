@@ -17,11 +17,29 @@ This guide covers day-2 operation of `stratad` across Phase S5 subsystems (`S067
 
 ## 2. Hardening & Systemd Deployment
 
-Install [deploy/strata-daemon.slice](../deploy/strata-daemon.slice) and [deploy/stratad.service](../deploy/stratad.service):
+Install [deploy/strata-daemon.slice](../deploy/strata-daemon.slice), [deploy/stratad.service](../deploy/stratad.service), and [deploy/strata.tmpfiles.conf](../deploy/strata.tmpfiles.conf) with [deploy/install.sh](../deploy/install.sh):
 
 - `MemoryMin=512M`, `CPUWeight=1000`, `OOMScoreAdjust=-500` protect `stratad` under sandbox pressure.
 - `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `ReadWritePaths=/var/lib/strata /run/strata`, `SystemCallArchitectures=native`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK`, explicit minimal `CapabilityBoundingSet`.
 - Validate with `systemd-analyze verify deploy/strata-daemon.slice deploy/stratad.service`.
+
+### Install & Upgrade Procedure
+
+```bash
+# 1. Build binaries
+make build
+
+# 2. First-time idempotent install (creates group, dirs, 0600 master key, default config if absent, systemd units)
+sudo ./deploy/install.sh
+sudo systemctl enable --now stratad.service
+sudo strata doctor
+
+# 3. Safe upgrade (backs up existing binaries, preserves config & master key, atomic swap, restarts & checks health)
+make build
+sudo ./deploy/install.sh --upgrade
+```
+
+If a post-upgrade health check fails, `install.sh` prints the exact rollback commands using `/usr/local/bin/.strata-backup-<timestamp>/` and `systemctl restart stratad.service`. Always take an online backup (see [Disaster Recovery](runbooks/disaster-recovery.md)) before major upgrades.
 
 ## 3. Recommended Alert Rules (Prometheus)
 
@@ -39,3 +57,4 @@ Install [deploy/strata-daemon.slice](../deploy/strata-daemon.slice) and [deploy/
 - [Restore Failed](runbooks/restore-failed.md)
 - [Abuse Event (`abuse.suspect`)](runbooks/abuse-event.md)
 - [Host Reboot & Post-Reboot Verification](runbooks/host-reboot.md)
+- [Daemon State Backup & Disaster Recovery](runbooks/disaster-recovery.md)

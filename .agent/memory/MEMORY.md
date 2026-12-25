@@ -12,9 +12,9 @@
 
 ## State of the World (<= 80 lines)
 - **Repository:** `strata` (greenfield Go single-host sandbox engine).
-- **Current branch:** `phase/05-ops` (`phase-04-done` merged). Do NOT merge until Phase S5 completes (`S079`).
-- **Current phase:** Phase S5 — Resources, idle, scheduling, observability (`S067`–`S079` + `F9`–`F15`) **100% COMPLETE & VM-VERIFIED** (awaiting human review to merge `phase/05-ops` to `main`); next = Phase S6 (`S080`).
-- **Completed:** `phase-00-done`..`phase-04-done`, `S067`–`S079`, `F9`–`F15` (full VM ops suite `87.99s`: `live_limits`, `freeze_auto_thaw`, `idle_auto_stop`, `oom`, `admission`, 50-sandbox soak `36.66s`, `VmHWM=42368 kB`, 0 leaks, 2026-12-25).
+- **Current branch:** `phase/06-release` (all `S001`–`S089` **COMPLETE**; awaiting human `--no-ff` merge to `main` and `v0.1.0` tag).
+- **Current phase:** **Strata `v0.1.0` RELEASE READY** (Phases `S0`–`S6` complete, OpenAPI `1.0.0`, Hearth Contract `1.0`).
+- **Completed:** `S001`–`S089`, `F1`–`F15`, `X1`–`X2` (2026-12-25). See `docs/releases/v0.1.0.md` and `docs/phase-reports/phase-06.md`.
 - **Phase S4A–S4E Shipped (`S049`–`S063`):** `internal/keys`, `internal/crypto` (`STRB v2`, `ADR-0013`), `internal/blobstore`, `internal/chunker`, `internal/manifest` (`ADR-0014`, `ClonedFrom` provenance, time-travel vs rollback fix `9eadfa3`, encrypted `PackageManifest`), `internal/snapshot`, `internal/checkpoint` (`0011`, `0013` retention `S057`, `openat2` package extraction `S063`), `internal/restore` (`ADR-0015`, `0012` atomic swap + single-scope `Hydrate`), `internal/gc` + `internal/usage` (`0014` `S058`), `internal/runtime/evict*` (`0015` `S059`), `internal/hooks` (`0016` lock-free signed `pre_start`/`post_stop` + SSRF `Control`, `docs/hearth-contract.md`, `S060`), `internal/clone` (`ADR-0016`, `0017` same-owner manifest re-seal + GC/retention coord, `S061`), `internal/diff` (bounded-memory canonical merge across base/checkpoint/live `S062`), `internal/rebase` (`0018`, opt-in experimental rebase `S063`), and `testharness` shared apt helper + dir/projID leak detection (`H1`/`H2`).
 - **Selected Core Stack (`ADR-0001`..`0013`):**
   - Runtime: **`crun` (`runc`-compatible) + per-sandbox `userns` + idmapped OverlayFS** (`21.7 ms` p50, `10.2 MiB PSS` at `N=20`); `runsc --overlay2=none` optional secondary driver.

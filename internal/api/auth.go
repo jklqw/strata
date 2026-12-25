@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
@@ -170,7 +171,9 @@ func (a *Authorizer) authenticate(r *http.Request) (*PeerIdentity, int, string, 
 		}
 		if len(a.bearerToken) > 0 {
 			tok, ok := extractBearerToken(r.Header.Get("Authorization"))
-			if !ok || subtle.ConstantTimeCompare([]byte(tok), a.bearerToken) != 1 {
+			gotHash := sha256.Sum256([]byte(tok))
+			wantHash := sha256.Sum256(a.bearerToken)
+			if !ok || subtle.ConstantTimeCompare(gotHash[:], wantHash[:]) != 1 {
 				return nil, http.StatusUnauthorized, "unauthorized", "valid bearer token required"
 			}
 			if subject == "tls" {

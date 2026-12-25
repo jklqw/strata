@@ -20,6 +20,10 @@ See [`config.example.yaml`](../config.example.yaml) for a complete, validated te
 | `listen.tcp` | `STRATA_LISTEN_TCP` | `""` | Optional `host:port` TCP listener (disabled by default). Requires `tls.*` + auth. |
 | `listen.bearer_token_file` | `STRATA_LISTEN_BEARER_TOKEN_FILE` | `""` | File containing bearer token for TCP clients (alternative/addition to `tls.client_ca`). |
 | `listen.max_request_bytes` | `STRATA_LISTEN_MAX_REQUEST_BYTES` | `1048576` | Default API JSON body limit in bytes (`> 0`). |
+| `listen.rate_limit_read_rps` | `STRATA_LISTEN_RATE_LIMIT_READ_RPS` | `120` | Per-client read (`GET`/`HEAD`/`OPTIONS`) token-bucket refill rate. |
+| `listen.rate_limit_read_burst` | `STRATA_LISTEN_RATE_LIMIT_READ_BURST` | `240` | Per-client read burst size. |
+| `listen.rate_limit_mutate_rps` | `STRATA_LISTEN_RATE_LIMIT_MUTATE_RPS` | `20` | Per-client mutating (`POST`/`PATCH`/`PUT`/`DELETE`) token-bucket refill rate. |
+| `listen.rate_limit_mutate_burst` | `STRATA_LISTEN_RATE_LIMIT_MUTATE_BURST` | `40` | Per-client mutating burst size (`429 rate_limited` + `Retry-After`). |
 | `tls.cert` / `key` / `client_ca` | `STRATA_TLS_{CERT,KEY,CLIENT_CA}` | `""` | Server cert/key and mTLS client CA PEM paths. |
 | `runtime.driver` | `STRATA_RUNTIME_DRIVER` | `crun` | OCI driver: `crun` (primary, ADR-0001), `runc`, or `runsc`. |
 | `runtime.binary` | `STRATA_RUNTIME_BINARY` | `""` | Explicit binary path; empty resolves `<driver>` on `PATH`. |

@@ -1,14 +1,33 @@
-# Hearth ↔ Strata Integration Contract
+# Hearth ↔ Strata Integration Contract (`v1.0`, Normative)
 
-Strata exposes pluggable host boundaries for Hearth (`AGENTS.md` Appendix A.1–A.3) with zero Drive, billing, or website coupling inside `stratad`.
+> **Contract Version:** `1.0` (frozen with Strata `v0.1.0`, OpenAPI `1.0.0`). Changing any endpoint, header, or error semantics below requires a contract version bump and an ADR.
 
-## 1. BlobStore (`BLOBSTORE` / `A.1`)
+Strata exposes pluggable host boundaries for Hearth (`AGENTS.md` Appendix A.1–A.4) with **zero** Drive, billing, plans, or website coupling inside `stratad`. Verified by the fake-Hearth contract test suite in [`internal/contract/hearth_contract_test.go`](../internal/contract/hearth_contract_test.go).
 
-When `blobstore.type: http` is configured, `stratad` stores encrypted chunk objects and manifest roots against Hearth's content-addressed HTTP store (`PUT/HEAD/GET/DELETE /v1/blobs/{id}`, `GET /v1/blobs`, `GET /v1/usage`).
+## 1. BlobStore HTTP Protocol (`A.1` — Strata = Client, Hearth = Server)
 
-## 2. KeyProvider (`KEYS` / `A.2`)
+Base path: `/v1/blobs`. Required headers on every call:
+- `Authorization: Bearer <token>`
+- `X-Strata-Owner: <owner_id>`
 
-When `keys.type: http` is configured, `stratad` requests per-owner master/wrapping key derivations via `POST /v1/keys:derive` over HTTPS + bearer token or mTLS without caching raw keys on disk.
+| Method & Path | Request | Response | Error Semantics |
+|---|---|---|---|
+| `POST /v1/blobs:check` | `{ "ids": ["<64hex>", ...] }` (≤ 1000) | `200 { "missing": [...] }` | `400` > 1000 IDs |
+| `HEAD /v1/blobs/{id}` | — | `200` or `404` | Scoped to `X-Strata-Owner` |
+| `GET /v1/blobs/{id}` | — | `200` (`application/octet-stream`) | `404` if missing or owned by another tenant |
+| `PUT /v1/blobs/{id}` | opaque encrypted bytes (≤ 16 MiB) | `200`/`201` (idempotent) | `413` too large · `507`/`402` over quota · `409` size mismatch for existing ID |
+| `DELETE /v1/blobs/{id}` | — | `204` | Idempotent |
+| `GET /v1/blobs?prefix=&cursor=&limit=` | — | `200 { "ids": [...], "next": "..." }` | Used by GC |
+| `GET /v1/blobs:usage` | — | `200 { "bytes": N, "count": M }` | Scoped to `X-Strata-Owner` |
+
+Blobs are **already encrypted by Strata (`STRB v2`)**; Hearth MUST namespace strictly by `X-Strata-Owner` and MUST NOT deduplicate across owners.
+
+## 2. KeyProvider HTTP Protocol (`A.2` — Strata = Client, Hearth = Server)
+
+- `POST /v1/keys:derive` over mTLS / bearer token
+- Request: `{ "owner_id": "<owner>", "purpose": "owner", "key_version": N|null }`
+- Response: `200 { "key_id": "...", "key_version": N, "key": "<base64 32 bytes>" }`
+- Strata holds derived keys in memory only, zeroizes after use where practical, and never logs or persists raw key bytes.
 
 ## 3. Signed Lifecycle Webhooks (`pre_start` & `post_stop` / `A.3`)
 
@@ -79,3 +98,12 @@ def verify_strata_hook(secret: bytes, headers: dict, raw_body: bytes, seen_ids: 
 - HTTPS (`TLS >= 1.2`) is required by default (`hooks.ca_file` optional); `http://` is permitted only when explicitly listed in `hooks.allow_hosts` or `hooks.allow_cidrs`. URL userinfo and `3xx` redirects are refused, and environment proxy variables are ignored.
 - DNS resolution and pre-connect IP verification execute inside a single `DialContext` + `net.Dialer.Control` flow so DNS rebinding cannot pivot between validation and `connect(2)`.
 - Default-denied ranges: loopback, RFC1918 private, link-local / cloud metadata (`169.254.0.0/16`, `fe80::/10`), CGNAT (`100.64.0.0/10`), multicast, unspecified, reserved IPv4/IPv6 ranges, IPv4-mapped/6to4/NAT64/Teredo embedded private addresses, the configured sandbox bridge CIDR (`net.cidr`), and host management interface IPs.
+
+## 4. Strata API Consumed by Hearth (`A.4`)
+
+Hearth drives Strata solely through the frozen OpenAPI `1.0.0` API ([`api/openapi.yaml`](../api/openapi.yaml), [`docs/api.md`](api.md)), using either the Go client ([`pkg/client`](../pkg/client/)) or the TypeScript client ([`clients/ts`](../clients/ts/) `@strata/client`).
+
+| Responsibility | Owner |
+|---|---|
+| Users, plans, billing, Drive UI, IDE, account suspension | **Hearth** |
+| Sandbox engine, isolation, resource limits, checkpoints, GC, usage/stats/events | **Strata** |

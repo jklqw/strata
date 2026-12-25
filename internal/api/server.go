@@ -28,6 +28,7 @@ type ServerOptions struct {
 	Config          *config.Config
 	Logger          *slog.Logger
 	ReadyCheck      ReadyCheck
+	AuditLogger     AuditLogger
 	UnixGIDOverride *uint32
 }
 
@@ -36,6 +37,8 @@ type Server struct {
 	cfg             *config.Config
 	logger          *slog.Logger
 	readyCheck      ReadyCheck
+	auditLogger     AuditLogger
+	rateLimiter     *RateLimiter
 	unixGIDOverride *uint32
 	authorizer      *Authorizer
 	mux             *http.ServeMux
@@ -72,11 +75,20 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		return nil, fmt.Errorf("init api authorizer: %w", err)
 	}
 
+	rl := NewRateLimiter(RateLimiterOptions{
+		ReadRPS:     opts.Config.Listen.RateLimitReadRPS,
+		ReadBurst:   opts.Config.Listen.RateLimitReadBurst,
+		MutateRPS:   opts.Config.Listen.RateLimitMutateRPS,
+		MutateBurst: opts.Config.Listen.RateLimitMutateBurst,
+	})
+
 	mux := http.NewServeMux()
 	s := &Server{
 		cfg:             opts.Config,
 		logger:          logger,
 		readyCheck:      opts.ReadyCheck,
+		auditLogger:     opts.AuditLogger,
+		rateLimiter:     rl,
 		unixGIDOverride: opts.UnixGIDOverride,
 		authorizer:      auth,
 		mux:             mux,
@@ -96,6 +108,8 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	})
 
 	root = s.sizeCapMiddleware(root)
+	root = s.auditMiddleware(root)
+	root = s.rateLimiter.Middleware(root)
 	root = auth.Middleware(root)
 	root = s.loggingMiddleware(root)
 	root = s.requestIDMiddleware(root)

@@ -94,13 +94,13 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S079** `docs(ops): add operations guide and runbooks` (2026-12-19)
 
 ## Phase S6 — Hardening, SDKs, release (`phase/06-release`)
-- [ ] **S080** `feat(api): finalize OpenAPI v1 and generate Go and TypeScript clients`
-- [ ] **S081** `feat(api): add rate limits, size caps, API versioning tests and API audit log`
-- [ ] **S082** `chore(security): run threat-model checklist and fix findings`
-- [ ] **S083** `feat(deploy): add systemd units, install script and upgrade procedure`
-- [ ] **S084** `feat(ops): add backup and restore of daemon state and disaster-recovery guide`
-- [ ] **S085** `perf: add benchmarks for start latency, checkpoint throughput and density`
-- [ ] **S086** `docs: finalize README, architecture, CLI/API references and troubleshooting`
-- [ ] **S087** `test(e2e): validate clean-VM install by following the README literally`
-- [ ] **S088** `docs(contract): finalize hearth-contract as the normative integration contract`
-- [ ] **S089** `chore(release): prepare v0.1.0`
+- [x] **S080** `feat(api): finalize OpenAPI v1 and generate Go and TypeScript clients` *(2026-12-25)*
+- [x] **S081** `feat(api): add rate limits, size caps, API versioning tests and API audit log` *(2026-12-25)*
+- [x] **S082** `chore(security): run threat-model checklist and fix findings` *(2026-12-25)*
+- [x] **S083** `feat(deploy): add systemd units, install script and upgrade procedure` *(2026-12-25)*
+- [x] **S084** `feat(ops): add backup and restore of daemon state and disaster-recovery guide` *(2026-12-25)*
+- [x] **S085** `perf: add benchmarks for start latency, checkpoint throughput and density` *(2026-12-25)*
+- [x] **S086** `docs: finalize README, architecture, CLI/API references and troubleshooting` *(2026-12-25)*
+- [x] **S087** `test(e2e): validate clean-VM install by following the README literally` *(2026-12-25)*
+- [x] **S088** `docs(contract): finalize hearth-contract as the normative integration contract` *(2026-12-25)*
+- [x] **S089** `chore(release): prepare v0.1.0` *(2026-12-25)*
