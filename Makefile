@@ -80,5 +80,8 @@ vm-shell: ## Open shell in dev VM
 vm-down: ## Stop dev VM
 	./scripts/vm.sh down
 
+gen-clients: ## Regenerate TypeScript OpenAPI path manifest from api/openapi.yaml
+	go run ./scripts/gen-clients
+
 clean: ## Remove build artifacts
 	rm -rf $(BIN_DIR) coverage.out coverage.html

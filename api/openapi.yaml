@@ -1,11 +1,13 @@
 openapi: 3.1.0
 info:
   title: Strata Control-Plane API
-  version: 0.1.0-alpha
+  version: 1.0.0
   description: |
-    Single-host Linux sandbox engine HTTP control-plane API (§14, ADR-0010).
+    Single-host Linux sandbox engine HTTP control-plane API (§14, ADR-0010), frozen as OpenAPI v1.0.0.
     All endpoints enforce deny-by-default authentication via Unix socket peer
     credentials (`SO_PEERCRED` root or `strata` group) or mTLS / bearer auth over TLS TCP.
+    Prometheus text exposition (`/metrics`) is served on an optional separate loopback TCP
+    listener (`metrics.listen`, default off) with optional bearer-token authentication.
   license:
     name: Apache-2.0
     url: https://www.apache.org/licenses/LICENSE-2.0
