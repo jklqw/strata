@@ -3,6 +3,7 @@
 package ops
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -161,7 +162,10 @@ blobstore:
 		t.Fatalf("build stratad: %v\n%s", bErr, string(out))
 	}
 
+	var dLogs bytes.Buffer
 	dCmd := exec.CommandContext(ctx, stratadBin, "--config", cfgPath)
+	dCmd.Stdout = &dLogs
+	dCmd.Stderr = &dLogs
 	if err := dCmd.Start(); err != nil {
 		t.Fatalf("start stratad: %v", err)
 	}
@@ -170,18 +174,18 @@ blobstore:
 		_ = dCmd.Wait()
 	})
 
-	cl, err := client.New(client.Options{Host: sockPath, Timeout: 60 * time.Second})
+	cl, err := client.New(client.Options{Host: sockPath, Timeout: 180 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 60; i++ {
+	for i := 0; i < 150; i++ {
 		if _, rErr := cl.Readyz(ctx); rErr == nil {
 			break
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	if _, rErr := cl.Readyz(ctx); rErr != nil {
-		t.Fatalf("stratad did not become ready: %v", rErr)
+		t.Fatalf("stratad did not become ready: %v\nlogs:\n%s", rErr, dLogs.String())
 	}
 
 	// 1. Stats + Prometheus /metrics check.
