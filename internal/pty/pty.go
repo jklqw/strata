@@ -164,11 +164,17 @@ type Service struct {
 	ringBytes      int
 	actDebounce    time.Duration
 	logger         *slog.Logger
+	autoThaw       func(ctx context.Context, sandboxID string) error
 
 	mu       sync.Mutex
 	sessions map[string]map[string]*Session
 	reserved map[string]int
 	closed   bool
+}
+
+// SetAutoThaw registers an optional callback that thaws a paused sandbox before PTY attach (S074).
+func (s *Service) SetAutoThaw(fn func(ctx context.Context, sandboxID string) error) {
+	s.autoThaw = fn
 }
 
 // NewService creates a validated PTY Service.
@@ -319,6 +325,11 @@ func (s *Service) ParseConnectParams(ctx context.Context, sandboxID string, q ur
 	sb, err := s.sandboxes.Get(ctx, sandboxID)
 	if err != nil {
 		return nil, err
+	}
+	if sb.State == sandbox.StatePaused && s.autoThaw != nil {
+		if tErr := s.autoThaw(ctx, sandboxID); tErr == nil {
+			sb.State = sandbox.StateRunning
+		}
 	}
 	if sb.State != sandbox.StateRunning {
 		return nil, fmt.Errorf("%w: sandbox %s is in state %q (must be running)", sandbox.ErrConflict, sandboxID, sb.State)

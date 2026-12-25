@@ -31,6 +31,13 @@ type SandboxIdlePolicy struct {
 	EvictAfterS  int `json:"evict_after_s"`
 }
 
+// SandboxCheckpointPolicy configures per-sandbox automatic checkpoint retention.
+type SandboxCheckpointPolicy struct {
+	KeepLastAuto int `json:"keep_last_auto"`
+	KeepDaily    int `json:"keep_daily,omitempty"`
+	KeepWeekly   int `json:"keep_weekly,omitempty"`
+}
+
 // SandboxHooks configures optional signed lifecycle webhook URLs (Appendix A.3).
 type SandboxHooks struct {
 	PreStart  string `json:"pre_start,omitempty"`
@@ -40,55 +47,59 @@ type SandboxHooks struct {
 
 // Sandbox represents a persisted sandbox returned by /v1/sandboxes endpoints.
 type Sandbox struct {
-	ID               string            `json:"id"`
-	OwnerID          string            `json:"owner_id"`
-	Name             string            `json:"name"`
-	Username         string            `json:"username"`
-	UID              uint32            `json:"uid"`
-	Image            string            `json:"image"`
-	Toolchains       []string          `json:"toolchains,omitempty"`
-	Limits           SandboxLimits     `json:"limits"`
-	IdlePolicy       SandboxIdlePolicy `json:"idle_policy"`
-	Env              map[string]string `json:"env,omitempty"`
-	Hooks            SandboxHooks      `json:"hooks,omitempty"`
-	State            string            `json:"state"`
-	UsernsSlot       *int64            `json:"userns_slot,omitempty"`
-	UsernsUIDBase    uint32            `json:"userns_uid_base"`
-	ProjIDSys        uint32            `json:"proj_id_sys"`
-	ProjIDHome       uint32            `json:"proj_id_home"`
-	IPAddr           string            `json:"ip_addr,omitempty"`
-	KeepAlive        bool              `json:"keep_alive"`
-	LastCheckpointID string            `json:"last_checkpoint_id,omitempty"`
-	LastActivityAt   *time.Time        `json:"last_activity_at,omitempty"`
-	CreatedAt        time.Time         `json:"created_at"`
-	UpdatedAt        time.Time         `json:"updated_at"`
-	DeletedAt        *time.Time        `json:"deleted_at,omitempty"`
+	ID               string                  `json:"id"`
+	OwnerID          string                  `json:"owner_id"`
+	Name             string                  `json:"name"`
+	Username         string                  `json:"username"`
+	UID              uint32                  `json:"uid"`
+	Image            string                  `json:"image"`
+	Toolchains       []string                `json:"toolchains,omitempty"`
+	Limits           SandboxLimits           `json:"limits"`
+	IdlePolicy       SandboxIdlePolicy       `json:"idle_policy"`
+	CheckpointPolicy SandboxCheckpointPolicy `json:"checkpoint_policy"`
+	Env              map[string]string       `json:"env,omitempty"`
+	Hooks            SandboxHooks            `json:"hooks,omitempty"`
+	State            string                  `json:"state"`
+	UsernsSlot       *int64                  `json:"userns_slot,omitempty"`
+	UsernsUIDBase    uint32                  `json:"userns_uid_base"`
+	ProjIDSys        uint32                  `json:"proj_id_sys"`
+	ProjIDHome       uint32                  `json:"proj_id_home"`
+	IPAddr           string                  `json:"ip_addr,omitempty"`
+	KeepAlive        bool                    `json:"keep_alive"`
+	LastCheckpointID string                  `json:"last_checkpoint_id,omitempty"`
+	RebaseStatus     string                  `json:"rebase_status,omitempty"`
+	LastActivityAt   *time.Time              `json:"last_activity_at,omitempty"`
+	CreatedAt        time.Time               `json:"created_at"`
+	UpdatedAt        time.Time               `json:"updated_at"`
+	DeletedAt        *time.Time              `json:"deleted_at,omitempty"`
 }
 
 // CreateSandboxRequest parameterizes POST /v1/sandboxes.
 type CreateSandboxRequest struct {
-	OwnerID    string             `json:"owner_id"`
-	Name       string             `json:"name"`
-	Username   string             `json:"username"`
-	UID        *uint32            `json:"uid,omitempty"`
-	Image      string             `json:"image"`
-	Toolchains []string           `json:"toolchains,omitempty"`
-	Limits     *SandboxLimits     `json:"limits,omitempty"`
-	IdlePolicy *SandboxIdlePolicy `json:"idle_policy,omitempty"`
-	Env        map[string]string  `json:"env,omitempty"`
-	Hooks      *SandboxHooks      `json:"hooks,omitempty"`
-	KeepAlive  bool               `json:"keep_alive,omitempty"`
+	OwnerID          string                   `json:"owner_id"`
+	Name             string                   `json:"name"`
+	Username         string                   `json:"username"`
+	UID              *uint32                  `json:"uid,omitempty"`
+	Image            string                   `json:"image"`
+	Toolchains       []string                 `json:"toolchains,omitempty"`
+	Limits           *SandboxLimits           `json:"limits,omitempty"`
+	IdlePolicy       *SandboxIdlePolicy       `json:"idle_policy,omitempty"`
+	CheckpointPolicy *SandboxCheckpointPolicy `json:"checkpoint_policy,omitempty"`
+	Env              map[string]string        `json:"env,omitempty"`
+	Hooks            *SandboxHooks            `json:"hooks,omitempty"`
+	KeepAlive        bool                     `json:"keep_alive,omitempty"`
 }
 
 // UpdateSandboxRequest parameterizes PATCH /v1/sandboxes/{id}.
 type UpdateSandboxRequest struct {
-	Name       *string            `json:"name,omitempty"`
-	Toolchains *[]string          `json:"toolchains,omitempty"`
-	Limits     *SandboxLimits     `json:"limits,omitempty"`
-	IdlePolicy *SandboxIdlePolicy `json:"idle_policy,omitempty"`
-	Env        map[string]string  `json:"env,omitempty"`
-	Hooks      *SandboxHooks      `json:"hooks,omitempty"`
-	KeepAlive  *bool              `json:"keep_alive,omitempty"`
+	Name             *string                  `json:"name,omitempty"`
+	Toolchains       *[]string                `json:"toolchains,omitempty"`
+	Limits           *SandboxLimits           `json:"limits,omitempty"`
+	IdlePolicy       *SandboxIdlePolicy       `json:"idle_policy,omitempty"`
+	CheckpointPolicy *SandboxCheckpointPolicy `json:"checkpoint_policy,omitempty"`
+	Env              map[string]string        `json:"env,omitempty"`
+	Hooks            *SandboxHooks            `json:"hooks,omitempty"`
+	KeepAlive        *bool                    `json:"keep_alive,omitempty"`
 }
 
 // CreateSandbox calls POST /v1/sandboxes.
@@ -189,6 +200,69 @@ func (c *Client) ResumeSandbox(ctx context.Context, id string) (*Sandbox, error)
 		return nil, err
 	}
 	return &out, nil
+}
+
+// EvictSandboxRequest configures POST /v1/sandboxes/{id}:evict.
+type EvictSandboxRequest struct {
+	TakeCheckpoint *bool `json:"take_checkpoint,omitempty"`
+}
+
+// EvictSandbox calls POST /v1/sandboxes/{id}:evict.
+func (c *Client) EvictSandbox(ctx context.Context, id string, req *EvictSandboxRequest) (*Sandbox, error) {
+	var out Sandbox
+	var body any
+	if req != nil {
+		body = req
+	}
+	if err := c.DoJSON(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+":evict", body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// HydrateSandbox calls POST /v1/sandboxes/{id}:hydrate.
+func (c *Client) HydrateSandbox(ctx context.Context, id string) (*Sandbox, error) {
+	var out Sandbox
+	if err := c.DoJSON(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+":hydrate", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CloneSandboxRequest configures POST /v1/sandboxes/{id}:clone.
+type CloneSandboxRequest struct {
+	OwnerID       string         `json:"owner_id,omitempty"`
+	Name          string         `json:"name"`
+	CheckpointID  string         `json:"checkpoint_id,omitempty"`
+	IncludeHome   *bool          `json:"include_home,omitempty"`
+	IncludeSystem *bool          `json:"include_system,omitempty"`
+	Username      string         `json:"username,omitempty"`
+	Limits        *SandboxLimits `json:"limits,omitempty"`
+	Hooks         *SandboxHooks  `json:"hooks,omitempty"`
+}
+
+// CloneSandboxResult matches jobs.result_json when a clone job finishes.
+type CloneSandboxResult struct {
+	Sandbox            *Sandbox `json:"sandbox"`
+	SourceSandboxID    string   `json:"source_sandbox_id"`
+	SystemCheckpointID string   `json:"system_checkpoint_id,omitempty"`
+	HomeCheckpointID   string   `json:"home_checkpoint_id,omitempty"`
+	DataChunksReused   int      `json:"data_chunks_reused"`
+	ManifestBytesNew   int64    `json:"manifest_bytes_new"`
+}
+
+// CloneSandbox queues POST /v1/sandboxes/{id}:clone and returns the accepted job handle.
+func (c *Client) CloneSandbox(ctx context.Context, id string, req CloneSandboxRequest, idempotencyKey string) (CheckpointJobResponse, error) {
+	if strings.TrimSpace(id) == "" {
+		return CheckpointJobResponse{}, fmt.Errorf("sandbox id must not be empty")
+	}
+	var hdrs map[string]string
+	if strings.TrimSpace(idempotencyKey) != "" {
+		hdrs = map[string]string{"Idempotency-Key": strings.TrimSpace(idempotencyKey)}
+	}
+	var out CheckpointJobResponse
+	err := c.DoJSONWithHeaders(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+":clone", req, &out, hdrs)
+	return out, err
 }
 
 // ExecRequest parameterizes POST /v1/sandboxes/{id}/exec.

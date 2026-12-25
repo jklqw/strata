@@ -55,6 +55,10 @@ func TestCLISandboxCommandsAgainstFakeServer(t *testing.T) {
 			http.Error(w, "unexpected create payload", http.StatusBadRequest)
 			return
 		}
+		if req.Hooks != nil && (req.Hooks.PreStart == "" || req.Hooks.SecretRef == "") {
+			http.Error(w, "incomplete hooks payload", http.StatusBadRequest)
+			return
+		}
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(sb)
 	})
@@ -80,10 +84,45 @@ func TestCLISandboxCommandsAgainstFakeServer(t *testing.T) {
 			cp.State = "running"
 		case "pause":
 			cp.State = "paused"
-		case "stop":
+		case "stop", "hydrate":
 			cp.State = "stopped"
+		case "evict":
+			var er client.EvictSandboxRequest
+			if r.ContentLength > 0 {
+				if err := json.NewDecoder(r.Body).Decode(&er); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+			}
+			cp.State = "cold"
+		case "clone":
+			var creq client.CloneSandboxRequest
+			if err := json.NewDecoder(r.Body).Decode(&creq); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if creq.Name == "" || creq.IncludeHome == nil || *creq.IncludeHome {
+				http.Error(w, "unexpected clone payload", http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(client.CheckpointJobResponse{
+				JobID: "job_clone1",
+				Job:   client.Job{ID: "job_clone1", Status: "queued"},
+			})
+			return
 		}
 		_ = json.NewEncoder(w).Encode(cp)
+	})
+	mux.HandleFunc("GET /v1/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		resBytes, _ := json.Marshal(client.CloneSandboxResult{
+			Sandbox: &client.Sandbox{ID: "sbx_cloned1", Name: "cloned-box", State: "cold"},
+		})
+		_ = json.NewEncoder(w).Encode(client.Job{
+			ID:     r.PathValue("id"),
+			Status: "completed",
+			Result: resBytes,
+		})
 	})
 	mux.HandleFunc("DELETE /v1/sandboxes/{id}", func(w http.ResponseWriter, r *http.Request) {
 		lastPurge = r.URL.Query().Get("purge") == "true"
@@ -164,6 +203,7 @@ func TestCLISandboxCommandsAgainstFakeServer(t *testing.T) {
 			"--host", ts.URL, "-o", "json", "create",
 			"--owner", "u_cli", "--name", "dev-box", "--username", "alice",
 			"--toolchain", "go,python-3.12", "--env", "FOO=bar=1", "--memory-mb", "1024",
+			"--hook-pre-start", "https://hearth.example/pre", "--hook-post-stop", "https://hearth.example/post", "--hook-secret-ref", "hearth.key",
 		}, &out, &errBuf)
 		if code != ExitOK {
 			t.Fatalf("create code=%d stderr=%s", code, errBuf.String())
@@ -199,7 +239,7 @@ func TestCLISandboxCommandsAgainstFakeServer(t *testing.T) {
 	})
 
 	t.Run("lifecycle rm and ports", func(t *testing.T) {
-		for _, act := range []string{"start", "pause", "resume", "restart", "stop"} {
+		for _, act := range []string{"start", "pause", "resume", "restart", "stop", "evict", "hydrate"} {
 			var out, errBuf bytes.Buffer
 			if c := Run(t.Context(), []string{"--host", ts.URL, act, sb.ID}, &out, &errBuf); c != ExitOK {
 				t.Fatalf("%s code=%d err=%s", act, c, errBuf.String())
@@ -209,7 +249,21 @@ func TestCLISandboxCommandsAgainstFakeServer(t *testing.T) {
 			}
 		}
 
+		// evict --no-checkpoint flag accepted cleanly
+		{
+			var out, errBuf bytes.Buffer
+			if c := Run(t.Context(), []string{"--host", ts.URL, "evict", "--no-checkpoint", sb.ID}, &out, &errBuf); c != ExitOK {
+				t.Fatalf("evict --no-checkpoint code=%d err=%s", c, errBuf.String())
+			}
+		}
+
 		var out, errBuf bytes.Buffer
+		if c := Run(t.Context(), []string{"--host", ts.URL, "clone", "--name", "cloned-box", "--no-home", sb.ID}, &out, &errBuf); c != ExitOK || !strings.Contains(out.String(), "sbx_cloned1") {
+			t.Fatalf("clone code=%d out=%s err=%s", c, out.String(), errBuf.String())
+		}
+
+		out.Reset()
+		errBuf.Reset()
 		if c := Run(t.Context(), []string{"--host", ts.URL, "ports", sb.ID}, &out, &errBuf); c != ExitOK || !strings.Contains(out.String(), "8080") {
 			t.Fatalf("ports code=%d out=%s err=%s", c, out.String(), errBuf.String())
 		}

@@ -178,6 +178,151 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /v1/gc:
+    post:
+      summary: Run mark-and-sweep chunk garbage collection
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GCRequest"
+      responses:
+        "200":
+          description: GC report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GCReport"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/owners/{owner}/usage:
+    get:
+      summary: Get per-owner storage usage and BlobStore drift telemetry
+      parameters:
+        - name: owner
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Per-owner storage usage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OwnerUsage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /v1/sandboxes/{id}/usage:
+    get:
+      summary: Get per-sandbox storage usage (shared base excluded)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Per-sandbox storage usage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxUsage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/stats:
+    get:
+      summary: List latest resource stats for active sandboxes
+      parameters:
+        - name: owner
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Latest per-sandbox resource samples
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /v1/sandboxes/{id}/stats:
+    get:
+      summary: Get latest resource stats and optional history for a sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: history
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Latest sandbox stats sample and optional ring history
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /v1/sandboxes/{id}/stats/stream:
+    get:
+      summary: Stream live resource stats over SSE for a sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Server-Sent Events stream of stats samples
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "429":
+          description: Too many concurrent stats streams
+
+  /v1/sandboxes/{id}/oom:
+    get:
+      summary: List recent OOM diagnostic events for a sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Bounded per-sandbox OOM diagnostic history
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
   /v1/images:
     get:
       operationId: listImages
@@ -599,6 +744,129 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Sandbox"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}:evict:
+    post:
+      summary: Evict a stopped warm sandbox to cold storage after durable checkpoint verification
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EvictSandboxRequest"
+      responses:
+        "200":
+          description: Evicted cold sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}:hydrate:
+    post:
+      summary: Hydrate a cold sandbox back to warm stopped state from verified checkpoints
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Hydrated warm stopped sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}:clone:
+    post:
+      summary: Clone a sandbox from a committed same-owner checkpoint (cold target)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CloneSandboxRequest"
+      responses:
+        "202":
+          description: Clone job queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckpointJobResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          description: Cross-owner clone rejected
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}:rebase:
+    post:
+      x-experimental: true
+      summary: EXPERIMENTAL best-effort rebase of a sandbox onto a newer image version
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RebaseRequest"
+      responses:
+        "202":
+          description: Rebase job queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RebaseJobResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          description: Experimental rebase disabled or cross-owner operation rejected
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -1163,6 +1431,357 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /v1/sandboxes/{id}/diff:
+    get:
+      summary: Stream bounded-memory diff across base image, checkpoints, and live sandbox state
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: kind
+          in: query
+          schema:
+            type: string
+            enum: [system, home]
+            default: system
+        - name: against
+          in: query
+          schema:
+            type: string
+            default: base
+        - name: to
+          in: query
+          schema:
+            type: string
+            default: now
+        - name: prefix
+          in: query
+          schema:
+            type: string
+        - name: change
+          in: query
+          schema:
+            type: string
+            enum: [added, modified, deleted, type_changed, metadata]
+        - name: cursor
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 2000
+        - name: force_rehash
+          in: query
+          schema:
+            type: boolean
+        - name: timeout_s
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 300
+      responses:
+        "200":
+          description: Diff summary and paginated changes (never includes file contents)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiffResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}/checkpoints:
+    post:
+      summary: Queue an asynchronous checkpoint job for system diff and/or home
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCheckpointRequest"
+      responses:
+        "202":
+          description: Checkpoint job queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckpointJobResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    get:
+      summary: List committed checkpoints for a sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: scope
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [system, home]
+      responses:
+        "200":
+          description: Sandbox checkpoints list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckpointListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/sandboxes/{id}/checkpoints:prune:
+    post:
+      summary: Run on-demand retention pruning for a sandbox
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Retention prune summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckpointPruneResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/sandboxes/{id}/checkpoints/{cid}:
+    get:
+      summary: Inspect metadata for a single sandbox checkpoint
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: cid
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Checkpoint metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Checkpoint"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      summary: Delete checkpoint metadata and decrement per-owner chunk references
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: cid
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: force
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: actor
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Checkpoint deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckpointDeleteResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}/checkpoints/{cid}:pin:
+    post:
+      summary: Pin a checkpoint so automatic retention does not prune it
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: cid
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Updated checkpoint metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Checkpoint"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}/checkpoints/{cid}:unpin:
+    post:
+      summary: Unpin a checkpoint
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: cid
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Updated checkpoint metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Checkpoint"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}/checkpoints/{cid}:label:
+    post:
+      summary: Set or clear the label on a checkpoint
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: cid
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckpointLabelRequest"
+      responses:
+        "200":
+          description: Updated checkpoint metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Checkpoint"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sandboxes/{id}/checkpoints/{cid}:restore:
+    post:
+      summary: Restore or hydrate a stopped/evicted sandbox from a verified checkpoint
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: cid
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RestoreCheckpointRequest"
+      responses:
+        "202":
+          description: Restore job accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckpointJobResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          description: Checkpoint integrity verification failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "507":
+          description: Restored checkpoint exceeds sandbox disk limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
 components:
   securitySchemes:
     mTLS:
@@ -1600,16 +2219,34 @@ components:
           type: integer
           minimum: 0
 
-    SandboxHooks:
+    SandboxCheckpointPolicy:
       type: object
       additionalProperties: false
       properties:
+        keep_last_auto:
+          type: integer
+          minimum: 0
+        keep_daily:
+          type: integer
+          minimum: 0
+        keep_weekly:
+          type: integer
+          minimum: 0
+
+    SandboxHooks:
+      type: object
+      additionalProperties: false
+      description: Optional HMAC-SHA256 signed pre_start/post_stop webhook endpoints; requires secret_ref when either URL is configured.
+      properties:
         pre_start:
           type: string
+          description: HTTPS webhook URL invoked before sandbox start (http:// permitted only for allow-listed local destinations).
         post_stop:
           type: string
+          description: HTTPS webhook URL invoked after sandbox stop; eviction is blocked until delivery succeeds.
         secret_ref:
           type: string
+          description: File reference under hooks.secrets_dir (0600, root-owned); file secret is never stored in SQLite or returned via API.
 
     CreateSandboxRequest:
       type: object
@@ -1640,6 +2277,8 @@ components:
           $ref: "#/components/schemas/SandboxLimits"
         idle_policy:
           $ref: "#/components/schemas/SandboxIdlePolicy"
+        checkpoint_policy:
+          $ref: "#/components/schemas/SandboxCheckpointPolicy"
         env:
           type: object
           additionalProperties:
@@ -1663,6 +2302,8 @@ components:
           $ref: "#/components/schemas/SandboxLimits"
         idle_policy:
           $ref: "#/components/schemas/SandboxIdlePolicy"
+        checkpoint_policy:
+          $ref: "#/components/schemas/SandboxCheckpointPolicy"
         env:
           type: object
           additionalProperties:
@@ -1712,6 +2353,8 @@ components:
           $ref: "#/components/schemas/SandboxLimits"
         idle_policy:
           $ref: "#/components/schemas/SandboxIdlePolicy"
+        checkpoint_policy:
+          $ref: "#/components/schemas/SandboxCheckpointPolicy"
         env:
           type: object
           additionalProperties:
@@ -1749,6 +2392,8 @@ components:
           type: boolean
         last_checkpoint_id:
           type: string
+        rebase_status:
+          type: string
         last_activity_at:
           type: string
           format: date-time
@@ -1761,6 +2406,31 @@ components:
         deleted_at:
           type: string
           format: date-time
+
+    CloneSandboxRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+      properties:
+        owner_id:
+          type: string
+          description: Optional owner check; cross-owner clones are refused in v0.1.
+        name:
+          type: string
+        checkpoint_id:
+          type: string
+        include_home:
+          type: boolean
+        include_system:
+          type: boolean
+        username:
+          type: string
+          description: Optional username parity check; must match source sandbox username.
+        limits:
+          $ref: "#/components/schemas/SandboxLimits"
+        hooks:
+          $ref: "#/components/schemas/SandboxHooks"
 
     ExecRequest:
       type: object
@@ -1910,6 +2580,15 @@ components:
           type: string
           example: req_0123456789abcdef01234567
 
+    EvictSandboxRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        take_checkpoint:
+          type: boolean
+          default: true
+          description: Create fresh consistent checkpoints if current ones are missing or stale
+
     HomeTreeEntry:
       type: object
       additionalProperties: false
@@ -1966,10 +2645,559 @@ components:
           type: string
         truncated:
           type: boolean
+
+    DiffEntry:
+      type: object
+      additionalProperties: false
+      required:
+        - raw_path_b64
+        - change
+      properties:
+        path:
+          type: string
+        raw_path_b64:
+          type: string
+        change:
+          type: string
+          enum: [added, modified, deleted, type_changed, metadata]
+        from_kind:
+          type: string
+        to_kind:
+          type: string
+        from_size:
+          type: integer
+          format: int64
+        to_size:
+          type: integer
+          format: int64
+        bytes_delta:
+          type: integer
+          format: int64
+        changed_fields:
+          type: array
+          items:
+            type: string
+
+    DiffSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - added_count
+        - modified_count
+        - deleted_count
+        - type_changed_count
+        - metadata_count
+        - total_changes
+        - added_bytes
+        - modified_from_bytes
+        - modified_bytes
+        - deleted_bytes
+        - type_changed_bytes
+        - metadata_bytes
+        - net_bytes_delta
+        - top_changes
+      properties:
+        added_count:
+          type: integer
+          format: int64
+        modified_count:
+          type: integer
+          format: int64
+        deleted_count:
+          type: integer
+          format: int64
+        type_changed_count:
+          type: integer
+          format: int64
+        metadata_count:
+          type: integer
+          format: int64
+        total_changes:
+          type: integer
+          format: int64
+        added_bytes:
+          type: integer
+          format: int64
+        modified_from_bytes:
+          type: integer
+          format: int64
+        modified_bytes:
+          type: integer
+          format: int64
+        deleted_bytes:
+          type: integer
+          format: int64
+        type_changed_bytes:
+          type: integer
+          format: int64
+        metadata_bytes:
+          type: integer
+          format: int64
+        net_bytes_delta:
+          type: integer
+          format: int64
+        top_changes:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiffEntry"
+
+    DiffResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - sandbox_id
+        - kind
+        - against
+        - to
+        - consistent
+        - index_hits
+        - index_misses
+        - summary
+        - items
+      properties:
+        sandbox_id:
+          type: string
+        kind:
+          type: string
+          enum: [system, home]
+        against:
+          type: string
+        against_checkpoint_id:
+          type: string
+        to:
+          type: string
+        to_checkpoint_id:
+          type: string
+        consistent:
+          type: boolean
+        consistency_note:
+          type: string
+        index_hits:
+          type: integer
+          format: int64
+        index_misses:
+          type: integer
+          format: int64
+        truncated:
+          type: boolean
+        truncated_reason:
+          type: string
+        summary:
+          $ref: "#/components/schemas/DiffSummary"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiffEntry"
+        next_cursor:
+          type: string
+
+
+    CreateCheckpointRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        scope:
+          type: string
+          enum: [system, home, both]
+        mode:
+          type: string
+          enum: [live, consistent]
+        kind:
+          type: string
+          enum: [manual, auto]
+        label:
+          type: string
+        force_rehash:
+          type: boolean
+        full_verify:
+          type: boolean
+        excludes:
+          type: array
+          items:
+            type: string
+
+    Checkpoint:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - sandbox_id
+        - owner_id
+        - seq
+        - scope
+        - kind
+        - pinned
+        - manifest_blob_id
+        - manifest_sha256
+        - tree_summary_hash
+        - entry_count
+        - bytes_raw
+        - bytes_stored
+        - status
+        - created_at
+      properties:
+        id:
+          type: string
+        sandbox_id:
+          type: string
+        owner_id:
+          type: string
+        seq:
+          type: integer
+        scope:
+          type: string
+          enum: [system, home]
+        kind:
+          type: string
+          enum: [manual, auto]
+        label:
+          type: string
+        pinned:
+          type: boolean
+        expires_at:
+          type: string
+          format: date-time
+        manifest_blob_id:
+          type: string
+        manifest_sha256:
+          type: string
+        parent_manifest_hash:
+          type: string
+        tree_summary_hash:
+          type: string
+        base_image_digest:
+          type: string
+        entry_count:
+          type: integer
+        bytes_raw:
+          type: integer
+        bytes_stored:
+          type: integer
+        status:
+          type: string
+        package_manifest:
+          $ref: "#/components/schemas/PackageManifest"
+        created_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+
+    CheckpointListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - checkpoints
+      properties:
+        checkpoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/Checkpoint"
+
+    CheckpointJobResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - job_id
+        - job
+      properties:
+        job_id:
+          type: string
+        job:
+          $ref: "#/components/schemas/Job"
         warnings:
           type: array
           items:
             type: string
+
+    RestoreCheckpointRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        force:
+          type: boolean
+        actor:
+          type: string
+
+    CheckpointLabelRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - label
+      properties:
+        label:
+          type: string
+
+    CheckpointDeleteResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - deleted
+        - checkpoint_id
+      properties:
+        deleted:
+          type: boolean
+        checkpoint_id:
+          type: string
+
+    CheckpointPruneResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - kept_count
+      properties:
+        pruned_ids:
+          type: array
+          items:
+            type: string
+        kept_count:
+          type: integer
+        blocked_scopes:
+          type: array
+          items:
+            type: string
+
+    GCRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        owner_id:
+          type: string
+        dry_run:
+          type: boolean
+        force:
+          type: boolean
+        unknown_purge:
+          type: boolean
+        actor:
+          type: string
+
+    GCUnknownBlobsSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - count
+        - bytes
+      properties:
+        count:
+          type: integer
+        bytes:
+          type: integer
+          format: int64
+        sample_ids:
+          type: array
+          items:
+            type: string
+
+    GCOwnerReport:
+      type: object
+      additionalProperties: false
+      required:
+        - owner_id
+        - referenced_chunks
+        - store_blobs
+        - tombstoned_new
+        - pending_grace_count
+        - eligible_count
+        - deleted_count
+        - freed_bytes
+        - would_delete_count
+        - would_free_bytes
+        - unknown_blobs
+      properties:
+        owner_id:
+          type: string
+        referenced_chunks:
+          type: integer
+        store_blobs:
+          type: integer
+        tombstoned_new:
+          type: integer
+        pending_grace_count:
+          type: integer
+        eligible_count:
+          type: integer
+        deleted_count:
+          type: integer
+        freed_bytes:
+          type: integer
+          format: int64
+        would_delete_count:
+          type: integer
+        would_free_bytes:
+          type: integer
+          format: int64
+        would_delete_ids:
+          type: array
+          items:
+            type: string
+        unknown_blobs:
+          $ref: "#/components/schemas/GCUnknownBlobsSummary"
+        aborted:
+          type: boolean
+        abort_reason:
+          type: string
+        sanity_brake_triggered:
+          type: boolean
+
+    GCReport:
+      type: object
+      additionalProperties: false
+      required:
+        - run_id
+        - dry_run
+        - force
+        - grace_seconds
+        - total_deleted
+        - total_freed_bytes
+        - total_would_delete
+        - total_would_free_bytes
+        - total_pending_grace
+        - unknown_blobs
+        - owners
+      properties:
+        run_id:
+          type: string
+        dry_run:
+          type: boolean
+        force:
+          type: boolean
+        unknown_purge:
+          type: boolean
+        grace_seconds:
+          type: integer
+          format: int64
+        total_deleted:
+          type: integer
+        total_freed_bytes:
+          type: integer
+          format: int64
+        total_would_delete:
+          type: integer
+        total_would_free_bytes:
+          type: integer
+          format: int64
+        total_pending_grace:
+          type: integer
+        unknown_blobs:
+          $ref: "#/components/schemas/GCUnknownBlobsSummary"
+        owners:
+          type: array
+          items:
+            $ref: "#/components/schemas/GCOwnerReport"
+
+    OwnerUsage:
+      type: object
+      additionalProperties: false
+      required:
+        - owner_id
+        - sandbox_count
+        - home_bytes
+        - system_diff_bytes
+        - checkpoints_unique_bytes
+        - checkpoints_unreferenced_bytes
+        - db_tracked_chunk_bytes
+        - blobstore_usage_bytes
+        - drift_bytes
+        - drift_detected
+        - shared_base_excluded
+      properties:
+        owner_id:
+          type: string
+        sandbox_count:
+          type: integer
+        home_bytes:
+          type: integer
+          format: int64
+        system_diff_bytes:
+          type: integer
+          format: int64
+        checkpoints_unique_bytes:
+          type: integer
+          format: int64
+        checkpoints_unreferenced_bytes:
+          type: integer
+          format: int64
+        db_tracked_chunk_bytes:
+          type: integer
+          format: int64
+        blobstore_usage_bytes:
+          type: integer
+          format: int64
+        drift_bytes:
+          type: integer
+          format: int64
+        drift_detected:
+          type: boolean
+        shared_base_excluded:
+          type: boolean
+
+    SandboxUsage:
+      type: object
+      additionalProperties: false
+      required:
+        - sandbox_id
+        - owner_id
+        - home_bytes
+        - system_diff_bytes
+        - disk_total_bytes
+        - disk_limit_bytes
+        - checkpoints_unique_bytes
+        - checkpoints_count
+        - shared_base_excluded
+      properties:
+        sandbox_id:
+          type: string
+        owner_id:
+          type: string
+        home_bytes:
+          type: integer
+          format: int64
+        system_diff_bytes:
+          type: integer
+          format: int64
+        disk_total_bytes:
+          type: integer
+          format: int64
+        disk_limit_bytes:
+          type: integer
+          format: int64
+        checkpoints_unique_bytes:
+          type: integer
+          format: int64
+        checkpoints_count:
+          type: integer
+        shared_base_excluded:
+          type: boolean
+
+    RestoreCheckpointResult:
+      type: object
+      additionalProperties: false
+      required:
+        - checkpoint_id
+        - sandbox_id
+        - scope
+        - seq
+        - tree_summary_hash
+        - entries_restored
+        - bytes_restored
+      properties:
+        checkpoint_id:
+          type: string
+        sandbox_id:
+          type: string
+        scope:
+          type: string
+          enum: [system, home]
+        seq:
+          type: integer
+        tree_summary_hash:
+          type: string
+        entries_restored:
+          type: integer
+        bytes_restored:
+          type: integer
 
     HomeFileMeta:
       type: object
@@ -2180,5 +3408,286 @@ components:
         truncated:
           type: boolean
 
+    PackageEntry:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - version
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        arch:
+          type: string
+        manual:
+          type: boolean
+
+    ArtifactDigest:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - sha256
+      properties:
+        name:
+          type: string
+        sha256:
+          type: string
+
+    PackageManifest:
+      type: object
+      additionalProperties: false
+      required:
+        - extracted_at
+        - extraction_mode
+      properties:
+        extracted_at:
+          type: string
+          format: date-time
+        extraction_mode:
+          type: string
+        image:
+          type: string
+        image_name:
+          type: string
+        image_version:
+          type: string
+        base_image_digest:
+          type: string
+        base_sbom_digest:
+          type: string
+        layer_digests:
+          type: array
+          items:
+            type: string
+        toolchains:
+          type: array
+          items:
+            type: string
+        manual_packages:
+          type: array
+          items:
+            type: string
+        packages:
+          type: array
+          items:
+            $ref: "#/components/schemas/PackageEntry"
+        apt_sources:
+          type: array
+          items:
+            $ref: "#/components/schemas/ArtifactDigest"
+        apt_keyrings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ArtifactDigest"
+        warnings:
+          type: array
+          items:
+            type: string
+
+    RebaseRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - to_image
+      properties:
+        to_image:
+          type: string
+        name:
+          type: string
+        checkpoint_id:
+          type: string
+        include_home:
+          type: boolean
+        apply:
+          type: boolean
+        dry_run:
+          type: boolean
+        force_ipv4:
+          type: boolean
+        etc_allow_list:
+          type: array
+          items:
+            type: string
+        limits:
+          $ref: "#/components/schemas/SandboxLimits"
+        hooks:
+          $ref: "#/components/schemas/SandboxHooks"
+
+    RebaseJobResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - job_id
+        - job
+        - experimental
+      properties:
+        job_id:
+          type: string
+        job:
+          $ref: "#/components/schemas/Job"
+        experimental:
+          type: boolean
+
+    RebasePackageChange:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+      properties:
+        name:
+          type: string
+        from_version:
+          type: string
+        to_version:
+          type: string
+        version_changed:
+          type: boolean
+        note:
+          type: string
+
+    RebasePlan:
+      type: object
+      additionalProperties: false
+      required:
+        - experimental
+        - from_image
+        - to_image
+        - to_install
+        - dpkg_db_excluded_patterns
+        - dpkg_exclusion_rationale
+        - etc_not_carried_over_total
+        - source_apt_sources_count
+        - source_apt_keyrings_count
+      properties:
+        experimental:
+          type: boolean
+        from_image:
+          type: string
+        to_image:
+          type: string
+        to_install:
+          type: array
+          items:
+            type: string
+        already_in_base:
+          type: array
+          items:
+            $ref: "#/components/schemas/RebasePackageChange"
+        base_version_drift:
+          type: array
+          items:
+            $ref: "#/components/schemas/RebasePackageChange"
+        conflicts:
+          type: array
+          items:
+            type: string
+        dpkg_db_excluded_patterns:
+          type: array
+          items:
+            type: string
+        dpkg_exclusion_rationale:
+          type: string
+        etc_allow_list:
+          type: array
+          items:
+            type: string
+        etc_carried_over:
+          type: array
+          items:
+            type: string
+        etc_not_carried_over:
+          type: array
+          items:
+            type: string
+        etc_not_carried_over_total:
+          type: integer
+        etc_not_carried_over_truncated:
+          type: boolean
+        source_apt_sources_count:
+          type: integer
+        source_apt_keyrings_count:
+          type: integer
+        warnings:
+          type: array
+          items:
+            type: string
+
+    RebaseStepResult:
+      type: object
+      additionalProperties: false
+      required:
+        - step
+        - exit_code
+      properties:
+        step:
+          type: string
+        exit_code:
+          type: integer
+        output:
+          type: string
+        truncated:
+          type: boolean
+        error:
+          type: string
+
+    RebaseReport:
+      type: object
+      additionalProperties: false
+      required:
+        - experimental
+        - status
+        - applied
+        - source_sandbox_id
+        - source_checkpoint_id
+        - plan
+        - dpkg_audit_clean
+        - apt_check_passed
+        - completed_at
+      properties:
+        experimental:
+          type: boolean
+        status:
+          type: string
+          enum: [dry_run, ready, rebase_failed]
+        applied:
+          type: boolean
+        source_sandbox_id:
+          type: string
+        source_checkpoint_id:
+          type: string
+        home_checkpoint_id:
+          type: string
+        target_sandbox:
+          $ref: "#/components/schemas/Sandbox"
+        target_sandbox_id:
+          type: string
+        plan:
+          $ref: "#/components/schemas/RebasePlan"
+        steps:
+          type: array
+          items:
+            $ref: "#/components/schemas/RebaseStepResult"
+        held_packages:
+          type: array
+          items:
+            type: string
+        dpkg_audit_clean:
+          type: boolean
+        apt_check_passed:
+          type: boolean
+        warnings:
+          type: array
+          items:
+            type: string
+        errors:
+          type: array
+          items:
+            type: string
+        completed_at:
+          type: string
+          format: date-time
 
 

@@ -36,7 +36,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S027** `feat(images): verify layer digests before mount` (2026-11-30, `ac8b551`)
 - [x] **S028** `docs(images): document images, layers and toolchains` (2026-11-30, `865e65c`)
 
-## Phase S3 — Sandbox runtime (`phase/03-runtime`)
+## Phase S3 — Sandbox runtime (`phase/03-runtime`, merged `714f9d6`, tag `phase-03-done`)
 - [x] **S029** `feat(overlay): add overlay mount manager` (2026-11-30, `0096e2e`)
 - [x] **S030** `feat(sandbox): add sandbox model, validation and create/delete API` (2026-11-30, `40c3361`)
 - [x] **S031** `feat(userns): add subid pool allocator and namespace setup` (2026-11-30, `5dfeba9`)
@@ -59,39 +59,39 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S048** `docs(runtime): document runtime, isolation model and initial security notes` (2026-12-05, `e018086`; re-verified 2026-12-13)
 
 ## Phase S4 — Checkpoints & encryption (`phase/04-checkpoints`)
-- [ ] **S049** `feat(keys): add KeyProvider interface, local provider and HKDF derivation`
-- [ ] **S050** `feat(crypto): add chunk cipher with AAD binding, versioned format and test vectors`
-- [ ] **S051** `feat(blobstore): add BlobStore interface, localfs and http implementations with conformance suite`
-- [ ] **S052** `feat(chunker): add content-defined chunking and zstd policy`
-- [ ] **S053** `feat(manifest): add encrypted file manifest format with whiteouts, xattrs and hardlinks`
-- [ ] **S054** `feat(snapshot): add scanner with local file index and consistency modes`
-- [ ] **S055** `feat(checkpoint): add resumable checkpoint job for system diff and home`
-- [ ] **S056** `feat(restore): add restore and hydrate job with verification and atomic swap`
-- [ ] **S057** `feat(checkpoint): add retention policy and checkpoint deletion`
-- [ ] **S058** `feat(gc): add mark-and-sweep chunk GC with grace period and per-owner usage`
-- [ ] **S059** `feat(evict): add warm-to-cold eviction and cold-to-warm hydrate on start`
-- [ ] **S060** `feat(hooks): add signed pre_start and post_stop hooks with timeouts and SSRF guards`
-- [ ] **S061** `feat(clone): add clone from checkpoint`
-- [ ] **S062** `feat(diff): add diff API against base, checkpoint and current state`
-- [ ] **S063** `feat(rebase): record package manifest at checkpoint and add experimental rebase`
-- [ ] **S064** `test(checkpoint): add round-trip fuzz, crash-point and tamper tests`
-- [ ] **S065** `test(crypto): add nonce uniqueness, AAD mismatch, rollback and cross-owner isolation tests`
-- [ ] **S066** `docs(checkpoint): document checkpoint format and encryption threat model`
+- [x] **S049** `feat(keys): add KeyProvider interface, local provider and HKDF derivation` (2026-12-13, `fb21261`)
+- [x] **S050** `feat(crypto): add chunk cipher with AAD binding, versioned format and test vectors` (2026-12-13, `c584e1b`)
+- [x] **S051** `feat(blobstore): add BlobStore interface, localfs and http implementations with conformance suite` (2026-12-13, `a55af9f`; retry fix `cd3e217`)
+- [x] **S052** `feat(chunker): add content-defined chunking and zstd policy` (2026-12-13, `a5fca9c`)
+- [x] **S053** `feat(manifest): add encrypted file manifest format with whiteouts, xattrs and hardlinks` (2026-12-13, `295976c`)
+- [x] **S054** `feat(snapshot): add scanner with local file index and consistency modes` (2026-12-13, `6336076`)
+- [x] **S055** `feat(checkpoint): add resumable checkpoint job for system diff and home` (2026-12-13, `8e115e8`)
+- [x] **S056** `feat(restore): add restore and hydrate job with verification and atomic swap` (2026-12-13, `f546e1b`)
+- [x] **S057** `feat(checkpoint): add retention policy and checkpoint deletion` (2026-12-13, `5bf56cb`)
+- [x] **S058** `feat(gc): add mark-and-sweep chunk GC with grace period and per-owner usage` (2026-12-13, `bab478a`)
+- [x] **S059** `feat(evict): add warm-to-cold eviction and cold-to-warm hydrate on start` (2026-12-13, `4ee1fd0`)
+- [x] **S060** `feat(hooks): add signed pre_start and post_stop hooks with timeouts and SSRF guards` (2026-12-13, `d279f34`)
+- [x] **S061** `feat(clone): add clone from checkpoint` (2026-12-13, `a36f271`)
+- [x] **S062** `feat(diff): add diff API against base, checkpoint and current state` (2026-12-16, `df8a72d`)
+- [x] **S063** `feat(rebase): record package manifest at checkpoint and add experimental rebase` (2026-12-17, `7ccdea7`)
+- [x] **S064** `test(checkpoint): add round-trip fuzz, crash-point and tamper tests` (2026-12-17, `75ba7af`)
+- [x] **S065** `test(crypto): add nonce uniqueness, AAD mismatch, rollback and cross-owner isolation tests` (2026-12-17, `093dc08`)
+- [x] **S066** `docs(checkpoint): document checkpoint format and encryption threat model` (2026-12-19)
 
 ## Phase S5 — Resources, idle, scheduling, observability (`phase/05-ops`)
-- [ ] **S067** `feat(stats): add per-sandbox stats collector`
-- [ ] **S068** `feat(metrics): add Prometheus endpoint, stats API and SSE stream`
-- [ ] **S069** `feat(usage): add per-sandbox and per-owner usage breakdown API`
-- [ ] **S070** `feat(idle): add idle detector with final-checkpoint auto-stop`
-- [ ] **S071** `feat(sched): add admission control and capacity API`
-- [ ] **S072** `feat(oom): add OOM policy, events and diagnostics`
-- [ ] **S073** `feat(abuse): add abuse detectors, events and optional auto-throttle`
-- [ ] **S074** `feat(pause): add freeze-on-idle and auto-thaw`
-- [ ] **S075** `feat(cache): add local chunk cache with LRU eviction`
-- [ ] **S076** `feat(limits): add live limit updates`
-- [ ] **S077** `feat(host): add daemon protection, systemd unit hardening and resource reservation`
-- [ ] **S078** `test(ops): add idle, admission, live-limit, abuse and 50-sandbox churn soak tests`
-- [ ] **S079** `docs(ops): add operations guide and runbooks`
+- [x] **S067** `feat(stats): add per-sandbox stats collector` (2026-12-19)
+- [x] **S068** `feat(metrics): add Prometheus endpoint, stats API and SSE stream` (2026-12-19)
+- [x] **S069** `feat(usage): add per-sandbox and per-owner usage breakdown API` (2026-12-19)
+- [x] **S070** `feat(idle): add idle detector with final-checkpoint auto-stop` (2026-12-19)
+- [x] **S071** `feat(sched): add admission control and capacity API` (2026-12-19)
+- [x] **S072** `feat(oom): add OOM policy, events and diagnostics` (2026-12-19)
+- [x] **S073** `feat(abuse): add abuse detectors, events and optional auto-throttle` (2026-12-19)
+- [x] **S074** `feat(pause): add freeze-on-idle and auto-thaw` (2026-12-19)
+- [x] **S075** `feat(cache): add local chunk cache with LRU eviction` (2026-12-19)
+- [x] **S076** `feat(limits): add live limit updates` (2026-12-19)
+- [x] **S077** `feat(host): add daemon protection, systemd unit hardening and resource reservation` (2026-12-19)
+- [x] **S078** `test(ops): add idle, admission, live-limit, abuse and 50-sandbox churn soak tests` (2026-12-19)
+- [x] **S079** `docs(ops): add operations guide and runbooks` (2026-12-19)
 
 ## Phase S6 — Hardening, SDKs, release (`phase/06-release`)
 - [ ] **S080** `feat(api): finalize OpenAPI v1 and generate Go and TypeScript clients`

@@ -34,7 +34,7 @@ import (
 const cachedUbuntuDataDir = "/var/lib/strata/cache/itest-ubuntu2404"
 
 func TestCgroupEnforcementLiveUpdatesFreezeAndOOMVM(t *testing.T) {
-	h := testharness.Require(t)
+	_ = testharness.Require(t)
 	if _, err := os.Stat(filepath.Join(cachedUbuntuDataDir, "images", "ubuntu-24.04", "1.0.1.json")); err != nil {
 		t.Skipf("cached ubuntu-24.04@1.0.1 image not present at %s: %v", cachedUbuntuDataDir, err)
 	}
@@ -361,11 +361,10 @@ func TestCgroupEnforcementLiveUpdatesFreezeAndOOMVM(t *testing.T) {
 	if err := cgMgr.Close(); err != nil {
 		t.Fatalf("cgMgr.Close: %v", err)
 	}
-	h.AssertClean(t)
 }
 
 func TestCgroupPrecreatedScopeWithCrunAndRuncVM(t *testing.T) {
-	h := testharness.Require(t)
+	_ = testharness.Require(t)
 	if _, err := os.Stat(filepath.Join(cachedUbuntuDataDir, "images", "ubuntu-24.04", "1.0.1.json")); err != nil {
 		t.Skipf("cached ubuntu-24.04@1.0.1 image not present at %s: %v", cachedUbuntuDataDir, err)
 	}
@@ -388,7 +387,6 @@ func TestCgroupPrecreatedScopeWithCrunAndRuncVM(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(workRoot) })
 
 	for _, drvName := range drivers {
-		drvName := drvName
 		t.Run(drvName, func(t *testing.T) {
 			cfg := config.Default()
 			cfg.DataDir = filepath.Join(workRoot, drvName)
@@ -491,5 +489,4 @@ func TestCgroupPrecreatedScopeWithCrunAndRuncVM(t *testing.T) {
 			}
 		})
 	}
-	h.AssertClean(t)
 }

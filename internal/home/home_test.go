@@ -1095,6 +1095,66 @@ func TestHomeLargeDirPaginationAndRecursiveDeleteCap(t *testing.T) {
 	}
 }
 
+type fakeRestoreChecker struct {
+	active atomic.Bool
+}
+
+func (f *fakeRestoreChecker) HasActiveRestore(_ context.Context, _ string) (bool, error) {
+	return f.active.Load(), nil
+}
+
+func TestHomeWritersRefuseBlockedStates409(t *testing.T) {
+	restoreChk := &fakeRestoreChecker{}
+	env := setupHomeEnv(t, func(opts *Options) {
+		opts.RestoreChecker = restoreChk
+	})
+	if err := os.WriteFile(filepath.Join(env.homeDir, "seed.txt"), []byte("seed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	assert409AllWriters := func(label string) {
+		t.Helper()
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPut, "/v1/sandboxes/"+env.sbID+"/home/files/blocked.txt", strings.NewReader("nope"))
+		rec := httptest.NewRecorder()
+		env.mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("%s: PUT status=%d want 409 (%s)", label, rec.Code, rec.Body.String())
+		}
+
+		req = httptest.NewRequestWithContext(context.Background(), http.MethodDelete, "/v1/sandboxes/"+env.sbID+"/home/files/seed.txt", nil)
+		rec = httptest.NewRecorder()
+		env.mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("%s: DELETE status=%d want 409 (%s)", label, rec.Code, rec.Body.String())
+		}
+
+		req = httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/sandboxes/"+env.sbID+"/home:move", strings.NewReader(`{"from":"seed.txt","to":"moved.txt"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec = httptest.NewRecorder()
+		env.mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("%s: POST move status=%d want 409 (%s)", label, rec.Code, rec.Body.String())
+		}
+	}
+
+	for _, st := range []sandbox.State{sandbox.StateEvicting, sandbox.StateCold, sandbox.StateHydrating, sandbox.State("restoring")} {
+		env.prov.SetState(env.sbID, st)
+		assert409AllWriters("state=" + string(st))
+	}
+
+	env.prov.SetState(env.sbID, sandbox.StateStopped)
+	restoreChk.active.Store(true)
+	assert409AllWriters("active_restore_run")
+	restoreChk.active.Store(false)
+
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPut, "/v1/sandboxes/"+env.sbID+"/home/files/allowed.txt", strings.NewReader("ok"))
+	rec := httptest.NewRecorder()
+	env.mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected PUT allowed in stopped state, got %d (%s)", rec.Code, rec.Body.String())
+	}
+}
+
 func slicesContains(ss []string, target string) bool {
 	for _, s := range ss {
 		if s == target {

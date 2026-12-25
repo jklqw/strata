@@ -18,10 +18,12 @@ import (
 	"github.com/jklqw/strata/internal/api"
 	"github.com/jklqw/strata/internal/cgroup"
 	"github.com/jklqw/strata/internal/events"
+	stratalog "github.com/jklqw/strata/internal/log"
 	stratanet "github.com/jklqw/strata/internal/net"
 	"github.com/jklqw/strata/internal/oci"
 	"github.com/jklqw/strata/internal/overlay"
 	"github.com/jklqw/strata/internal/sandbox"
+	"github.com/jklqw/strata/internal/snapshot"
 	"github.com/jklqw/strata/internal/store"
 )
 
@@ -46,9 +48,29 @@ type NetworkManager interface {
 	Reconcile(ctx context.Context, activeIDs map[string]bool) error
 }
 
+type guardedNetReconciler interface {
+	ReconcileWithGuard(ctx context.Context, activeIDs map[string]bool, acquireSweep func(sandboxID string) (func(), bool)) error
+}
+
 // QuotaManager ensures per-sandbox project ID inheritance and XFS/ext4/soft-du limits (S042).
 type QuotaManager interface {
 	EnsureSandbox(ctx context.Context, sb *sandbox.Sandbox) error
+}
+
+// Scheduler performs atomic capacity reservations on sandbox start and releases on stop/crash (S071).
+type Scheduler interface {
+	Reserve(ctx context.Context, sb *sandbox.Sandbox) error
+	Release(ctx context.Context, sandboxID string) error
+	Reconcile(ctx context.Context, activeIDs map[string]bool) (int, error)
+}
+
+// HookManager handles lock-free signed pre_start and post_stop webhook execution and eviction gating (S060).
+type HookManager interface {
+	RunPreStart(ctx context.Context, sb *sandbox.Sandbox) error
+	EnqueuePostStop(ctx context.Context, sb *sandbox.Sandbox) (string, error)
+	DeliverOnce(ctx context.Context, sb *sandbox.Sandbox, deliveryID string) error
+	EnsurePostStopReadyForEvict(ctx context.Context, sb *sandbox.Sandbox) error
+	PostStop(ctx context.Context, sb *sandbox.Sandbox) error
 }
 
 var (
@@ -64,14 +86,23 @@ type ControllerOptions struct {
 	Cgroups      CgroupManager
 	Net          NetworkManager
 	Quota        QuotaManager
+	Scheduler    Scheduler
 	Driver       Driver
 	Bus          *events.Bus
 	Logger       *slog.Logger
 	SandboxesDir string
 
 	// Extension slots for Phase S4 hooks/checkpoints (nil until wired).
-	PreStartHook func(ctx context.Context, sb *sandbox.Sandbox) error
-	PreStopHook  func(ctx context.Context, sb *sandbox.Sandbox) error
+	Hooks             HookManager
+	PreStartHook      func(ctx context.Context, sb *sandbox.Sandbox) error
+	PreStopHook       func(ctx context.Context, sb *sandbox.Sandbox) error
+	Checkpoints       CheckpointManager
+	Restorer          RestoreManager
+	PostStopHook      PostStopHook
+	CloneHandler      func(w http.ResponseWriter, r *http.Request, sandboxID string)
+	RebaseHandler     func(w http.ResponseWriter, r *http.Request, sandboxID string)
+	EvictTrashMinutes int
+	Now               func() time.Time
 
 	// FaultHook allows deterministic unit testing of mid-operation crash/rollback paths.
 	FaultHook func(step, sandboxID string) error
@@ -80,24 +111,36 @@ type ControllerOptions struct {
 // Controller orchestrates sandbox lifecycle across overlay, cgroups, networking, OCI bundle generation,
 // runtime driver calls, and crash-safe startup/periodic reconciliation.
 type Controller struct {
-	db           *store.Store
-	sandboxes    *sandbox.Manager
-	overlays     *overlay.Manager
-	cgroups      CgroupManager
-	net          NetworkManager
-	quota        QuotaManager
-	driver       Driver
-	bus          *events.Bus
-	logger       *slog.Logger
-	sandboxesDir string
-	preStartHook func(ctx context.Context, sb *sandbox.Sandbox) error
-	preStopHook  func(ctx context.Context, sb *sandbox.Sandbox) error
-	faultHook    func(step, sandboxID string) error
+	db                *store.Store
+	sandboxes         *sandbox.Manager
+	overlays          *overlay.Manager
+	cgroups           CgroupManager
+	net               NetworkManager
+	quota             QuotaManager
+	scheduler         Scheduler
+	driver            Driver
+	bus               *events.Bus
+	logger            *slog.Logger
+	sandboxesDir      string
+	preStartHook      func(ctx context.Context, sb *sandbox.Sandbox) error
+	preStopHook       func(ctx context.Context, sb *sandbox.Sandbox) error
+	hooks             HookManager
+	checkpoints       CheckpointManager
+	restorer          RestoreManager
+	postStopHook      PostStopHook
+	cloneHandler      func(w http.ResponseWriter, r *http.Request, sandboxID string)
+	rebaseHandler     func(w http.ResponseWriter, r *http.Request, sandboxID string)
+	fileIndex         *snapshot.FileIndexStore
+	evictTrashMinutes int
+	now               func() time.Time
+	faultHook         func(step, sandboxID string) error
 
-	mu          sync.Mutex
-	locks       map[string]*sync.Mutex
-	opMu        sync.RWMutex
-	reconcileMu sync.Mutex
+	mu              sync.Mutex
+	locks           map[string]*sync.Mutex
+	preStartMu      sync.Mutex
+	activePreStarts map[string]int
+	activeNetOps    map[string]int
+	reconcileMu     sync.Mutex
 
 	stopHooksMu sync.Mutex
 	stopHooks   []func(sandboxID string)
@@ -117,22 +160,43 @@ func NewController(opts ControllerOptions) (*Controller, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	fi, _ := snapshot.NewFileIndexStore(opts.DB)
+	trashMin := opts.EvictTrashMinutes
+	if trashMin < 0 {
+		trashMin = 0
+	}
+	postStopHook := opts.PostStopHook
+	if postStopHook == nil && opts.Hooks != nil {
+		postStopHook = opts.Hooks
+	}
 	return &Controller{
-		db:           opts.DB,
-		sandboxes:    opts.Sandboxes,
-		overlays:     opts.Overlays,
-		cgroups:      opts.Cgroups,
-		net:          opts.Net,
-		quota:        opts.Quota,
-		driver:       opts.Driver,
-		bus:          opts.Bus,
-		logger:       logger,
-		sandboxesDir: strings.TrimSpace(opts.SandboxesDir),
-		preStartHook: opts.PreStartHook,
-		preStopHook:  opts.PreStopHook,
-		faultHook:    opts.FaultHook,
-		locks:        make(map[string]*sync.Mutex),
-		closedCh:     make(chan struct{}),
+		db:                opts.DB,
+		sandboxes:         opts.Sandboxes,
+		overlays:          opts.Overlays,
+		cgroups:           opts.Cgroups,
+		net:               opts.Net,
+		quota:             opts.Quota,
+		scheduler:         opts.Scheduler,
+		driver:            opts.Driver,
+		bus:               opts.Bus,
+		logger:            logger,
+		sandboxesDir:      strings.TrimSpace(opts.SandboxesDir),
+		hooks:             opts.Hooks,
+		preStartHook:      opts.PreStartHook,
+		preStopHook:       opts.PreStopHook,
+		checkpoints:       opts.Checkpoints,
+		restorer:          opts.Restorer,
+		postStopHook:      postStopHook,
+		cloneHandler:      opts.CloneHandler,
+		rebaseHandler:     opts.RebaseHandler,
+		fileIndex:         fi,
+		evictTrashMinutes: trashMin,
+		now:               opts.Now,
+		faultHook:         opts.FaultHook,
+		locks:             make(map[string]*sync.Mutex),
+		activePreStarts:   make(map[string]int),
+		activeNetOps:      make(map[string]int),
+		closedCh:          make(chan struct{}),
 	}, nil
 }
 
@@ -157,6 +221,20 @@ func (c *Controller) Close() error {
 }
 
 func (c *Controller) lockSandbox(id string) func() {
+	l := c.sandboxMutex(id)
+	l.Lock()
+	return l.Unlock
+}
+
+func (c *Controller) tryLockSandbox(id string) (func(), bool) {
+	l := c.sandboxMutex(id)
+	if !l.TryLock() {
+		return nil, false
+	}
+	return l.Unlock, true
+}
+
+func (c *Controller) sandboxMutex(id string) *sync.Mutex {
 	c.mu.Lock()
 	l, ok := c.locks[id]
 	if !ok {
@@ -164,8 +242,7 @@ func (c *Controller) lockSandbox(id string) func() {
 		c.locks[id] = l
 	}
 	c.mu.Unlock()
-	l.Lock()
-	return l.Unlock
+	return l
 }
 
 func (c *Controller) fault(step, sandboxID string) error {
@@ -175,20 +252,90 @@ func (c *Controller) fault(step, sandboxID string) error {
 	return nil
 }
 
-// Start mounts verified overlay layers, prepares cgroups v2, renders the hardened OCI bundle,
-// creates & starts the container, starts OOM watching, and rolls back all resources on any failure (R10).
+func (c *Controller) setPreStartActive(sandboxID string, active bool) {
+	c.preStartMu.Lock()
+	defer c.preStartMu.Unlock()
+	if active {
+		c.activePreStarts[sandboxID]++
+		return
+	}
+	if n := c.activePreStarts[sandboxID]; n <= 1 {
+		delete(c.activePreStarts, sandboxID)
+	} else {
+		c.activePreStarts[sandboxID] = n - 1
+	}
+}
+
+func (c *Controller) isPreStartActive(sandboxID string) bool {
+	c.preStartMu.Lock()
+	defer c.preStartMu.Unlock()
+	return c.activePreStarts[sandboxID] > 0
+}
+
+func (c *Controller) setNetOpActive(sandboxID string, active bool) {
+	c.preStartMu.Lock()
+	defer c.preStartMu.Unlock()
+	if active {
+		c.activeNetOps[sandboxID]++
+		return
+	}
+	if n := c.activeNetOps[sandboxID]; n <= 1 {
+		delete(c.activeNetOps, sandboxID)
+	} else {
+		c.activeNetOps[sandboxID] = n - 1
+	}
+}
+
+func (c *Controller) isNetOpActive(sandboxID string) bool {
+	c.preStartMu.Lock()
+	defer c.preStartMu.Unlock()
+	return c.activeNetOps[sandboxID] > 0
+}
+
+// tryLockIdleSandbox acquires the per-sandbox mutex without blocking and verifies that no
+// concurrent lifecycle/hook/network operation or active DB state owns sandboxID.
+func (c *Controller) tryLockIdleSandbox(ctx context.Context, sandboxID string) (func(), bool) {
+	unlock, ok := c.tryLockSandbox(sandboxID)
+	if !ok {
+		return nil, false
+	}
+	if c.isPreStartActive(sandboxID) || c.isNetOpActive(sandboxID) {
+		unlock()
+		return nil, false
+	}
+	fresh, err := c.sandboxes.Get(ctx, sandboxID)
+	if err == nil {
+		switch fresh.State {
+		case sandbox.StateRunning, sandbox.StatePaused, sandbox.StateStarting,
+			sandbox.StatePausing, sandbox.StateStopping, sandbox.StateEvicting, sandbox.StateHydrating:
+			unlock()
+			return nil, false
+		}
+	} else if !errors.Is(err, sandbox.ErrNotFound) {
+		unlock()
+		return nil, false
+	}
+	return unlock, true
+}
+
+// Start runs any pre_start hook lock-free, hydrates cold sandboxes, mounts verified overlay layers,
+// prepares cgroups v2, renders the hardened OCI bundle, creates & starts the container, starts OOM
+// watching, and rolls back all resources on any failure (R10).
 func (c *Controller) Start(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
 	}
-	c.opMu.RLock()
-	defer c.opMu.RUnlock()
 	unlock := c.lockSandbox(sandboxID)
-	defer unlock()
-	return c.startLocked(ctx, sandboxID)
-}
+	sbLocked := true
+	defer func() {
+		if sbLocked {
+			unlock()
+		}
+	}()
 
-func (c *Controller) startLocked(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
+	if c.isNetOpActive(sandboxID) {
+		return nil, fmt.Errorf("%w: concurrent checkpoint/hydrate operation in progress on sandbox %s", sandbox.ErrConflict, sandboxID)
+	}
 	sb, err := c.sandboxes.Get(ctx, sandboxID)
 	if err != nil {
 		return nil, err
@@ -205,23 +352,68 @@ func (c *Controller) startLocked(ctx context.Context, sandboxID string) (*sandbo
 		}
 		c.emitCrashedEvent(ctx, sb.OwnerID, sb.ID, sandbox.StateRunning, "container missing prior to start")
 	}
-	if sb.State != sandbox.StateStopped && sb.State != sandbox.StateError {
-		return nil, fmt.Errorf("%w: cannot start sandbox in state %q", sandbox.ErrConflict, sb.State)
-	}
 
-	sbDir, err := c.sandboxes.SandboxDir(sandboxID)
-	if err != nil {
-		return nil, err
-	}
+	hasPreStart := (c.hooks != nil && strings.TrimSpace(sb.Hooks.PreStart) != "") || c.preStartHook != nil
+	if hasPreStart {
+		if sb.State != sandbox.StateStopped && sb.State != sandbox.StateError && sb.State != sandbox.StateCold {
+			return nil, fmt.Errorf("%w: cannot start sandbox in state %q", sandbox.ErrConflict, sb.State)
+		}
+		origState := sb.State
+		if _, err := c.sandboxes.TransitionState(ctx, sandboxID, origState, sandbox.StateStarting); err != nil {
+			return nil, err
+		}
+		c.setPreStartActive(sandboxID, true)
 
-	if c.preStartHook != nil {
-		if err := c.preStartHook(ctx, sb); err != nil {
-			return nil, fmt.Errorf("pre_start hook failed: %w", err)
+		// Release sandbox mutex before network hook I/O so slow endpoints never stall status reads,
+		// unrelated sandboxes, or periodic reconcile.
+		unlock()
+		sbLocked = false
+
+		var hookErr error
+		if c.hooks != nil && strings.TrimSpace(sb.Hooks.PreStart) != "" {
+			hookErr = c.hooks.RunPreStart(ctx, sb)
+		}
+		if hookErr == nil && c.preStartHook != nil {
+			hookErr = c.preStartHook(ctx, sb)
+		}
+
+		unlock = c.lockSandbox(sandboxID)
+		sbLocked = true
+		c.setPreStartActive(sandboxID, false)
+
+		if hookErr != nil {
+			_, _ = c.sandboxes.TransitionState(context.WithoutCancel(ctx), sandboxID, sandbox.StateStarting, origState)
+			return nil, fmt.Errorf("pre_start hook failed: %w", hookErr)
+		}
+		if origState == sandbox.StateCold {
+			if _, err := c.sandboxes.TransitionState(ctx, sandboxID, sandbox.StateStarting, sandbox.StateCold); err != nil {
+				return nil, err
+			}
+		} else {
+			return c.startFromStartingLocked(ctx, sb)
 		}
 	}
 
-	origState := sb.State
-	if _, err := c.sandboxes.TransitionState(ctx, sandboxID, origState, sandbox.StateStarting); err != nil {
+	if sb.State == sandbox.StateCold {
+		sb, err = c.hydrateLocked(ctx, sandboxID, &unlock, &sbLocked)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if sb.State != sandbox.StateStopped && sb.State != sandbox.StateError {
+		return nil, fmt.Errorf("%w: cannot start sandbox in state %q", sandbox.ErrConflict, sb.State)
+	}
+	if _, err := c.sandboxes.TransitionState(ctx, sandboxID, sb.State, sandbox.StateStarting); err != nil {
+		return nil, err
+	}
+	return c.startFromStartingLocked(ctx, sb)
+}
+
+func (c *Controller) startFromStartingLocked(ctx context.Context, sb *sandbox.Sandbox) (*sandbox.Sandbox, error) {
+	sandboxID := sb.ID
+	sbDir, err := c.sandboxes.SandboxDir(sandboxID)
+	if err != nil {
+		_, _ = c.sandboxes.TransitionState(context.WithoutCancel(ctx), sandboxID, sandbox.StateStarting, sandbox.StateStopped)
 		return nil, err
 	}
 
@@ -323,6 +515,16 @@ func (c *Controller) startLocked(ctx context.Context, sandboxID string) (*sandbo
 	consoleOffset := fileSizeOrZero(consoleLog)
 	nowNS := time.Now().UTC().UnixNano()
 
+	// 0. Atomic scheduler capacity reservation (released on every unwind/error path).
+	if c.scheduler != nil {
+		if err := c.scheduler.Reserve(ctx, sb); err != nil {
+			return nil, err
+		}
+		rollbacks = append(rollbacks, func() {
+			_ = c.scheduler.Release(context.WithoutCancel(ctx), sb.ID)
+		})
+	}
+
 	// 4. Record runtime_containers intent BEFORE invoking external runtime CLI (crash recovery).
 	if err := c.upsertRuntimeRecord(ctx, sb.ID, bundle.BundleDir, pidFile, consoleLog, 0, StatusCreating, nowNS); err != nil {
 		return nil, fmt.Errorf("record runtime container intent: %w", err)
@@ -391,16 +593,49 @@ func (c *Controller) startLocked(ctx context.Context, sandboxID string) (*sandbo
 	return updated, nil
 }
 
-// Stop terminates the sandbox container, removes OCI state, destroys cgroups, unmounts overlay/idmaps, and marks stopped.
+// Stop terminates the sandbox container, removes OCI state, destroys cgroups, unmounts overlay/idmaps,
+// marks stopped(warm), and runs any post_stop webhook lock-free.
 func (c *Controller) Stop(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
 	}
-	c.opMu.RLock()
-	defer c.opMu.RUnlock()
 	unlock := c.lockSandbox(sandboxID)
-	defer unlock()
-	return c.stopLocked(ctx, sandboxID)
+	sbLocked := true
+	defer func() {
+		if sbLocked {
+			unlock()
+		}
+	}()
+
+	if c.isNetOpActive(sandboxID) {
+		return nil, fmt.Errorf("%w: concurrent checkpoint/hydrate operation in progress on sandbox %s", sandbox.ErrConflict, sandboxID)
+	}
+	stoppedSb, err := c.stopLocked(ctx, sandboxID)
+	if err != nil {
+		return nil, err
+	}
+	var deliveryID string
+	if c.hooks != nil && strings.TrimSpace(stoppedSb.Hooks.PostStop) != "" {
+		deliveryID, err = c.hooks.EnqueuePostStop(ctx, stoppedSb)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// Release per-sandbox lock before webhook network I/O.
+	unlock()
+	sbLocked = false
+
+	if deliveryID != "" {
+		if dErr := c.hooks.DeliverOnce(ctx, stoppedSb, deliveryID); dErr != nil && c.logger != nil {
+			c.logger.Warn("post_stop hook failed; sandbox remains stopped(warm) and eviction blocked until retry succeeds",
+				slog.String("sandbox_id", stoppedSb.ID),
+				slog.String("delivery_id", deliveryID),
+				slog.String("error", stratalog.RedactText(dErr.Error())),
+			)
+		}
+	}
+	return stoppedSb, nil
 }
 
 func (c *Controller) stopLocked(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
@@ -462,8 +697,15 @@ func (c *Controller) stopLocked(ctx context.Context, sandboxID string) (*sandbox
 			stopErrs = append(stopErrs, err.Error())
 		}
 	}
-	if err := c.overlays.UnmountSandbox(ctx, sandboxID, sbDir); err != nil {
-		stopErrs = append(stopErrs, err.Error())
+	if c.overlays != nil {
+		if err := c.overlays.UnmountSandbox(ctx, sandboxID, sbDir); err != nil {
+			stopErrs = append(stopErrs, err.Error())
+		}
+	}
+	if c.scheduler != nil {
+		if err := c.scheduler.Release(context.WithoutCancel(ctx), sandboxID); err != nil {
+			stopErrs = append(stopErrs, fmt.Sprintf("release scheduler reservation: %v", err))
+		}
 	}
 	if c.preStopHook != nil {
 		if hErr := c.preStopHook(ctx, sb); hErr != nil {
@@ -487,10 +729,11 @@ func (c *Controller) Pause(ctx context.Context, sandboxID string) (*sandbox.Sand
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
 	}
-	c.opMu.RLock()
-	defer c.opMu.RUnlock()
 	unlock := c.lockSandbox(sandboxID)
 	defer unlock()
+	if c.isNetOpActive(sandboxID) {
+		return nil, fmt.Errorf("%w: concurrent checkpoint/hydrate operation in progress on sandbox %s", sandbox.ErrConflict, sandboxID)
+	}
 
 	sb, err := c.sandboxes.Get(ctx, sandboxID)
 	if err != nil {
@@ -549,10 +792,11 @@ func (c *Controller) Resume(ctx context.Context, sandboxID string) (*sandbox.San
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
 	}
-	c.opMu.RLock()
-	defer c.opMu.RUnlock()
 	unlock := c.lockSandbox(sandboxID)
 	defer unlock()
+	if c.isNetOpActive(sandboxID) {
+		return nil, fmt.Errorf("%w: concurrent checkpoint/hydrate operation in progress on sandbox %s", sandbox.ErrConflict, sandboxID)
+	}
 
 	sb, err := c.sandboxes.Get(ctx, sandboxID)
 	if err != nil {
@@ -588,29 +832,48 @@ func (c *Controller) Resume(ctx context.Context, sandboxID string) (*sandbox.San
 	return c.sandboxes.TransitionState(ctx, sandboxID, sandbox.StatePaused, sandbox.StateRunning)
 }
 
-// Restart atomically stops (when running/paused/stopping/error) and starts a sandbox.
-func (c *Controller) Restart(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
+// EnsureRunning auto-thaws a paused sandbox transparently under the per-sandbox lock (S074).
+// Concurrent callers serialize cleanly so only one cgroup thaw occurs.
+func (c *Controller) EnsureRunning(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
 	if err := sandbox.ValidateID(sandboxID); err != nil {
 		return nil, err
 	}
-	c.opMu.RLock()
-	defer c.opMu.RUnlock()
 	unlock := c.lockSandbox(sandboxID)
 	defer unlock()
-
 	sb, err := c.sandboxes.Get(ctx, sandboxID)
 	if err != nil {
 		return nil, err
 	}
-	switch sb.State {
-	case sandbox.StateRunning, sandbox.StatePaused, sandbox.StateStopping, sandbox.StateError, sandbox.StateStopped:
-		if _, err := c.stopLocked(ctx, sandboxID); err != nil {
-			return nil, err
-		}
-		return c.startLocked(ctx, sandboxID)
-	default:
-		return nil, fmt.Errorf("%w: cannot restart sandbox in state %q", sandbox.ErrConflict, sb.State)
+	if sb.State == sandbox.StateRunning {
+		return sb, nil
 	}
+	if sb.State != sandbox.StatePaused {
+		return nil, fmt.Errorf("%w: sandbox %s is in state %q (expected running or paused)", sandbox.ErrConflict, sandboxID, sb.State)
+	}
+	if c.cgroups == nil {
+		return nil, fmt.Errorf("%w: cgroup manager is required to thaw sandbox", ErrInvalidConfig)
+	}
+	if err := c.cgroups.Thaw(ctx, sandboxID); err != nil {
+		return nil, fmt.Errorf("auto-thaw sandbox %s: %w", sandboxID, err)
+	}
+	updated, err := c.sandboxes.TransitionState(ctx, sandboxID, sandbox.StatePaused, sandbox.StateRunning)
+	if err != nil {
+		return nil, err
+	}
+	_ = c.sandboxes.TouchActivity(ctx, sandboxID, time.Now().UTC())
+	return updated, nil
+}
+
+// Restart stops (when running/paused/stopping/error/stopped) and starts a sandbox,
+// running post_stop and pre_start hooks lock-free between the two transitions.
+func (c *Controller) Restart(ctx context.Context, sandboxID string) (*sandbox.Sandbox, error) {
+	if err := sandbox.ValidateID(sandboxID); err != nil {
+		return nil, err
+	}
+	if _, err := c.Stop(ctx, sandboxID); err != nil {
+		return nil, err
+	}
+	return c.Start(ctx, sandboxID)
 }
 
 // Reconcile compares persisted DB state against live containers, cgroup scopes, and mounts (§11.4).
@@ -619,8 +882,6 @@ func (c *Controller) Restart(ctx context.Context, sandboxID string) (*sandbox.Sa
 func (c *Controller) Reconcile(ctx context.Context) error {
 	c.reconcileMu.Lock()
 	defer c.reconcileMu.Unlock()
-	c.opMu.Lock()
-	defer c.opMu.Unlock()
 
 	allSandboxes, err := c.sandboxes.ListAll(ctx)
 	if err != nil {
@@ -631,9 +892,16 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 	var errs []error
 
 	for _, sb := range allSandboxes {
-		if recErr := c.reconcileOne(ctx, sb, activeIDs); recErr != nil {
+		unlock, ok := c.tryLockSandbox(sb.ID)
+		if !ok {
+			// Operation in progress on sb.ID: never block other sandboxes or sweep its resources.
+			activeIDs[sb.ID] = true
+			continue
+		}
+		if recErr := c.reconcileOneLocked(ctx, sb, activeIDs); recErr != nil {
 			errs = append(errs, recErr)
 		}
+		unlock()
 	}
 
 	// Clean up stray runtime_containers DB rows whose sandbox is not actively surviving.
@@ -644,7 +912,11 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 			if activeIDs[id] {
 				continue
 			}
-			unlock := c.lockSandbox(id)
+			unlock, ok := c.tryLockIdleSandbox(ctx, id)
+			if !ok {
+				activeIDs[id] = true
+				continue
+			}
 			_ = c.driver.Kill(ctx, id, syscall.SIGKILL)
 			_ = c.driver.Delete(ctx, id, true)
 			if err := c.deleteRuntimeRecord(ctx, id); err != nil {
@@ -662,7 +934,11 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 			if activeIDs[st.ID] {
 				continue
 			}
-			unlock := c.lockSandbox(st.ID)
+			unlock, ok := c.tryLockIdleSandbox(ctx, st.ID)
+			if !ok {
+				activeIDs[st.ID] = true
+				continue
+			}
 			_ = c.driver.Kill(ctx, st.ID, syscall.SIGKILL)
 			if err := c.driver.Delete(ctx, st.ID, true); err != nil {
 				errs = append(errs, fmt.Errorf("delete orphan container %s: %w", st.ID, err))
@@ -681,7 +957,11 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 				if activeIDs[scopeID] {
 					continue
 				}
-				unlock := c.lockSandbox(scopeID)
+				unlock, ok := c.tryLockIdleSandbox(ctx, scopeID)
+				if !ok {
+					activeIDs[scopeID] = true
+					continue
+				}
 				if err := c.cgroups.Destroy(ctx, scopeID); err != nil {
 					errs = append(errs, fmt.Errorf("destroy orphan cgroup scope %s: %w", scopeID, err))
 				}
@@ -690,25 +970,37 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 		}
 	}
 
-	// Sweep tracked & untracked network namespaces, veths, and firewall/tc policy for non-active sandboxes.
+	sweepGuard := func(sandboxID string) (func(), bool) {
+		return c.tryLockIdleSandbox(ctx, sandboxID)
+	}
+
+	// Sweep tracked & untracked network namespaces, veths, and firewall/tc policy for idle sandboxes.
 	if c.net != nil {
-		if err := c.net.Reconcile(ctx, activeIDs); err != nil {
-			errs = append(errs, fmt.Errorf("reconcile net: %w", err))
+		var netErr error
+		if gr, ok := c.net.(guardedNetReconciler); ok {
+			netErr = gr.ReconcileWithGuard(ctx, activeIDs, sweepGuard)
+		} else {
+			netErr = c.net.Reconcile(ctx, activeIDs)
+		}
+		if netErr != nil {
+			errs = append(errs, fmt.Errorf("reconcile net: %w", netErr))
 		}
 	}
 
-	// Sweep tracked & untracked mounts under sandboxesDir for non-active sandboxes.
+	// Sweep tracked & untracked mounts under sandboxesDir for idle sandboxes.
 	sandboxesDir := c.resolveSandboxesDir(allSandboxes)
-	if err := c.overlays.Reconcile(ctx, sandboxesDir, activeIDs); err != nil {
+	if err := c.overlays.ReconcileWithGuard(ctx, sandboxesDir, activeIDs, sweepGuard); err != nil {
 		errs = append(errs, fmt.Errorf("reconcile overlays: %w", err))
+	}
+
+	if err := c.sweepExpiredEvictTrash(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("sweep expired evict trash: %w", err))
 	}
 
 	return errors.Join(errs...)
 }
 
-func (c *Controller) reconcileOne(ctx context.Context, sb *sandbox.Sandbox, activeIDs map[string]bool) error {
-	unlock := c.lockSandbox(sb.ID)
-	defer unlock()
+func (c *Controller) reconcileOneLocked(ctx context.Context, sb *sandbox.Sandbox, activeIDs map[string]bool) error {
 
 	fresh, gErr := c.sandboxes.Get(ctx, sb.ID)
 	if gErr != nil {
@@ -718,6 +1010,10 @@ func (c *Controller) reconcileOne(ctx context.Context, sb *sandbox.Sandbox, acti
 		return gErr
 	}
 	sb = fresh
+	if c.isNetOpActive(sb.ID) {
+		activeIDs[sb.ID] = true
+		return nil
+	}
 
 	sbDir, _ := c.sandboxes.SandboxDir(sb.ID)
 	st, stErr := c.driver.State(ctx, sb.ID)
@@ -760,9 +1056,16 @@ func (c *Controller) reconcileOne(ctx context.Context, sb *sandbox.Sandbox, acti
 		return nil
 
 	case sandbox.StateStarting, sandbox.StatePausing, sandbox.StateStopping:
-		// Daemon crashed mid-transition: unwind partial runtime/cgroup/overlay cleanly to stopped.
+		if sb.State == sandbox.StateStarting && c.isPreStartActive(sb.ID) {
+			return nil
+		}
+		// Daemon crashed mid-transition: unwind partial runtime/cgroup/overlay cleanly to cold (if no local warm data) or stopped.
 		c.cleanupSandboxResources(ctx, sb.ID, sbDir)
-		if _, err := c.sandboxes.TransitionState(ctx, sb.ID, sb.State, sandbox.StateStopped); err != nil {
+		targetState := sandbox.StateStopped
+		if sb.State == sandbox.StateStarting && !warmDirsPresent(sbDir) {
+			targetState = sandbox.StateCold
+		}
+		if _, err := c.sandboxes.TransitionState(ctx, sb.ID, sb.State, targetState); err != nil {
 			return fmt.Errorf("reconcile interrupted %s sandbox %s: %w", sb.State, sb.ID, err)
 		}
 		return nil
@@ -773,6 +1076,12 @@ func (c *Controller) reconcileOne(ctx context.Context, sb *sandbox.Sandbox, acti
 			return fmt.Errorf("reconcile interrupted create sandbox %s: %w", sb.ID, err)
 		}
 		return nil
+
+	case sandbox.StateEvicting:
+		return c.reconcileEvictingLocked(ctx, sb, sbDir)
+
+	case sandbox.StateHydrating:
+		return c.reconcileHydratingLocked(ctx, sb, sbDir)
 
 	default:
 		// Warm stopped / cold / deleting / error sandboxes must not hold active runtime/cgroup state.
@@ -787,6 +1096,19 @@ func (c *Controller) reconcileOne(ctx context.Context, sb *sandbox.Sandbox, acti
 		}
 		return nil
 	}
+}
+
+func warmDirsPresent(sbDir string) bool {
+	if sbDir == "" {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(sbDir, "upper")); err == nil {
+		return true
+	}
+	if _, err := os.Stat(filepath.Join(sbDir, "home")); err == nil {
+		return true
+	}
+	return false
 }
 
 // RunReconcileLoop periodically runs Reconcile until ctx is cancelled.
@@ -858,6 +1180,9 @@ func (c *Controller) cleanupSandboxResources(ctx context.Context, sandboxID, sbD
 		_ = c.net.TeardownSandbox(ctx, sandboxID)
 	}
 	_ = c.overlays.UnmountSandbox(ctx, sandboxID, sbDir)
+	if c.scheduler != nil {
+		_ = c.scheduler.Release(ctx, sandboxID)
+	}
 }
 
 func (c *Controller) emitCrashedEvent(ctx context.Context, ownerID, sandboxID string, prevState sandbox.State, reason string) {
@@ -1029,6 +1354,30 @@ func (c *Controller) HandleLifecycle(w http.ResponseWriter, r *http.Request, san
 		sb, err = c.Pause(r.Context(), sandboxID)
 	case "resume":
 		sb, err = c.Resume(r.Context(), sandboxID)
+	case "evict":
+		var opts EvictOptions
+		if r.ContentLength != 0 {
+			if !api.DecodeJSON(w, r, &opts) {
+				return
+			}
+		}
+		sb, err = c.Evict(r.Context(), sandboxID, opts)
+	case "hydrate":
+		sb, err = c.Hydrate(r.Context(), sandboxID)
+	case "clone":
+		if c.cloneHandler == nil {
+			api.WriteError(w, r, http.StatusServiceUnavailable, "clone_unavailable", "clone service is not configured", nil)
+			return
+		}
+		c.cloneHandler(w, r, sandboxID)
+		return
+	case "rebase":
+		if c.rebaseHandler == nil {
+			api.WriteError(w, r, http.StatusServiceUnavailable, "rebase_unavailable", "rebase service is not configured", nil)
+			return
+		}
+		c.rebaseHandler(w, r, sandboxID)
+		return
 	default:
 		api.WriteError(w, r, http.StatusNotImplemented, "not_implemented", "lifecycle action not yet wired", map[string]string{
 			"action": action,
@@ -1084,6 +1433,12 @@ func (c *Controller) listRuntimeRecordIDs(ctx context.Context) ([]string, error)
 }
 
 func writeControllerError(w http.ResponseWriter, r *http.Request, err error) {
+	var capErr interface{ CapacityDetails() (string, any) }
+	if errors.As(err, &capErr) {
+		code, details := capErr.CapacityDetails()
+		api.WriteError(w, r, http.StatusConflict, code, err.Error(), details)
+		return
+	}
 	switch {
 	case errors.Is(err, sandbox.ErrNotFound), errors.Is(err, ErrNotFound):
 		api.WriteError(w, r, http.StatusNotFound, "sandbox_not_found", err.Error(), nil)

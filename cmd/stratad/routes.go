@@ -4,9 +4,13 @@ import (
 	"net/http"
 
 	"github.com/jklqw/strata/internal/api"
+	"github.com/jklqw/strata/internal/cgroup"
+	"github.com/jklqw/strata/internal/checkpoint"
 	"github.com/jklqw/strata/internal/config"
+	"github.com/jklqw/strata/internal/diff"
 	"github.com/jklqw/strata/internal/events"
 	strataexec "github.com/jklqw/strata/internal/exec"
+	"github.com/jklqw/strata/internal/gc"
 	stratahome "github.com/jklqw/strata/internal/home"
 	"github.com/jklqw/strata/internal/host"
 	"github.com/jklqw/strata/internal/imagebuild"
@@ -17,7 +21,10 @@ import (
 	strataports "github.com/jklqw/strata/internal/ports"
 	stratapty "github.com/jklqw/strata/internal/pty"
 	"github.com/jklqw/strata/internal/quota"
+	"github.com/jklqw/strata/internal/restore"
 	"github.com/jklqw/strata/internal/sandbox"
+	"github.com/jklqw/strata/internal/stats"
+	"github.com/jklqw/strata/internal/usage"
 )
 
 type routeDeps struct {
@@ -36,6 +43,13 @@ type routeDeps struct {
 	Ports      *strataports.Service
 	Home       *stratahome.Service
 	Quota      *quota.Manager
+	Checkpoint *checkpoint.Service
+	Restore    *restore.Service
+	Diff       *diff.Service
+	GC         *gc.Service
+	Usage      *usage.Service
+	Stats      *stats.Collector
+	OOMHistory *cgroup.OOMHistoryStore
 }
 
 func registerDaemonRoutes(srv *api.Server, deps routeDeps) {
@@ -60,5 +74,22 @@ func registerDaemonRoutes(srv *api.Server, deps routeDeps) {
 		strataports.RegisterRoutes(mux, deps.Ports)
 		stratahome.RegisterRoutes(mux, deps.Home)
 		quota.RegisterRoutes(mux, deps.Quota)
+		var restoreHandler checkpoint.RestoreActionHandler
+		if deps.Restore != nil {
+			restoreHandler = deps.Restore.HandleAction
+		}
+		checkpoint.RegisterRoutes(mux, checkpoint.HandlerOptions{
+			Service:        deps.Checkpoint,
+			RestoreHandler: restoreHandler,
+		})
+		diff.RegisterRoutes(mux, deps.Diff)
+		gc.RegisterRoutes(mux, gc.HandlerOptions{Service: deps.GC})
+		usage.RegisterRoutes(mux, usage.HandlerOptions{Service: deps.Usage})
+		col := deps.Stats
+		if col == nil {
+			col = stats.NewCollector(stats.Options{})
+		}
+		stats.NewHandler(col).Register(mux)
+		cgroup.RegisterOOMRoutes(mux, deps.OOMHistory)
 	})
 }

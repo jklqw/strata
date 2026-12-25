@@ -8,7 +8,7 @@ Thank you for contributing to Strata. Before submitting changes, please read [AG
   ```bash
   make hooks
   ```
-- Run verification before every commit:
+- Run verification before every commit (`make lint` also runs `lint-integration` with `--build-tags=integration`):
   ```bash
   make lint test build
   ```

@@ -12,11 +12,11 @@
 
 ## State of the World (<= 80 lines)
 - **Repository:** `strata` (greenfield Go single-host sandbox engine).
-- **Current branch:** `phase/03-runtime` (branched from `main` at `a04c80b` / tag `phase-02-done`). Do NOT merge until Phase S3 completes (`S048`).
-- **Current phase:** Phase S3 (`S029`–`S048`) **COMPLETE & §20 ACCEPTANCE PASSED** (2026-12-13 on PikaOS 4 host + `strata-dev` VM; [`docs/phase-reports/phase-03.md`](../../docs/phase-reports/phase-03.md)). Awaiting user commit/merge confirmation (`phase/03-runtime` -> `main --no-ff`).
-- **Completed:** `phase-00-done`, `phase-01-done`, `phase-02-done` (`a04c80b`), `S029`–`S048` (`e018086`), `5eeb7e4` (`pty_test.go`), plus Go `1.27.5` bump & Phase S3 acceptance fixes (`opMu` reconcile fix, XFS `inodegc` settle, `toolchainHTTPClient` 30m timeout).
-- **Next:** User commits pending changes and confirms `--no-ff` merge of `phase/03-runtime` -> `main`, then branch `phase/04-checkpoints` starting at `S049`.
-- **Selected Core Stack (`ADR-0001`..`0012`):**
+- **Current branch:** `phase/05-ops` (`phase-04-done` merged). Do NOT merge until Phase S5 completes (`S079`).
+- **Current phase:** Phase S5 — Resources, idle, scheduling, observability (`S067`–`S079` + `F9`–`F15`) **100% COMPLETE & VM-VERIFIED** (awaiting human review to merge `phase/05-ops` to `main`); next = Phase S6 (`S080`).
+- **Completed:** `phase-00-done`..`phase-04-done`, `S067`–`S079`, `F9`–`F15` (full VM ops suite `87.99s`: `live_limits`, `freeze_auto_thaw`, `idle_auto_stop`, `oom`, `admission`, 50-sandbox soak `36.66s`, `VmHWM=42368 kB`, 0 leaks, 2026-12-25).
+- **Phase S4A–S4E Shipped (`S049`–`S063`):** `internal/keys`, `internal/crypto` (`STRB v2`, `ADR-0013`), `internal/blobstore`, `internal/chunker`, `internal/manifest` (`ADR-0014`, `ClonedFrom` provenance, time-travel vs rollback fix `9eadfa3`, encrypted `PackageManifest`), `internal/snapshot`, `internal/checkpoint` (`0011`, `0013` retention `S057`, `openat2` package extraction `S063`), `internal/restore` (`ADR-0015`, `0012` atomic swap + single-scope `Hydrate`), `internal/gc` + `internal/usage` (`0014` `S058`), `internal/runtime/evict*` (`0015` `S059`), `internal/hooks` (`0016` lock-free signed `pre_start`/`post_stop` + SSRF `Control`, `docs/hearth-contract.md`, `S060`), `internal/clone` (`ADR-0016`, `0017` same-owner manifest re-seal + GC/retention coord, `S061`), `internal/diff` (bounded-memory canonical merge across base/checkpoint/live `S062`), `internal/rebase` (`0018`, opt-in experimental rebase `S063`), and `testharness` shared apt helper + dir/projID leak detection (`H1`/`H2`).
+- **Selected Core Stack (`ADR-0001`..`0013`):**
   - Runtime: **`crun` (`runc`-compatible) + per-sandbox `userns` + idmapped OverlayFS** (`21.7 ms` p50, `10.2 MiB PSS` at `N=20`); `runsc --overlay2=none` optional secondary driver.
   - Networking (`ADR-0011`): **Pure-L3 routed `/32` point-to-point veth** (`strata0` dummy gateway + host DNS forwarder + exclusive `table inet strata` `nftables` + `tc` HTB/ingress policing; no shared L2 broadcast domain).
   - Quotas (`ADR-0004`, `ADR-0012`): **Dual XFS `prjquota` IDs** (`upper+work` shared `proj_sys`, `home` on `proj_home`, dynamic elastic ceiling rebalancing + `80`/`95`/`100%` SSE thresholds + `soft-du` dev-only fallback).
@@ -27,5 +27,5 @@
   1. `B001`: Non-interactive `sudo` unavailable on host -> mitigated via `strata-dev` Lima KVM VM.
   2. `B002`: No privileged GitHub Actions runner -> mitigated via `privileged.yml` stub + `make vm-test`.
   3. `B004`: `crun exec: error loading config.json` cold-VM-boot flake is **MITIGATED** (`273f777`), root cause NOT proven; passed 3/3 cold-boot rounds on 2026-12-13.
-  4. **Phase S4 risks:** `fastcdc-go v0.2.0` mutates package-global `table` in `NewChunker` (`S052` needs concurrency-safe CDC); kernel-created OverlayFS `0/0` whiteouts carry host `uid=0:0` (`S053`/`S054`/`S056` must normalize IDs and handle whiteouts explicitly).
+  4. **Phase S4 risks (`S057`+):** retention/GC must honor active `restore_runs`/`checkpoint_runs` & BlobStore grace periods; `stratad` lazy KeyProvider assumes local `master.key` / Hearth endpoint becomes available before checkpoint/restore calls.
 

@@ -18,9 +18,21 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/jklqw/strata/internal/config"
+	"github.com/jklqw/strata/internal/keys"
 )
 
 const cgroup2SuperMagic = 0x63677270
+
+// ProbeResources reads total host RAM and DataDir filesystem space without creating
+// temporary mounts, directories, or subprocesses (safe for fast admission checks).
+func ProbeResources(cfg *config.Config) (memTotalMB, diskTotalMB, diskFreeMB int64) {
+	if cfg == nil {
+		cfg = config.Default()
+	}
+	memTotalMB = readMemTotalMB()
+	diskTotalMB, diskFreeMB = readDiskMB(nearestExistingDir(cfg.DataDir))
+	return memTotalMB, diskTotalMB, diskFreeMB
+}
 
 // CheckHost probes the local Linux host and returns an evaluated capability Report.
 func CheckHost(ctx context.Context, cfg *config.Config) (Report, error) {
@@ -118,10 +130,61 @@ func ProbeOS(ctx context.Context, cfg *config.Config) Snapshot {
 	snap.MaxUserNS = readIntPtr("/proc/sys/user/max_user_namespaces")
 	snap.UnprivUserNSClone = readIntPtr("/proc/sys/kernel/unprivileged_userns_clone")
 	snap.AppArmorRestrictUserNS = readIntPtr("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+	snap.OOMScoreAdj = readIntPtr("/proc/self/oom_score_adj")
 
 	snap.Encrypted, snap.EncryptionMethod = detectStorageEncryption(ctx, existingDataDir, snap.DataMount)
+	probeKeysProvider(ctx, cfg, &snap)
 
 	return snap
+}
+
+func probeKeysProvider(ctx context.Context, cfg *config.Config, snap *Snapshot) {
+	snap.KeysProviderChecked = true
+	if cfg == nil {
+		snap.KeysProviderMethod = "local"
+		snap.KeysProviderErr = "configuration is nil"
+		return
+	}
+	ktype := strings.ToLower(strings.TrimSpace(cfg.Keys.Type))
+	if ktype == "" {
+		ktype = "local"
+	}
+	snap.KeysProviderMethod = ktype
+
+	switch ktype {
+	case "local":
+		lp, err := keys.NewLocalProvider(cfg.Keys.Local.MasterKeyFile)
+		if err != nil {
+			snap.KeysProviderErr = err.Error()
+			return
+		}
+		_ = lp.Close()
+		snap.KeysProviderOK = true
+	case "http":
+		hp, err := keys.NewHTTPProvider(keys.HTTPConfig{
+			URL:        cfg.Keys.HTTP.URL,
+			TokenFile:  cfg.Keys.HTTP.TokenFile,
+			CA:         cfg.Keys.HTTP.CA,
+			Timeout:    5 * time.Second,
+			MaxRetries: 0,
+		})
+		if err != nil {
+			snap.KeysProviderErr = err.Error()
+			return
+		}
+		defer func() { _ = hp.Close() }()
+		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		dk, err := hp.GetOwnerKey(probeCtx, "strata-doctor-probe", keys.PurposeEnc, 0)
+		if err != nil {
+			snap.KeysProviderErr = fmt.Sprintf("http keys provider probe failed: %v", err)
+			return
+		}
+		dk.Zeroize()
+		snap.KeysProviderOK = true
+	default:
+		snap.KeysProviderErr = fmt.Sprintf("unsupported keys.type %q", cfg.Keys.Type)
+	}
 }
 
 func readTrim(p string) (string, error) {

@@ -68,27 +68,30 @@ func (d Duration) Std() time.Duration {
 
 // Config defines the full stratad configuration (§16, Appendix C).
 type Config struct {
-	DataDir    string           `yaml:"data_dir" json:"data_dir"`
-	Listen     ListenConfig     `yaml:"listen" json:"listen"`
-	TLS        TLSConfig        `yaml:"tls" json:"tls"`
-	Runtime    RuntimeConfig    `yaml:"runtime" json:"runtime"`
-	Userns     UsernsConfig     `yaml:"userns" json:"userns"`
-	Net        NetConfig        `yaml:"net" json:"net"`
-	Quota      QuotaConfig      `yaml:"quota" json:"quota"`
-	Limits     LimitsConfig     `yaml:"limits" json:"limits"`
-	Sched      SchedConfig      `yaml:"sched" json:"sched"`
-	BlobStore  BlobStoreConfig  `yaml:"blobstore" json:"blobstore"`
-	Keys       KeysConfig       `yaml:"keys" json:"keys"`
-	Crypto     CryptoConfig     `yaml:"crypto" json:"crypto"`
-	Chunk      ChunkConfig      `yaml:"chunk" json:"chunk"`
-	Checkpoint CheckpointConfig `yaml:"checkpoint" json:"checkpoint"`
-	GC         GCConfig         `yaml:"gc" json:"gc"`
-	Idle       IdleConfig       `yaml:"idle" json:"idle"`
-	Cache      CacheConfig      `yaml:"cache" json:"cache"`
-	Abuse      AbuseConfig      `yaml:"abuse" json:"abuse"`
-	Events     EventsConfig     `yaml:"events" json:"events"`
-	Log        LogConfig        `yaml:"log" json:"log"`
-	Hooks      HooksConfig      `yaml:"hooks" json:"hooks"`
+	DataDir      string             `yaml:"data_dir" json:"data_dir"`
+	Listen       ListenConfig       `yaml:"listen" json:"listen"`
+	TLS          TLSConfig          `yaml:"tls" json:"tls"`
+	Runtime      RuntimeConfig      `yaml:"runtime" json:"runtime"`
+	Userns       UsernsConfig       `yaml:"userns" json:"userns"`
+	Net          NetConfig          `yaml:"net" json:"net"`
+	Quota        QuotaConfig        `yaml:"quota" json:"quota"`
+	Limits       LimitsConfig       `yaml:"limits" json:"limits"`
+	Sched        SchedConfig        `yaml:"sched" json:"sched"`
+	BlobStore    BlobStoreConfig    `yaml:"blobstore" json:"blobstore"`
+	Keys         KeysConfig         `yaml:"keys" json:"keys"`
+	Crypto       CryptoConfig       `yaml:"crypto" json:"crypto"`
+	Chunk        ChunkConfig        `yaml:"chunk" json:"chunk"`
+	Checkpoint   CheckpointConfig   `yaml:"checkpoint" json:"checkpoint"`
+	GC           GCConfig           `yaml:"gc" json:"gc"`
+	Idle         IdleConfig         `yaml:"idle" json:"idle"`
+	Cache        CacheConfig        `yaml:"cache" json:"cache"`
+	Abuse        AbuseConfig        `yaml:"abuse" json:"abuse"`
+	Host         HostConfig         `yaml:"host" json:"host"`
+	Metrics      MetricsConfig      `yaml:"metrics" json:"metrics"`
+	Events       EventsConfig       `yaml:"events" json:"events"`
+	Log          LogConfig          `yaml:"log" json:"log"`
+	Hooks        HooksConfig        `yaml:"hooks" json:"hooks"`
+	Experimental ExperimentalConfig `yaml:"experimental" json:"experimental"`
 }
 
 // ListenConfig configures daemon API listeners and authentication inputs.
@@ -214,15 +217,22 @@ type ChunkConfig struct {
 	Max int `yaml:"max" json:"max"`
 }
 
-// CheckpointConfig configures snapshot concurrency and compression level.
+// CheckpointConfig configures snapshot concurrency, compression level, and default retention.
 type CheckpointConfig struct {
-	Parallelism int `yaml:"parallelism" json:"parallelism"`
-	ZstdLevel   int `yaml:"zstd_level" json:"zstd_level"`
+	Parallelism       int `yaml:"parallelism" json:"parallelism"`
+	ZstdLevel         int `yaml:"zstd_level" json:"zstd_level"`
+	KeepLastAuto      int `yaml:"keep_last_auto" json:"keep_last_auto"`
+	KeepDaily         int `yaml:"keep_daily" json:"keep_daily"`
+	KeepWeekly        int `yaml:"keep_weekly" json:"keep_weekly"`
+	EvictTrashMinutes int `yaml:"evict_trash_minutes" json:"evict_trash_minutes"`
 }
 
-// GCConfig configures unreferenced chunk garbage collection retention.
+// GCConfig configures unreferenced chunk garbage collection retention and safety brakes.
 type GCConfig struct {
-	Grace Duration `yaml:"grace" json:"grace"`
+	Grace                 Duration `yaml:"grace" json:"grace"`
+	MinReferencedFraction float64  `yaml:"min_referenced_fraction" json:"min_referenced_fraction"`
+	BatchSize             int      `yaml:"batch_size" json:"batch_size"`
+	MaxDeletesPerSec      int      `yaml:"max_deletes_per_sec" json:"max_deletes_per_sec"`
 }
 
 // IdleConfig configures default sandbox idle timeouts.
@@ -245,11 +255,31 @@ type CacheConfig struct {
 
 // AbuseConfig configures resource and network abuse detection thresholds.
 type AbuseConfig struct {
-	CPUPct       float64  `yaml:"cpu_pct" json:"cpu_pct"`
-	Window       Duration `yaml:"window" json:"window"`
-	ConnRatePerS int      `yaml:"conn_rate_per_s" json:"conn_rate_per_s"`
-	ScanPorts    int      `yaml:"scan_ports" json:"scan_ports"`
-	AutoThrottle bool     `yaml:"auto_throttle" json:"auto_throttle"`
+	Enabled            bool     `yaml:"enabled" json:"enabled"`
+	CPUPct             float64  `yaml:"cpu_pct" json:"cpu_pct"`
+	Window             Duration `yaml:"window" json:"window"`
+	Cooldown           Duration `yaml:"cooldown" json:"cooldown"`
+	ConnRatePerS       int      `yaml:"conn_rate_per_s" json:"conn_rate_per_s"`
+	ScanPorts          int      `yaml:"scan_ports" json:"scan_ports"`
+	BlockedPortHits    int64    `yaml:"blocked_port_hits" json:"blocked_port_hits"`
+	BWPct              float64  `yaml:"bw_pct" json:"bw_pct"`
+	AutoThrottle       bool     `yaml:"auto_throttle" json:"auto_throttle"`
+	ThrottleCPUMillis  int64    `yaml:"throttle_cpu_millis" json:"throttle_cpu_millis"`
+	ThrottleEgressKBps int64    `yaml:"throttle_egress_kbps" json:"throttle_egress_kbps"`
+}
+
+// HostConfig reserves host OS/daemon headroom subtracted from allocatable sandbox capacity.
+type HostConfig struct {
+	ReserveMemMB     int64 `yaml:"reserve_mem_mb" json:"reserve_mem_mb"`
+	ReserveCPUMillis int64 `yaml:"reserve_cpu_millis" json:"reserve_cpu_millis"`
+	ReserveDiskMB    int64 `yaml:"reserve_disk_mb" json:"reserve_disk_mb"`
+}
+
+// MetricsConfig configures the optional loopback Prometheus /metrics TCP listener.
+type MetricsConfig struct {
+	Listen           string `yaml:"listen" json:"listen"`
+	BearerTokenFile  string `yaml:"bearer_token_file" json:"bearer_token_file"`
+	MaxSandboxSeries int    `yaml:"max_sandbox_series" json:"max_sandbox_series"`
 }
 
 // EventsConfig configures the persisted event ring buffer size.
@@ -263,9 +293,24 @@ type LogConfig struct {
 	Format string `yaml:"format" json:"format"`
 }
 
-// HooksConfig configures lifecycle webhook behavior (Appendix A.3).
+// HooksConfig configures lifecycle webhook behavior, secret resolution, retries, and SSRF policy (Appendix A.3).
 type HooksConfig struct {
-	Timeout Duration `yaml:"timeout" json:"timeout"`
+	Timeout                Duration `yaml:"timeout" json:"timeout"`
+	MaxTimeout             Duration `yaml:"max_timeout" json:"max_timeout"`
+	MaxAttempts            int      `yaml:"max_attempts" json:"max_attempts"`
+	BackoffBase            Duration `yaml:"backoff_base" json:"backoff_base"`
+	SecretsDir             string   `yaml:"secrets_dir" json:"secrets_dir"`
+	CAFile                 string   `yaml:"ca_file" json:"ca_file"`
+	AllowCIDRs             []string `yaml:"allow_cidrs" json:"allow_cidrs"`
+	AllowHosts             []string `yaml:"allow_hosts" json:"allow_hosts"`
+	MaxConcurrent          int      `yaml:"max_concurrent" json:"max_concurrent"`
+	MaxPerSandboxPerMinute int      `yaml:"max_per_sandbox_per_minute" json:"max_per_sandbox_per_minute"`
+	MaxResponseBytes       int64    `yaml:"max_response_bytes" json:"max_response_bytes"`
+}
+
+// ExperimentalConfig toggles opt-in experimental daemon capabilities (default false).
+type ExperimentalConfig struct {
+	Rebase bool `yaml:"rebase" json:"rebase"`
 }
 
 // Default returns a Config populated with Strata's safe production defaults.
@@ -338,11 +383,18 @@ func Default() *Config {
 			Max: 4 * 1024 * 1024,
 		},
 		Checkpoint: CheckpointConfig{
-			Parallelism: 4,
-			ZstdLevel:   3,
+			Parallelism:       4,
+			ZstdLevel:         3,
+			KeepLastAuto:      5,
+			KeepDaily:         0,
+			KeepWeekly:        0,
+			EvictTrashMinutes: 10,
 		},
 		GC: GCConfig{
-			Grace: Duration(24 * time.Hour),
+			Grace:                 Duration(24 * time.Hour),
+			MinReferencedFraction: 0.10,
+			BatchSize:             64,
+			MaxDeletesPerSec:      200,
 		},
 		Idle: IdleConfig{
 			Defaults: IdleDefaultsConfig{
@@ -370,7 +422,20 @@ func Default() *Config {
 			Format: "json",
 		},
 		Hooks: HooksConfig{
-			Timeout: Duration(120 * time.Second),
+			Timeout:                Duration(120 * time.Second),
+			MaxTimeout:             Duration(300 * time.Second),
+			MaxAttempts:            5,
+			BackoffBase:            Duration(2 * time.Second),
+			SecretsDir:             "/etc/strata/hook-secrets", // #nosec G101 -- default root-owned secret directory path, not a credential
+			CAFile:                 "",
+			AllowCIDRs:             nil,
+			AllowHosts:             nil,
+			MaxConcurrent:          8,
+			MaxPerSandboxPerMinute: 30,
+			MaxResponseBytes:       64 * 1024,
+		},
+		Experimental: ExperimentalConfig{
+			Rebase: false,
 		},
 	}
 }

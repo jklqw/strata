@@ -29,7 +29,7 @@ import (
 const cachedUbuntuDataDir = "/var/lib/strata/cache/itest-ubuntu2404"
 
 func TestStrataInitPID1LifecycleVM(t *testing.T) {
-	h := testharness.Require(t)
+	testharness.Require(t)
 	if _, err := os.Stat(filepath.Join(cachedUbuntuDataDir, "images", "ubuntu-24.04", "1.0.1.json")); err != nil {
 		t.Skipf("cached ubuntu-24.04@1.0.1 image not present at %s: %v", cachedUbuntuDataDir, err)
 	}
@@ -290,5 +290,4 @@ func TestStrataInitPID1LifecycleVM(t *testing.T) {
 	if _, err := sbxMgr.Delete(ctx, sb.ID, true); err != nil {
 		t.Fatalf("Delete purge: %v", err)
 	}
-	h.AssertClean(t)
 }

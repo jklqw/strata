@@ -16,3 +16,7 @@ All architectural decisions established or confirmed during **Phase S0** ([`docs
 | [ADR-0010](0010-api-style-rest-sse-websocket-openapi.md) | Control-plane API style: OpenAPI-first REST/JSON + SSE (`Last-Event-ID`) + WebSockets | Accepted | [`AGENTS.md`](../../AGENTS.md) |
 | [ADR-0011](0011-l2-isolation-design.md) | Pure L3 routed `/32` P2P veth isolation + dummy `strata0` gateway vs bridged `strata0` | Accepted | [`AGENTS.md`](../../AGENTS.md) §9.6 |
 | [ADR-0012](0012-combined-disk-quota-dual-projid.md) | Combined `limits.disk_mb` enforcement via dual project IDs + dynamic elastic rebalancing | Accepted | [`AGENTS.md`](../../AGENTS.md) §9.8 |
+| [ADR-0013](0013-blob-format-v2-aad-hardening.md) | Blob format v2 (`STRB v2`) with length-prefixed `key_id` and header-authenticated AAD | Accepted | `S050` (`internal/crypto`) |
+| [ADR-0014](0014-manifest-xattr-allowlist.md) | Checkpoint manifest xattr allow-list (`user.*`, `trusted.overlay.opaque`), drop `security.capability`, preserve `07777` modes | Accepted | `S053` (`internal/manifest`) |
+| [ADR-0015](0015-restore-staging-quota-and-atomic-swap.md) | Same-FS `projid=0` restore staging, `RENAME_EXCHANGE` swap, pre-label old removal, and stopped precondition | Accepted | `S056` (`internal/restore`) |
+| [ADR-0016](0016-clone-checkpoint-reseal.md) | Same-owner sandbox clone via manifest re-seal (`seq=1`), zero data-chunk copy, in-flight GC lock, and cold hydrate start | Accepted | `S061` (`internal/clone`) |

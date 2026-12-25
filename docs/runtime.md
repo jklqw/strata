@@ -28,7 +28,22 @@ Strata runs isolated Ubuntu sandboxes from shared read-only layers using direct 
 1. **Proven:** `crun 1.14.1` `exec` resolves `<rt_root>/<id>/status` first and then reads **`<rt_root>/<id>/config.json`** (NOT `<bundle>/config.json`). Previously, `CrunRuncDriver.Exec` discarded `stderr` classification whenever `opts.Stderr != nil` (masking runtime `error loading config.json` / missing-container errors as guest `ExitCode: 1`), and `Controller.Exec` checked only SQLite state instead of live `Driver.State == running` + `strata-init: ready`.
 2. **NOT proven (open):** The underlying reason `<rt_root>/<id>/config.json` was missing or unreadable right after the cold VM boot is **not proven** (e.g., cold loopback XFS / page-cache ordering or `crun` state visibility latency). Therefore this issue is recorded as **MITIGATED** (also tracked in `.agent/memory/BLOCKERS.md` `B004`), not root-caused to closure.
 3. **Cold-boot flake hunt (2026-12-05, S046 & 2026-12-13 acceptance):** Stopped VM (`./scripts/vm.sh down`), booted cold (`./scripts/vm.sh up`), and immediately ran `TestExecStressImmediatelyAfterLifecycleTransitionsVM` (`N=50` post-transition execs) + `scripts/demo-s3b.sh` **3 consecutive times** on both 2026-12-05 and 2026-12-13 (`COLD_BOOT_HUNT_EXIT=0`; `<rt_root>/<id>` consistently showed `[config.json seccomp.bpf status]`).
-   - *Resolved concurrent `Reconcile` race:* The intermittent `re-StartSandbox` failure (`cannot mkdir 'proc': Permission denied`) observed during earlier S046 runs was root-caused on 2026-12-13 to `RunReconcileLoop`'s periodic `Controller.Reconcile` scanning `ListAll` outside `lockSandbox` and running `overlays.Reconcile` with stale `activeIDs` while a concurrent `StartSandbox` had just mounted `rootfs`. Fixed via `opMu sync.RWMutex` (`RLock` on `Start`/`Stop`/`Pause`/`Resume`/`Restart`, exclusive `Lock` on `Reconcile`) plus re-fetching `sandboxes.Get` under `lockSandbox` in `reconcileOne` (`TestControllerReconcileDoesNotRaceConcurrentStart`).
+   - *Resolved concurrent `Reconcile` race:* The intermittent `re-StartSandbox` failure (`cannot mkdir 'proc': Permission denied`) observed during earlier S046 runs was root-caused on 2026-12-13 to `RunReconcileLoop`'s periodic `Controller.Reconcile` scanning `ListAll` outside `lockSandbox` and running `overlays.Reconcile` with stale `activeIDs` while a concurrent `StartSandbox` had just mounted `rootfs`. Initially mitigated via a global `RWMutex` and later redesigned cleanly (`F2`) with non-blocking per-sandbox `tryLockSandbox` / `tryLockIdleSandbox` guards passed into `overlays.ReconcileWithGuard`, `net.ReconcileWithGuard`, and orphan sweeps (`TestControllerReconcileDoesNotRaceConcurrentStart`).
+
+## Concurrency & Lock Order (`stratad` Runtime)
+
+- **Zero global lifecycle locks:** `Controller` holds NO daemon-wide mutex across sandbox operations. Each sandbox has its own `sync.Mutex` (`Controller.lockSandbox`), allowing independent sandboxes to run `Start`, `Stop`, `Exec`, `Pause`, `Resume`, `Evict`, and `Hydrate` concurrently without cross-sandbox starvation.
+- **No network I/O under locks or SQLite transactions:**
+  - Webhook delivery (`RunPreStart`, `DeliverOnce`) writes pending intent in SQLite, releases `Controller.lockSandbox` (and all SQLite transactions), executes HTTP requests, and updates DB outcome afterwards.
+  - `hooks.EnsurePostStopReadyForEvict` and `PostStop` read DB delivery state only (written by `Stop` or the out-of-band retry worker); they never perform network I/O during `Evict`.
+  - Eviction (`CreateSync` / `VerifyRestorable`) and hydration (`HydrateCheckpoint`) mark an in-flight network operation (`setNetOpActive`) and release `Controller.lockSandbox` across all `BlobStore` transfers, re-acquiring per-sandbox locks solely for local state transitions and filesystem swaps.
+- **Non-blocking `Reconcile`:** `Controller.Reconcile` uses `tryLockSandbox` / `tryLockIdleSandbox` across every sandbox and resource sweep (`runtime_containers`, `cgroups`, `net.ReconcileWithGuard`, `overlays.ReconcileWithGuard`, trash sweep). Sandboxes with an active lock, `pre_start` hook, or `BlobStore` transfer are treated as active and skipped immediately so a slow store or webhook on sandbox A never stalls `Start`/`Stop`/`Exec` or `Reconcile` on sandbox B.
+- **Deadlock-free Lock Acquisition DAG:**
+  1. `Controller.lockSandbox(sandboxID)` — per-sandbox lifecycle transitions, overlay/cgroup/runtime ops
+  2. `gc.OwnerLocks` — `RLockOwner` for checkpoint/restore/clone/diff; `LockOwner` for GC
+  3. `checkpoint.Service.lockSandbox` / `restore.Service.lockSandbox`
+  4. `sandbox.FSWriterLocks` — shared `RLockFSWriter` for Home API writers; exclusive `LockFSWriter` for evict/restore/hydrate/purge
+  5. `store.Store` SQLite transactions (`SetMaxOpenConns(1)`)
 
 **Mitigation:**
 - [`CrunRuncDriver.Exec`](../internal/runtime/crun_runc.go) always tees up to 8 KiB of `stderr` via a bounded buffer regardless of `opts.Stderr`, surfacing `ErrNotFound` and `ErrTransient` cleanly.
@@ -89,4 +104,18 @@ Each sandbox gets two persistent project IDs stored in SQLite (`quota_allocation
 - **Rotation, flood protection, and redaction:** `logs.Service` tails `console.log` under `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`, scrubs Bearer/Basic tokens, PEM private keys, HMAC signatures, `key=value` secrets, and common token prefixes via `log.RedactText`, enforces token-bucket flood protection (`64 KiB/s`, `256 KiB` burst, emitting `[strata: console log flood-protected; N bytes dropped]`), and rotates `captured.jsonl` (`256 KiB` × `4` segments = max `1 MiB` retained), truncating raw `console.log` only after catching up.
 - **`GET /v1/sandboxes/{id}/logs` & `strata logs`:** Supports `?tail=N` (default `200`, max `10000`), `?since=<duration|RFC3339>`, and `?follow=true` streaming NDJSON or SSE (`?format=sse`), and preserves logs across sandbox stops via `Controller.RegisterStopHook(logsSvc.OnSandboxStop)`.
 - **Privacy-preserving `exec_audit` (`0008_exec_audit.sql`):** Both streamed `/exec` invocations and interactive `/terminal` PTY sessions persist metadata rows in SQLite `exec_audit` (`kind`, `sandbox_id`, `owner_id`, caller `who`, redacted `argv0`, `argc`, irreversible length-prefixed SHA-256 `argv_sha256`, `sandbox_user`, `duration_ms`, `exit_code`, `timed_out`, `created_at`). Environment variables and raw command argument values are never stored in `exec_audit`.
+
+## Integration Test Leak Detection (`internal/testharness`)
+
+Every gated VM integration test snapshots host state via `testharness.Require(t)` and fails on `h.AssertClean(t)` if any newly created resource remains across nine categories:
+- `Mounts`: strata/itest overlay, idmapped bind, or sandbox rootfs mounts.
+- `NetNS`: `strata*` network namespaces.
+- `Links`: `strata*` or `st-*` host/veth interfaces.
+- `Cgroups`: `strata*` cgroup v2 subtrees.
+- `NFTRules`: newly added nftables rules under `inet strata`.
+- `TCQdiscs`: remaining HTB qdiscs/classes on strata links.
+- `Processes`: surviving `stratad` or `strata-init` processes.
+- `TestDirs`: leftover `itest-*` directories under `<DataDir>/tmp` or `<DataDir>/sandboxes`.
+- `QuotaProjIDs`: non-zero XFS project quota block/inode usage reported by `xfs_quota -x -c 'report -p -bi -N'` (after draining deferred XFS inode GC via `syncfs`).
+
 

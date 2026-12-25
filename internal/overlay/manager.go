@@ -318,6 +318,18 @@ func (m *Manager) UnmountSandbox(ctx context.Context, sandboxID, sandboxDir stri
 // Reconcile unmounts all leftover mounts tracked in sandbox_mounts or live under sandboxesDir
 // whose sandbox is not in activeSandboxIDs (crash-safe daemon startup recovery, R10).
 func (m *Manager) Reconcile(ctx context.Context, sandboxesDir string, activeSandboxIDs map[string]bool) error {
+	return m.ReconcileWithGuard(ctx, sandboxesDir, activeSandboxIDs, nil)
+}
+
+// ReconcileWithGuard performs overlay reconciliation while acquiring each candidate sandbox
+// through acquireSweep (e.g., per-sandbox TryLock + state check) immediately before unmounting,
+// skipping sandboxes whose lock or active lifecycle transition is owned concurrently.
+func (m *Manager) ReconcileWithGuard(
+	ctx context.Context,
+	sandboxesDir string,
+	activeSandboxIDs map[string]bool,
+	acquireSweep func(sandboxID string) (unlock func(), ok bool),
+) error {
 	allRecords, err := m.listAllDBMounts(ctx)
 	if err != nil {
 		return err
@@ -332,12 +344,23 @@ func (m *Manager) Reconcile(ctx context.Context, sandboxesDir string, activeSand
 
 	var errs []error
 	for sbID := range bySandbox {
+		var unlock func()
+		if acquireSweep != nil {
+			var ok bool
+			unlock, ok = acquireSweep(sbID)
+			if !ok {
+				continue
+			}
+		}
 		var sbDir string
 		if sandboxesDir != "" {
 			sbDir = filepath.Join(filepath.Clean(sandboxesDir), sbID)
 		}
 		if err := m.UnmountSandbox(ctx, sbID, sbDir); err != nil {
 			errs = append(errs, fmt.Errorf("reconcile sandbox %s: %w", sbID, err))
+		}
+		if unlock != nil {
+			unlock()
 		}
 	}
 
@@ -370,8 +393,19 @@ func (m *Manager) Reconcile(ctx context.Context, sandboxesDir string, activeSand
 			if ValidateSandboxID(sbID) != nil {
 				continue
 			}
+			var unlock func()
+			if acquireSweep != nil {
+				var ok bool
+				unlock, ok = acquireSweep(sbID)
+				if !ok {
+					continue
+				}
+			}
 			if err := m.UnmountSandbox(ctx, sbID, filepath.Join(cleanRoot, sbID)); err != nil {
 				errs = append(errs, fmt.Errorf("sweep untracked mounts for %s: %w", sbID, err))
+			}
+			if unlock != nil {
+				unlock()
 			}
 		}
 	}

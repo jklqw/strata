@@ -152,6 +152,12 @@ func (h *handler) postAction(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeManagerError(w http.ResponseWriter, r *http.Request, err error) {
+	var capErr interface{ CapacityDetails() (string, any) }
+	if errors.As(err, &capErr) {
+		code, details := capErr.CapacityDetails()
+		api.WriteError(w, r, http.StatusConflict, code, err.Error(), details)
+		return
+	}
 	switch {
 	case errors.Is(err, ErrNotFound):
 		api.WriteError(w, r, http.StatusNotFound, "sandbox_not_found", err.Error(), nil)

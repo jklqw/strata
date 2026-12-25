@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // ProbeHost captures Linux host kernel resources relevant to Strata leak detection.
@@ -45,8 +47,52 @@ func ProbeHost(ctx context.Context, opts Options) (Snapshot, error) {
 	}
 
 	snap.Processes = listStrataProcesses(opts)
+	snap.TestDirs = listTestDirs(opts)
+	snap.QuotaProjIDs = listActiveXFSProjIDs(ctx, opts.DataDir)
 
 	return snap, nil
+}
+
+func listTestDirs(opts Options) []string {
+	if opts.DataDir == "" {
+		return nil
+	}
+	var out []string
+	tmpDir := filepath.Join(opts.DataDir, "tmp")
+	if entries, err := os.ReadDir(tmpDir); err == nil {
+		for _, e := range entries {
+			if hasAnyPrefix(e.Name(), opts.TestDirPrefixes) {
+				out = append(out, filepath.Join(tmpDir, e.Name()))
+			}
+		}
+	}
+	sbDir := filepath.Join(opts.DataDir, "sandboxes")
+	if entries, err := os.ReadDir(sbDir); err == nil {
+		for _, e := range entries {
+			out = append(out, filepath.Join(sbDir, e.Name()))
+		}
+	}
+	return out
+}
+
+func listActiveXFSProjIDs(ctx context.Context, dataDir string) []string {
+	if dataDir == "" {
+		return nil
+	}
+	var st unix.Statfs_t
+	if err := unix.Statfs(dataDir, &st); err != nil || st.Type != unix.XFS_SUPER_MAGIC {
+		return nil
+	}
+	// Trigger deferred inode inactivation so just-deleted sandboxes settle cleanly.
+	if fd, err := unix.Open(dataDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0); err == nil {
+		_ = unix.Syncfs(fd)
+		_ = unix.Close(fd)
+	}
+	out, err := runCmd(ctx, "xfs_quota", "-x", "-c", "report -p -bi -N", dataDir)
+	if err != nil {
+		return nil
+	}
+	return ParseXFSQuotaReport(out)
 }
 
 func listStrataCgroups(prefixes []string) []string {

@@ -7,7 +7,9 @@ import (
 	"net/netip"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 )
 
 const maxBlobSizeBytes = 16 * 1024 * 1024 // Appendix A.1: <= 16 MiB per blob
@@ -221,11 +223,32 @@ func (c *Config) validateStorageAndCrypto(add func(string, ...any)) {
 	if c.Checkpoint.ZstdLevel < 1 || c.Checkpoint.ZstdLevel > 22 {
 		add("checkpoint.zstd_level must be in 1..22 (got %d)", c.Checkpoint.ZstdLevel)
 	}
+	if c.Checkpoint.KeepLastAuto < 0 {
+		add("checkpoint.keep_last_auto must be >= 0 (got %d)", c.Checkpoint.KeepLastAuto)
+	}
+	if c.Checkpoint.KeepDaily < 0 {
+		add("checkpoint.keep_daily must be >= 0 (got %d)", c.Checkpoint.KeepDaily)
+	}
+	if c.Checkpoint.KeepWeekly < 0 {
+		add("checkpoint.keep_weekly must be >= 0 (got %d)", c.Checkpoint.KeepWeekly)
+	}
+	if c.Checkpoint.EvictTrashMinutes < 0 {
+		add("checkpoint.evict_trash_minutes must be >= 0 (got %d)", c.Checkpoint.EvictTrashMinutes)
+	}
 }
 
 func (c *Config) validateOps(add func(string, ...any)) {
-	if c.GC.Grace.Std() < 0 {
-		add("gc.grace must be >= 0 (got %s)", c.GC.Grace.Std())
+	if c.GC.Grace.Std() < time.Hour {
+		add("gc.grace must be >= 1h (got %s)", c.GC.Grace.Std())
+	}
+	if c.GC.MinReferencedFraction < 0 || c.GC.MinReferencedFraction > 1 {
+		add("gc.min_referenced_fraction must be in [0, 1] (got %v)", c.GC.MinReferencedFraction)
+	}
+	if c.GC.BatchSize < 0 {
+		add("gc.batch_size must be >= 0 (got %d)", c.GC.BatchSize)
+	}
+	if c.GC.MaxDeletesPerSec < 0 {
+		add("gc.max_deletes_per_sec must be >= 0 (got %d)", c.GC.MaxDeletesPerSec)
 	}
 	if c.Idle.Defaults.FreezeAfterS < 0 {
 		add("idle.defaults.freeze_after_s must be >= 0 (got %d)", c.Idle.Defaults.FreezeAfterS)
@@ -270,6 +293,185 @@ func (c *Config) validateOps(add func(string, ...any)) {
 	if c.Hooks.Timeout.Std() <= 0 {
 		add("hooks.timeout must be > 0 (got %s)", c.Hooks.Timeout.Std())
 	}
+	if c.Hooks.MaxTimeout.Std() <= 0 || c.Hooks.MaxTimeout.Std() > 15*time.Minute {
+		add("hooks.max_timeout must be within (0s, 15m] (got %s)", c.Hooks.MaxTimeout.Std())
+	} else if c.Hooks.Timeout.Std() > c.Hooks.MaxTimeout.Std() {
+		add("hooks.timeout (%s) must not exceed hooks.max_timeout (%s)", c.Hooks.Timeout.Std(), c.Hooks.MaxTimeout.Std())
+	}
+	if c.Hooks.MaxAttempts < 1 || c.Hooks.MaxAttempts > 20 {
+		add("hooks.max_attempts must be in [1, 20] (got %d)", c.Hooks.MaxAttempts)
+	}
+	if c.Hooks.BackoffBase.Std() <= 0 || c.Hooks.BackoffBase.Std() > time.Minute {
+		add("hooks.backoff_base must be within (0s, 60s] (got %s)", c.Hooks.BackoffBase.Std())
+	}
+	if c.Hooks.SecretsDir != "" && !isAbsPOSIXOrOS(c.Hooks.SecretsDir) {
+		add("hooks.secrets_dir must be an absolute path when set (got %q)", c.Hooks.SecretsDir)
+	}
+	if c.Hooks.CAFile != "" && !isAbsPOSIXOrOS(c.Hooks.CAFile) {
+		add("hooks.ca_file must be an absolute path when set (got %q)", c.Hooks.CAFile)
+	}
+	for _, err := range ValidateHooksAllowlist(c.Hooks.AllowCIDRs, c.Hooks.AllowHosts, c.Net.CIDR) {
+		add("%s", err.Error())
+	}
+	if c.Hooks.MaxConcurrent < 1 || c.Hooks.MaxConcurrent > 128 {
+		add("hooks.max_concurrent must be in [1, 128] (got %d)", c.Hooks.MaxConcurrent)
+	}
+	if c.Hooks.MaxPerSandboxPerMinute < 1 || c.Hooks.MaxPerSandboxPerMinute > 1000 {
+		add("hooks.max_per_sandbox_per_minute must be in [1, 1000] (got %d)", c.Hooks.MaxPerSandboxPerMinute)
+	}
+	if c.Hooks.MaxResponseBytes < 1024 || c.Hooks.MaxResponseBytes > 4*1024*1024 {
+		add("hooks.max_response_bytes must be in [1024, 4194304] (got %d)", c.Hooks.MaxResponseBytes)
+	}
+}
+
+var (
+	forbiddenHookCIDRs = []struct {
+		name   string
+		prefix netip.Prefix
+	}{
+		{"IPv4 this-network (0.0.0.0/8)", netip.MustParsePrefix("0.0.0.0/8")},
+		{"IPv4 link-local / metadata (169.254.0.0/16)", netip.MustParsePrefix("169.254.0.0/16")},
+		{"cloud metadata (100.100.100.200/32)", netip.MustParsePrefix("100.100.100.200/32")},
+		{"IPv4 multicast (224.0.0.0/4)", netip.MustParsePrefix("224.0.0.0/4")},
+		{"IPv6 unspecified (::/128)", netip.MustParsePrefix("::/128")},
+		{"IPv6 discard (100::/64)", netip.MustParsePrefix("100::/64")},
+		{"IPv6 link-local (fe80::/10)", netip.MustParsePrefix("fe80::/10")},
+		{"AWS IMDSv2 IPv6 metadata (fd00:ec2::254/128)", netip.MustParsePrefix("fd00:ec2::254/128")},
+		{"IPv6 multicast (ff00::/8)", netip.MustParsePrefix("ff00::/8")},
+	}
+	forbiddenMetadataHosts = map[string]struct{}{
+		"metadata":                 {},
+		"metadata.google.internal": {},
+		"metadata.goog":            {},
+		"instance-data":            {},
+		"169.254.169.254":          {},
+		"100.100.100.200":          {},
+		"fd00:ec2::254":            {},
+	}
+)
+
+// ValidateHooksAllowlist enforces security bounds on hooks.allow_cidrs and hooks.allow_hosts
+// at startup and config reload: rejecting link-local, metadata, multicast, 0.0.0.0/8,
+// unspecified/discard ranges, Strata bridge CIDRs, overly broad masks, and non-canonical IP literals.
+func ValidateHooksAllowlist(allowCIDRs, allowHosts []string, bridgeCIDRs ...string) []error {
+	var errs []error
+	var bridges []netip.Prefix
+	for _, bRaw := range bridgeCIDRs {
+		bTrim := strings.TrimSpace(bRaw)
+		if bTrim == "" {
+			continue
+		}
+		if bp, err := netip.ParsePrefix(bTrim); err == nil {
+			bridges = append(bridges, normalizePrefixUnmap(bp))
+		}
+	}
+
+	for _, raw := range allowCIDRs {
+		if err := validateAllowCIDREntry(raw, bridges); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for _, raw := range allowHosts {
+		if err := validateAllowHostEntry(raw, bridges); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs
+}
+
+func normalizePrefixUnmap(p netip.Prefix) netip.Prefix {
+	p = p.Masked()
+	if p.Addr().Is4In6() && p.Bits() >= 96 {
+		return netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96).Masked()
+	}
+	return p
+}
+
+func validateAllowCIDREntry(raw string, bridges []netip.Prefix) error {
+	pfx, err := netip.ParsePrefix(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("hooks.allow_cidrs contains invalid CIDR %q: %w", raw, err)
+	}
+	if pfx.Addr().Is4In6() && pfx.Bits() < 96 {
+		return fmt.Errorf("hooks.allow_cidrs %q spans beyond IPv4-mapped IPv6 prefix", raw)
+	}
+	pfx = normalizePrefixUnmap(pfx)
+
+	for _, fb := range forbiddenHookCIDRs {
+		if pfx.Overlaps(fb.prefix) {
+			return fmt.Errorf("hooks.allow_cidrs %q overlaps prohibited %s range", raw, fb.name)
+		}
+	}
+	for _, b := range bridges {
+		if pfx.Overlaps(b) {
+			return fmt.Errorf("hooks.allow_cidrs %q overlaps Strata bridge CIDR %s", raw, b)
+		}
+	}
+	if pfx.Addr().Is4() && pfx.Bits() < 8 {
+		return fmt.Errorf("hooks.allow_cidrs %q is broader than /8", raw)
+	}
+	if pfx.Addr().Is6() && pfx.Bits() < 32 {
+		return fmt.Errorf("hooks.allow_cidrs %q is broader than /32", raw)
+	}
+	return nil
+}
+
+func validateAllowHostEntry(raw string, bridges []netip.Prefix) error {
+	h := strings.TrimSpace(strings.ToLower(raw))
+	h = strings.TrimSuffix(h, ".")
+	if h == "" || strings.ContainsAny(h, " /\t\r\n\x00@") {
+		return fmt.Errorf("hooks.allow_hosts contains invalid host %q", raw)
+	}
+	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		h = strings.TrimSuffix(strings.TrimPrefix(h, "["), "]")
+	}
+	if _, blocked := forbiddenMetadataHosts[h]; blocked {
+		return fmt.Errorf("hooks.allow_hosts cannot allow reserved metadata host %q", raw)
+	}
+	if IsNonCanonicalIPLiteral(h) {
+		return fmt.Errorf("hooks.allow_hosts %q uses non-canonical IPv4 spelling", raw)
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		addr = addr.Unmap()
+		for _, fb := range forbiddenHookCIDRs {
+			if fb.prefix.Contains(addr) {
+				return fmt.Errorf("hooks.allow_hosts %q falls inside prohibited %s range", raw, fb.name)
+			}
+		}
+		for _, b := range bridges {
+			if b.Contains(addr) {
+				return fmt.Errorf("hooks.allow_hosts %q falls inside Strata bridge CIDR %s", raw, b)
+			}
+		}
+	}
+	return nil
+}
+
+// IsNonCanonicalIPLiteral reports true for non-standard IPv4 host spellings such as
+// single-integer decimal ("2130706433"), hex ("0x7f000001"), octal ("0177.0.0.1"),
+// or shorthand dotted numbers ("127.1") that netip.ParseAddr does not accept as IPs.
+func IsNonCanonicalIPLiteral(host string) bool {
+	h := strings.TrimSpace(strings.ToLower(host))
+	h = strings.TrimSuffix(h, ".")
+	if h == "" || strings.Contains(h, ":") {
+		return false
+	}
+	if _, err := netip.ParseAddr(h); err == nil {
+		return false
+	}
+	parts := strings.Split(h, ".")
+	if len(parts) < 1 || len(parts) > 4 {
+		return false
+	}
+	for _, seg := range parts {
+		if seg == "" {
+			return false
+		}
+		if _, err := strconv.ParseUint(seg, 0, 64); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func validateHTTPURL(field, raw string, add func(string, ...any)) {

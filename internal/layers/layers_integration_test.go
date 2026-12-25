@@ -32,7 +32,7 @@ func TestLayerStoreRootOwnershipIDMapOverlayAndTamperLiveVM(t *testing.T) {
 		t.Fatalf("mkdtemp under %s: %v", dataRoot, err)
 	}
 	defer func() {
-		_ = exec.Command("chmod", "-R", "u+rwX", workRoot).Run()
+		_ = exec.CommandContext(context.Background(), "chmod", "-R", "u+rwX", workRoot).Run()
 		_ = os.RemoveAll(workRoot)
 	}()
 
@@ -121,7 +121,7 @@ func TestLayerStoreRootOwnershipIDMapOverlayAndTamperLiveVM(t *testing.T) {
 		t.Fatalf("mount idmapped lower: %v (%s)", err, string(out))
 	}
 	defer func() {
-		_, _ = exec.Command("umount", lowerIDMap).CombinedOutput()
+		_, _ = exec.CommandContext(context.Background(), "umount", lowerIDMap).CombinedOutput()
 	}()
 
 	ovlOpts := "lowerdir=" + lowerIDMap + ",upperdir=" + upper + ",workdir=" + work + ",redirect_dir=off,metacopy=off,index=off,xino=off"
@@ -129,7 +129,7 @@ func TestLayerStoreRootOwnershipIDMapOverlayAndTamperLiveVM(t *testing.T) {
 		t.Fatalf("mount overlay: %v (%s)", err, string(out))
 	}
 	defer func() {
-		_, _ = exec.Command("umount", merged).CombinedOutput()
+		_, _ = exec.CommandContext(context.Background(), "umount", merged).CombinedOutput()
 	}()
 
 	mappedShadow, err := os.Lstat(filepath.Join(merged, "etc/shadow"))

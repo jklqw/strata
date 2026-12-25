@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -227,4 +228,53 @@ func nextFrame(t *testing.T, ch <-chan events.Event) events.Event {
 		t.Fatal("timed out waiting for SSE event")
 		return events.Event{}
 	}
+}
+
+func TestBusConcurrentSubscribeCancelPublishStress(t *testing.T) {
+	bus := events.NewBus(nil, 256)
+	var wg sync.WaitGroup
+
+	// Concurrent publishers (more than subscriber buffer 256 to exercise slow-drop close path).
+	for p := 0; p < 4; p++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 300; i++ {
+				_, err := bus.Publish(t.Context(), events.Event{
+					Type:    events.EventJobProgress,
+					OwnerID: "u_stress",
+				})
+				if err != nil {
+					t.Errorf("Publish failed: %v", err)
+					return
+				}
+			}
+		}()
+	}
+
+	// Fast canceling subscribers & slow unreading subscribers colliding with broadcast.
+	for s := 0; s < 16; s++ {
+		wg.Add(1)
+		go func(slow bool) {
+			defer wg.Done()
+			for r := 0; r < 10; r++ {
+				ch, cancel := bus.Subscribe(events.Filter{OwnerID: "u_stress"})
+				if !slow {
+					for i := 0; i < 4; i++ {
+						select {
+						case _, ok := <-ch:
+							if !ok {
+								i = 4
+							}
+						default:
+						}
+					}
+				}
+				cancel()
+				cancel() // idempotent cancel must never double-close
+			}
+		}(s%2 == 0)
+	}
+
+	wg.Wait()
 }

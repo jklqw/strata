@@ -233,6 +233,11 @@ func expandRegisteredPattern(out map[string]bool, pattern string, sandboxActions
 		out["POST /v1/jobs/{id}:cancel"] = true
 	case "POST /v1/images/":
 		out["POST /v1/images/{ref}:verify"] = true
+	case "POST /v1/sandboxes/{id}/checkpoints/{action}":
+		out["POST /v1/sandboxes/{id}/checkpoints/{cid}:restore"] = true
+		out["POST /v1/sandboxes/{id}/checkpoints/{cid}:pin"] = true
+		out["POST /v1/sandboxes/{id}/checkpoints/{cid}:unpin"] = true
+		out["POST /v1/sandboxes/{id}/checkpoints/{cid}:label"] = true
 	case "POST /v1/sandboxes/":
 		for _, act := range sandboxActions {
 			out[fmt.Sprintf("POST /v1/sandboxes/{id}:%s", act)] = true
@@ -245,6 +250,8 @@ func expandRegisteredPattern(out map[string]bool, pattern string, sandboxActions
 func materializeSamplePath(openAPIPath string) string {
 	r := strings.NewReplacer(
 		"{id}", "sbx_contract1",
+		"{owner}", "u_contract1",
+		"{cid}", "ckpt_contract1",
 		"{ref}", "ubuntu-24.04",
 		"{digest}", "sha256:0000000000000000000000000000000000000000000000000000000000000000",
 		"{port}", "8080",

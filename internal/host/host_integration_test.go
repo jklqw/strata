@@ -3,8 +3,10 @@
 package host
 
 import (
+	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -20,6 +22,11 @@ func TestHostCapabilitiesLiveVM(t *testing.T) {
 	if dataDir := os.Getenv("STRATA_DATA_DIR"); dataDir != "" {
 		cfg.DataDir = dataDir
 	}
+	keyPath := filepath.Join(t.TempDir(), "master.key")
+	if err := os.WriteFile(keyPath, bytes.Repeat([]byte{0x2b}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Keys.Local.MasterKeyFile = keyPath
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()

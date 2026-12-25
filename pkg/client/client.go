@@ -254,6 +254,32 @@ func (c *Client) Host(ctx context.Context) (*HostInfo, error) {
 	return &out, nil
 }
 
+// DoStream sends a raw authenticated request to stratad without imposing the
+// short unary JSON timeout, returning the live HTTP response for the caller to
+// read and close. Used by streaming proxies (SSE, NDJSON exec, file transfer).
+func (c *Client) DoStream(ctx context.Context, method, pathAndQuery string, hdr http.Header, body io.Reader) (*http.Response, error) {
+	if !strings.HasPrefix(pathAndQuery, "/") {
+		return nil, fmt.Errorf("invalid API path %q", pathAndQuery)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+pathAndQuery, body)
+	if err != nil {
+		return nil, fmt.Errorf("build request: %w", err)
+	}
+	for k, vals := range hdr {
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
+	if c.bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+c.bearerToken)
+	}
+	resp, err := c.sseClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("request %s %s: %w", method, pathAndQuery, err)
+	}
+	return resp, nil
+}
+
 // GetJob queries GET /v1/jobs/{id}.
 func (c *Client) GetJob(ctx context.Context, id string) (*Job, error) {
 	var out Job
@@ -349,6 +375,11 @@ func (c *Client) StreamEvents(ctx context.Context, opts EventStreamOptions, fn f
 
 // DoJSON performs a JSON HTTP request against path and decodes the response into out if non-nil.
 func (c *Client) DoJSON(ctx context.Context, method, path string, in, out any) error {
+	return c.DoJSONWithHeaders(ctx, method, path, in, out, nil)
+}
+
+// DoJSONWithHeaders performs a JSON HTTP request with additional request headers and decodes out if non-nil.
+func (c *Client) DoJSONWithHeaders(ctx context.Context, method, path string, in, out any, headers map[string]string) error {
 	var body io.Reader
 	if in != nil {
 		raw, err := json.Marshal(in)
@@ -368,6 +399,9 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, in, out any) e
 	}
 	if c.bearerToken != "" {
 		req.Header.Set("Authorization", "Bearer "+c.bearerToken)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 
 	resp, err := c.httpClient.Do(req)

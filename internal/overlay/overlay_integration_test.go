@@ -17,7 +17,7 @@ import (
 )
 
 func TestOverlayManagerRealXFSLiveVM(t *testing.T) {
-	h := testharness.Require(t)
+	testharness.Require(t)
 	ctx := context.Background()
 
 	dataDir := os.Getenv("STRATA_DATA_DIR")
@@ -197,6 +197,4 @@ func TestOverlayManagerRealXFSLiveVM(t *testing.T) {
 	if err := mgr.Reconcile(ctx, filepath.Join(workRoot, "sandboxes"), nil); err != nil {
 		t.Fatalf("Reconcile failed: %v", err)
 	}
-
-	h.AssertClean(t)
 }

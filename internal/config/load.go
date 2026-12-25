@@ -293,8 +293,15 @@ func (c *Config) ApplyEnv(lookup func(string) (string, bool)) error {
 
 	setInt("STRATA_CHECKPOINT_PARALLELISM", &c.Checkpoint.Parallelism)
 	setInt("STRATA_CHECKPOINT_ZSTD_LEVEL", &c.Checkpoint.ZstdLevel)
+	setInt("STRATA_CHECKPOINT_KEEP_LAST_AUTO", &c.Checkpoint.KeepLastAuto)
+	setInt("STRATA_CHECKPOINT_KEEP_DAILY", &c.Checkpoint.KeepDaily)
+	setInt("STRATA_CHECKPOINT_KEEP_WEEKLY", &c.Checkpoint.KeepWeekly)
+	setInt("STRATA_CHECKPOINT_EVICT_TRASH_MINUTES", &c.Checkpoint.EvictTrashMinutes)
 
 	setDuration("STRATA_GC_GRACE", &c.GC.Grace)
+	setFloat64("STRATA_GC_MIN_REFERENCED_FRACTION", &c.GC.MinReferencedFraction)
+	setInt("STRATA_GC_BATCH_SIZE", &c.GC.BatchSize)
+	setInt("STRATA_GC_MAX_DELETES_PER_SEC", &c.GC.MaxDeletesPerSec)
 
 	setInt("STRATA_IDLE_DEFAULTS_FREEZE_AFTER_S", &c.Idle.Defaults.FreezeAfterS)
 	setInt("STRATA_IDLE_DEFAULTS_STOP_AFTER_S", &c.Idle.Defaults.StopAfterS)
@@ -313,6 +320,17 @@ func (c *Config) ApplyEnv(lookup func(string) (string, bool)) error {
 	setStr("STRATA_LOG_LEVEL", &c.Log.Level)
 	setStr("STRATA_LOG_FORMAT", &c.Log.Format)
 	setDuration("STRATA_HOOKS_TIMEOUT", &c.Hooks.Timeout)
+	setDuration("STRATA_HOOKS_MAX_TIMEOUT", &c.Hooks.MaxTimeout)
+	setInt("STRATA_HOOKS_MAX_ATTEMPTS", &c.Hooks.MaxAttempts)
+	setDuration("STRATA_HOOKS_BACKOFF_BASE", &c.Hooks.BackoffBase)
+	setStr("STRATA_HOOKS_SECRETS_DIR", &c.Hooks.SecretsDir)
+	setStr("STRATA_HOOKS_CA_FILE", &c.Hooks.CAFile)
+	setCSV("STRATA_HOOKS_ALLOW_CIDRS", &c.Hooks.AllowCIDRs)
+	setCSV("STRATA_HOOKS_ALLOW_HOSTS", &c.Hooks.AllowHosts)
+	setInt("STRATA_HOOKS_MAX_CONCURRENT", &c.Hooks.MaxConcurrent)
+	setInt("STRATA_HOOKS_MAX_PER_SANDBOX_PER_MINUTE", &c.Hooks.MaxPerSandboxPerMinute)
+	setInt64("STRATA_HOOKS_MAX_RESPONSE_BYTES", &c.Hooks.MaxResponseBytes)
+	setBool("STRATA_EXPERIMENTAL_REBASE", &c.Experimental.Rebase)
 
 	return errors.Join(errs...)
 }

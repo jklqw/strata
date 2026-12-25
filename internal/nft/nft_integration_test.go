@@ -65,8 +65,8 @@ func setupExternalPeerNetns(t *testing.T) {
 	const peerVeth = "exttest-p"
 
 	cleanup := func() {
-		_, _ = exec.Command("ip", "link", "del", hostVeth).CombinedOutput()
-		_, _ = exec.Command("ip", "netns", "del", nsName).CombinedOutput()
+		_, _ = exec.CommandContext(context.Background(), "ip", "link", "del", hostVeth).CombinedOutput()
+		_, _ = exec.CommandContext(context.Background(), "ip", "netns", "del", nsName).CombinedOutput()
 	}
 	cleanup()
 
@@ -81,7 +81,7 @@ func setupExternalPeerNetns(t *testing.T) {
 		{"-n", nsName, "link", "set", peerVeth, "up"},
 		{"-n", nsName, "route", "replace", "default", "via", "198.51.100.1", "dev", peerVeth},
 	} {
-		if out, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
+		if out, err := exec.CommandContext(t.Context(), "ip", args...).CombinedOutput(); err != nil {
 			cleanup()
 			t.Fatalf("ip %v failed: %v (%s)", args, err, strings.TrimSpace(string(out)))
 		}
@@ -143,7 +143,7 @@ for p in (25, 465):
 srv = ThreadedHTTP(("198.51.100.2", 8080), Handler)
 srv.serve_forever()
 `
-	srvCmd := exec.Command("ip", "netns", "exec", nsName, "/usr/bin/python3", "-c", pyScript) // #nosec G204 -- fixed test HTTP/SMTP server in netns
+	srvCmd := exec.CommandContext(t.Context(), "ip", "netns", "exec", nsName, "/usr/bin/python3", "-c", pyScript) // #nosec G204 -- fixed test HTTP/SMTP server in netns
 	if err := srvCmd.Start(); err != nil {
 		cleanup()
 		t.Fatalf("start external peer test server: %v", err)
@@ -159,7 +159,7 @@ srv.serve_forever()
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		conn, err := net.DialTimeout("tcp4", "198.51.100.2:8080", 200*time.Millisecond)
+		conn, err := (&net.Dialer{Timeout: 200 * time.Millisecond}).DialContext(t.Context(), "tcp4", "198.51.100.2:8080")
 		if err == nil {
 			_ = conn.Close()
 			return
@@ -209,13 +209,13 @@ func TestNFTEgressIsolationSpoofPortsAndTCVM(t *testing.T) {
 	foreignScript := "add table inet foreign_guard_test\n" +
 		"add chain inet foreign_guard_test forward { type filter hook forward priority -5; policy accept; }\n" +
 		"add rule inet foreign_guard_test forward tcp dport 9999 counter\n"
-	fCmd := exec.Command("nft", "-f", "-") // #nosec G204 -- fixed test nft table
+	fCmd := exec.CommandContext(ctx, "nft", "-f", "-") // #nosec G204 -- fixed test nft table
 	fCmd.Stdin = strings.NewReader(foreignScript)
 	if out, err := fCmd.CombinedOutput(); err != nil {
 		t.Fatalf("create foreign nft table: %v (%s)", err, out)
 	}
 	t.Cleanup(func() {
-		_, _ = exec.Command("nft", "delete", "table", "inet", "foreign_guard_test").CombinedOutput()
+		_, _ = exec.CommandContext(context.Background(), "nft", "delete", "table", "inet", "foreign_guard_test").CombinedOutput()
 	})
 
 	// Host TCP listener bound on all interfaces to verify sandbox->host traffic (other than :53 DNS) is dropped.
@@ -379,9 +379,9 @@ func TestNFTEgressIsolationSpoofPortsAndTCVM(t *testing.T) {
 	code, out, err := execInSandbox(t, ctrl, sbA.ID, "/usr/bin/python3", "-c",
 		`import urllib.request; print(urllib.request.urlopen("http://198.51.100.2:8080/whoami", timeout=5).read().decode())`)
 	if err != nil || code != 0 || strings.TrimSpace(out) != "198.51.100.1" {
-		nftDump, _ := exec.Command("nft", "list", "table", "inet", "strata").CombinedOutput()
-		rtDump, _ := exec.Command("ip", "route", "show").CombinedOutput()
-		tcDump, _ := exec.Command("tc", "-s", "filter", "show", "dev", stratanet.HostVethName(sbA.ID), "ingress").CombinedOutput()
+		nftDump, _ := exec.CommandContext(ctx, "nft", "list", "table", "inet", "strata").CombinedOutput()
+		rtDump, _ := exec.CommandContext(ctx, "ip", "route", "show").CombinedOutput()
+		tcDump, _ := exec.CommandContext(ctx, "tc", "-s", "filter", "show", "dev", stratanet.HostVethName(sbA.ID), "ingress").CombinedOutput()
 		t.Fatalf("expected masqueraded egress 198.51.100.1, got code=%d err=%v out=%q\n--- nft ---\n%s\n--- routes ---\n%s\n--- tc ---\n%s",
 			code, err, out, nftDump, rtDump, tcDump)
 	}
@@ -422,7 +422,7 @@ func TestNFTEgressIsolationSpoofPortsAndTCVM(t *testing.T) {
 
 	// 6. Anti-spoofing in prerouting: send packet with spoofed IP from inside sbA netns.
 	extractSpoofPackets := func() int {
-		nftOut, err := exec.Command("nft", "list", "table", "inet", "strata").CombinedOutput()
+		nftOut, err := exec.CommandContext(ctx, "nft", "list", "table", "inet", "strata").CombinedOutput()
 		if err != nil {
 			t.Fatalf("nft list table inet strata: %v", err)
 		}
@@ -443,15 +443,15 @@ func TestNFTEgressIsolationSpoofPortsAndTCVM(t *testing.T) {
 	}
 	beforeSpoof := extractSpoofPackets()
 	nsA := stratanet.NetnsName(sbA.ID)
-	if out, err := exec.Command("ip", "-n", nsA, "addr", "add", "10.88.0.250/32", "dev", "eth0").CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, "ip", "-n", nsA, "addr", "add", "10.88.0.250/32", "dev", "eth0").CombinedOutput(); err != nil {
 		t.Fatalf("add spoof alias in netns: %v (%s)", err, out)
 	}
-	spoofCmd := exec.Command("ip", "netns", "exec", nsA, "/usr/bin/python3", "-c",
+	spoofCmd := exec.CommandContext(ctx, "ip", "netns", "exec", nsA, "/usr/bin/python3", "-c",
 		`import socket,sys; s=socket.socket(); s.bind(("10.88.0.250",0)); s.settimeout(1.2); sys.exit(0 if s.connect_ex(("198.51.100.2",8080))==0 else 42)`)
 	if err := spoofCmd.Run(); err == nil {
 		t.Fatal("spoofed source IP 10.88.0.250 unexpectedly succeeded instead of being dropped in prerouting")
 	}
-	_, _ = exec.Command("ip", "-n", nsA, "addr", "del", "10.88.0.250/32", "dev", "eth0").CombinedOutput()
+	_, _ = exec.CommandContext(ctx, "ip", "-n", nsA, "addr", "del", "10.88.0.250/32", "dev", "eth0").CombinedOutput()
 
 	afterSpoof := extractSpoofPackets()
 	if afterSpoof <= beforeSpoof {
@@ -496,7 +496,7 @@ func TestNFTEgressIsolationSpoofPortsAndTCVM(t *testing.T) {
 	}
 
 	// 8. Foreign table remains completely untouched.
-	if fOut, err := exec.Command("nft", "list", "table", "inet", "foreign_guard_test").CombinedOutput(); err != nil || !strings.Contains(string(fOut), "dport 9999") {
+	if fOut, err := exec.CommandContext(ctx, "nft", "list", "table", "inet", "foreign_guard_test").CombinedOutput(); err != nil || !strings.Contains(string(fOut), "dport 9999") {
 		t.Fatalf("foreign table missing or mutated: err=%v out=%s", err, fOut)
 	}
 }
@@ -645,10 +645,10 @@ func TestKill9StratadReconcileZeroLeaksVM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("go", "build", "-o", stratadBin, filepath.Join(repoRoot, "cmd/stratad")).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", stratadBin, filepath.Join(repoRoot, "cmd/stratad")).CombinedOutput(); err != nil {
 		t.Fatalf("build stratad: %v (%s)", err, out)
 	}
-	bInit := exec.Command("go", "build", "-o", strataInitBin, filepath.Join(repoRoot, "cmd/strata-init"))
+	bInit := exec.CommandContext(t.Context(), "go", "build", "-o", strataInitBin, filepath.Join(repoRoot, "cmd/strata-init"))
 	bInit.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := bInit.CombinedOutput(); err != nil {
 		t.Fatalf("build strata-init: %v (%s)", err, out)
@@ -672,7 +672,7 @@ net:
 	}
 
 	spawnStratad := func() (*exec.Cmd, *bytes.Buffer) {
-		cmd := exec.Command(stratadBin, "--config", cfgPath) // #nosec G204 -- test built stratad
+		cmd := exec.CommandContext(t.Context(), stratadBin, "--config", cfgPath) // #nosec G204 -- test built stratad
 		cmd.Env = append(os.Environ(), "STRATA_INIT_BIN="+strataInitBin)
 		var logs bytes.Buffer
 		cmd.Stdout = &logs
@@ -690,11 +690,15 @@ net:
 		}
 		deadline := time.Now().Add(15 * time.Second)
 		for time.Now().Before(deadline) {
-			resp, rErr := httpc.Get("http://unix/readyz")
+			readyReq, rErr := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://unix/readyz", nil)
 			if rErr == nil {
-				_ = resp.Body.Close()
-				if resp.StatusCode == http.StatusOK {
-					return cmd, &logs
+				var resp *http.Response
+				resp, rErr = httpc.Do(readyReq)
+				if rErr == nil {
+					_ = resp.Body.Close()
+					if resp.StatusCode == http.StatusOK {
+						return cmd, &logs
+					}
 				}
 			}
 			time.Sleep(100 * time.Millisecond)
@@ -718,12 +722,17 @@ net:
 	t.Cleanup(func() {
 		if !cleanedFirst && dCmd.Process != nil {
 			_ = dCmd.Process.Kill()
-			_, _ = dCmd.Process.Wait()
+			_ = dCmd.Wait()
 		}
 	})
 
 	reqBody := `{"owner_id":"u_kill","name":"k9box","username":"dave","image":"ubuntu-24.04@1.0.1","limits":{"memory_mb":256,"cpu_millis":500,"pids":128,"disk_mb":512,"net_egress_kbps":1000}}`
-	resp, err := unixClient.Post("http://unix/v1/sandboxes", "application/json", strings.NewReader(reqBody))
+	createReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://unix/v1/sandboxes", strings.NewReader(reqBody))
+	if err != nil {
+		t.Fatalf("NewRequest POST /v1/sandboxes: %v", err)
+	}
+	createReq.Header.Set("Content-Type", "application/json")
+	resp, err := unixClient.Do(createReq)
 	if err != nil {
 		t.Fatalf("POST /v1/sandboxes: %v", err)
 	}
@@ -739,7 +748,11 @@ net:
 		t.Fatalf("unexpected create status=%d id=%q logs=%s", resp.StatusCode, created.ID, dLogs.String())
 	}
 
-	startResp, err := unixClient.Post("http://unix/v1/sandboxes/"+created.ID+":start", "application/json", nil)
+	startReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://unix/v1/sandboxes/"+created.ID+":start", nil)
+	if err != nil {
+		t.Fatalf("NewRequest POST start: %v", err)
+	}
+	startResp, err := unixClient.Do(startReq)
 	if err != nil {
 		t.Fatalf("POST start: %v", err)
 	}
@@ -752,24 +765,25 @@ net:
 	if err := dCmd.Process.Signal(syscall.SIGKILL); err != nil {
 		t.Fatalf("SIGKILL stratad: %v", err)
 	}
-	_, _ = dCmd.Process.Wait()
+	_ = dCmd.Wait()
 	cleanedFirst = true
 
 	// Inject orphan netns + orphan veth to confirm Reconcile sweeps stale labelled network resources.
-	_, _ = exec.Command("ip", "netns", "add", "strata-orphan99").CombinedOutput()
-	_, _ = exec.Command("ip", "link", "add", "st-deadbeefdead", "type", "dummy").CombinedOutput()
+	_, _ = exec.CommandContext(t.Context(), "ip", "netns", "add", "strata-orphan99").CombinedOutput()
+	_, _ = exec.CommandContext(t.Context(), "ip", "link", "add", "st-deadbeefdead", "type", "dummy").CombinedOutput()
 	t.Cleanup(func() {
-		_, _ = exec.Command("ip", "netns", "del", "strata-orphan99").CombinedOutput()
-		_, _ = exec.Command("ip", "link", "del", "st-deadbeefdead").CombinedOutput()
+		_, _ = exec.CommandContext(context.Background(), "ip", "netns", "del", "strata-orphan99").CombinedOutput()
+		_, _ = exec.CommandContext(context.Background(), "ip", "link", "del", "st-deadbeefdead").CombinedOutput()
 	})
 
 	dCmd2, dLogs2 := spawnStratad()
+	cleanedSecond := false
 	t.Cleanup(func() {
-		if dCmd2.Process != nil {
+		if !cleanedSecond && dCmd2.Process != nil {
 			_ = dCmd2.Process.Signal(syscall.SIGTERM)
 			done := make(chan struct{})
 			go func() {
-				_, _ = dCmd2.Process.Wait()
+				_ = dCmd2.Wait()
 				close(done)
 			}()
 			select {
@@ -781,14 +795,14 @@ net:
 		}
 	})
 
-	if out, err := exec.Command("ip", "netns", "list").CombinedOutput(); err == nil && strings.Contains(string(out), "strata-orphan99") {
+	if out, err := exec.CommandContext(t.Context(), "ip", "netns", "list").CombinedOutput(); err == nil && strings.Contains(string(out), "strata-orphan99") {
 		t.Fatalf("expected startup Reconcile to remove orphan netns strata-orphan99, got:\n%s", out)
 	}
-	if out, err := exec.Command("ip", "link", "show", "dev", "st-deadbeefdead").CombinedOutput(); err == nil {
+	if out, err := exec.CommandContext(t.Context(), "ip", "link", "show", "dev", "st-deadbeefdead").CombinedOutput(); err == nil {
 		t.Fatalf("expected startup Reconcile to remove orphan veth st-deadbeefdead, got:\n%s", out)
 	}
 
-	stopReq, _ := http.NewRequest(http.MethodPost, "http://unix/v1/sandboxes/"+created.ID+":stop", nil)
+	stopReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://unix/v1/sandboxes/"+created.ID+":stop", nil)
 	stopResp, err := unixClient.Do(stopReq)
 	if err != nil {
 		t.Fatalf("POST stop: %v", err)
@@ -798,7 +812,7 @@ net:
 		t.Fatalf("stop status=%d logs=%s", stopResp.StatusCode, dLogs2.String())
 	}
 
-	delReq, _ := http.NewRequest(http.MethodDelete, "http://unix/v1/sandboxes/"+created.ID+"?purge=true", nil)
+	delReq, _ := http.NewRequestWithContext(t.Context(), http.MethodDelete, "http://unix/v1/sandboxes/"+created.ID+"?purge=true", nil)
 	delResp, err := unixClient.Do(delReq)
 	if err != nil {
 		t.Fatalf("DELETE purge: %v", err)
@@ -811,6 +825,6 @@ net:
 	if err := dCmd2.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("SIGTERM stratad2: %v", err)
 	}
-	_, _ = dCmd2.Process.Wait()
-	dCmd2.Process = nil
+	_ = dCmd2.Wait()
+	cleanedSecond = true
 }

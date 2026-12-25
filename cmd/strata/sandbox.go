@@ -71,6 +71,9 @@ func runSandboxCreate(ctx context.Context, opts *globalOpts, args []string, stdo
 	evictAfter := fs.Int("evict-after-s", 0, "idle cold eviction threshold in seconds")
 	envMap := make(kvMapFlag)
 	fs.Var(envMap, "env", "default environment variable KEY=VALUE (repeatable)")
+	hookPreStart := fs.String("hook-pre-start", "", "signed HTTP(S) webhook URL invoked before start")
+	hookPostStop := fs.String("hook-post-stop", "", "signed HTTP(S) webhook URL invoked after stop")
+	hookSecretRef := fs.String("hook-secret-ref", "", "secret file reference under hooks.secrets_dir for signing webhooks")
 	keepAlive := fs.Bool("keep-alive", false, "disable automatic idle stop/eviction")
 	startNow := fs.Bool("start", false, "immediately start the sandbox after creating it")
 
@@ -126,6 +129,13 @@ func runSandboxCreate(ctx context.Context, opts *globalOpts, args []string, stdo
 			StopAfterS:   *stopAfter,
 			FreezeAfterS: *freezeAfter,
 			EvictAfterS:  *evictAfter,
+		}
+	}
+	if strings.TrimSpace(*hookPreStart) != "" || strings.TrimSpace(*hookPostStop) != "" || strings.TrimSpace(*hookSecretRef) != "" {
+		req.Hooks = &client.SandboxHooks{
+			PreStart:  strings.TrimSpace(*hookPreStart),
+			PostStop:  strings.TrimSpace(*hookPostStop),
+			SecretRef: strings.TrimSpace(*hookSecretRef),
 		}
 	}
 
@@ -289,6 +299,8 @@ func runSandboxLifecycle(ctx context.Context, opts *globalOpts, action string, a
 		sb, err = cl.PauseSandbox(ctx, id)
 	case "resume":
 		sb, err = cl.ResumeSandbox(ctx, id)
+	case "hydrate":
+		sb, err = cl.HydrateSandbox(ctx, id)
 	default:
 		_, _ = fmt.Fprintf(stderr, "strata %s: unsupported lifecycle action\n", action)
 		return ExitUsage
@@ -303,6 +315,160 @@ func runSandboxLifecycle(ctx context.Context, opts *globalOpts, action string, a
 		return ExitOK
 	}
 	_, _ = fmt.Fprintf(stdout, "%s\t%s\n", sb.ID, sb.State)
+	return ExitOK
+}
+
+func runSandboxEvict(ctx context.Context, opts *globalOpts, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("strata evict", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	bindGlobalFlags(fs, opts)
+	noCheckpoint := fs.Bool("no-checkpoint", false, "require existing verified current system/home checkpoints instead of creating fresh ones")
+	if err := fs.Parse(reorderTrailingFlags(args)); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if !validateOutput(opts, stderr) {
+		return ExitUsage
+	}
+	if len(fs.Args()) != 1 {
+		_, _ = fmt.Fprintln(stderr, "usage: strata evict [--no-checkpoint] <sandbox-id>")
+		return ExitUsage
+	}
+	id := strings.TrimSpace(fs.Args()[0])
+
+	cl, err := newClient(opts)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata evict: %v\n", err)
+		return ExitErr
+	}
+
+	var req *client.EvictSandboxRequest
+	if *noCheckpoint {
+		f := false
+		req = &client.EvictSandboxRequest{TakeCheckpoint: &f}
+	}
+	sb, err := cl.EvictSandbox(ctx, id, req)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata evict: %v\n", err)
+		return exitCodeForError(err)
+	}
+
+	if opts.output == "json" {
+		_ = json.NewEncoder(stdout).Encode(sb)
+		return ExitOK
+	}
+	_, _ = fmt.Fprintf(stdout, "%s\t%s\n", sb.ID, sb.State)
+	return ExitOK
+}
+
+func runSandboxClone(ctx context.Context, opts *globalOpts, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("strata clone", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	bindGlobalFlags(fs, opts)
+
+	name := fs.String("name", "", "cloned sandbox name (required)")
+	owner := fs.String("owner", "", "optional owner ID guard (cross-owner refused)")
+	checkpointID := fs.String("checkpoint", "", "specific source checkpoint ID (defaults to latest)")
+	username := fs.String("username", "", "optional username parity check")
+	noHome := fs.Bool("no-home", false, "omit home directory checkpoint from clone")
+	noSystem := fs.Bool("no-system", false, "omit system diff checkpoint from clone")
+	memMB := fs.Int64("memory-mb", 0, "override memory limit in MiB")
+	cpuMillis := fs.Int64("cpu-millis", 0, "override CPU quota in millicores")
+	pids := fs.Int64("pids", 0, "override max PIDs")
+	diskMB := fs.Int64("disk-mb", 0, "override disk quota in MiB")
+	idemKey := fs.String("idempotency-key", "", "optional idempotency key")
+	wait := fs.Bool("wait", true, "wait for asynchronous clone job completion")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if !validateOutput(opts, stderr) {
+		return ExitUsage
+	}
+	if len(fs.Args()) != 1 || strings.TrimSpace(*name) == "" {
+		_, _ = fmt.Fprintln(stderr, "usage: strata clone --name <new-name> [--checkpoint ID] [--no-home] [--no-system] [--wait] <source-sandbox-id>")
+		return ExitUsage
+	}
+	if *noHome && *noSystem {
+		_, _ = fmt.Fprintln(stderr, "strata clone: --no-home and --no-system cannot both be set")
+		return ExitUsage
+	}
+	srcID := strings.TrimSpace(fs.Args()[0])
+
+	req := client.CloneSandboxRequest{
+		OwnerID:      strings.TrimSpace(*owner),
+		Name:         strings.TrimSpace(*name),
+		CheckpointID: strings.TrimSpace(*checkpointID),
+		Username:     strings.TrimSpace(*username),
+	}
+	if *noHome {
+		f := false
+		req.IncludeHome = &f
+	}
+	if *noSystem {
+		f := false
+		req.IncludeSystem = &f
+	}
+	if *memMB > 0 || *cpuMillis > 0 || *pids > 0 || *diskMB > 0 {
+		req.Limits = &client.SandboxLimits{
+			MemoryMB:  *memMB,
+			CPUMillis: *cpuMillis,
+			PIDs:      *pids,
+			DiskMB:    *diskMB,
+		}
+	}
+
+	cl, err := newClient(opts)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata clone: %v\n", err)
+		return ExitErr
+	}
+	submitted, err := cl.CloneSandbox(ctx, srcID, req, strings.TrimSpace(*idemKey))
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata clone: %v\n", err)
+		return exitCodeForError(err)
+	}
+	if !*wait {
+		if opts.output == "json" {
+			_ = json.NewEncoder(stdout).Encode(submitted)
+			return ExitOK
+		}
+		_, _ = fmt.Fprintf(stdout, "Queued clone job %s (status=%s)\n", submitted.JobID, submitted.Job.Status)
+		return ExitOK
+	}
+
+	job, err := cl.WaitJob(ctx, submitted.JobID, 0, func(j client.Job) {
+		if opts.output != "json" && j.ProgressMsg != "" {
+			_, _ = fmt.Fprintf(stderr, "[%3d%%] %s\n", j.ProgressPct, j.ProgressMsg)
+		}
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "strata clone: wait job %s: %v\n", submitted.JobID, err)
+		return exitCodeForError(err)
+	}
+	if job.Status != "completed" {
+		_, _ = fmt.Fprintf(stderr, "strata clone: job %s %s: %s\n", job.ID, job.Status, job.ErrorMsg)
+		return ExitErr
+	}
+	if opts.output == "json" {
+		if len(job.Result) > 0 {
+			_, _ = fmt.Fprintln(stdout, string(job.Result))
+		} else {
+			_ = json.NewEncoder(stdout).Encode(job)
+		}
+		return ExitOK
+	}
+	var res client.CloneSandboxResult
+	if err := json.Unmarshal(job.Result, &res); err != nil || res.Sandbox == nil {
+		_, _ = fmt.Fprintf(stdout, "Clone job %s completed\n", job.ID)
+		return ExitOK
+	}
+	printSandboxSummary(stdout, res.Sandbox)
 	return ExitOK
 }
 
@@ -663,6 +829,8 @@ func printSandboxSummary(w io.Writer, sb *client.Sandbox) {
 	}
 	_, _ = fmt.Fprintf(tw, "LIMITS\tmem=%dMiB cpu=%dm pids=%d disk=%dMiB net=%dkbps\n",
 		sb.Limits.MemoryMB, sb.Limits.CPUMillis, sb.Limits.PIDs, sb.Limits.DiskMB, sb.Limits.NetEgressKBps)
+	_, _ = fmt.Fprintf(tw, "CHECKPOINT_POLICY\tkeep_last_auto=%d keep_daily=%d keep_weekly=%d\n",
+		sb.CheckpointPolicy.KeepLastAuto, sb.CheckpointPolicy.KeepDaily, sb.CheckpointPolicy.KeepWeekly)
 	_, _ = fmt.Fprintf(tw, "QUOTA_PROJ_IDS\tsys=%d home=%d\n", sb.ProjIDSys, sb.ProjIDHome)
 	_, _ = fmt.Fprintf(tw, "CREATED\t%s\n", sb.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"))
 	_ = tw.Flush()

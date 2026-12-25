@@ -91,9 +91,16 @@ chunk:
 checkpoint:
   parallelism: 4
   zstd_level: 3
+  keep_last_auto: 5
+  keep_daily: 0
+  keep_weekly: 0
+  evict_trash_minutes: 10
 
 gc:
   grace: 24h
+  min_referenced_fraction: 0.10
+  batch_size: 64
+  max_deletes_per_sec: 200
 
 idle:
   defaults:
@@ -106,11 +113,27 @@ cache:
   max_gb: 20
 
 abuse:
+  enabled: false
   cpu_pct: 95.0
   window: 5m
+  cooldown: 5m
   conn_rate_per_s: 100
   scan_ports: 25
+  blocked_port_hits: 10
+  bw_pct: 90.0
   auto_throttle: false
+  throttle_cpu_millis: 250
+  throttle_egress_kbps: 1000
+
+host:
+  reserve_mem_mb: 0
+  reserve_cpu_millis: 0
+  reserve_disk_mb: 0
+
+metrics:
+  listen: ""
+  bearer_token_file: ""
+  max_sandbox_series: 500
 
 events:
   ring: 10000
@@ -121,3 +144,6 @@ log:
 
 hooks:
   timeout: 120s
+
+experimental:
+  rebase: false

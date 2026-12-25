@@ -20,6 +20,12 @@ mounts:
     mountPoint: "/workspace/strata"
     writable: true
 
+portForwards:
+  - guestIP: "127.0.0.1"
+    guestPort: 8088
+    hostIP: "127.0.0.1"
+    hostPort: 8088
+
 provision:
   - mode: system
     script: |

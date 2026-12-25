@@ -219,7 +219,9 @@ func TestStreamedExecAPILifecycleTimeoutDisconnectAndCleanupVM(t *testing.T) {
 	}()
 	time.Sleep(400 * time.Millisecond)
 	discCancel()
-	<-doneCh
+	if err := <-doneCh; err != nil {
+		t.Logf("canceled exec ended: %v", err)
+	}
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {

@@ -106,6 +106,11 @@ type Snapshot struct {
 	Tools                  map[string]ToolInfo
 	Encrypted              bool
 	EncryptionMethod       string
+	KeysProviderChecked    bool
+	KeysProviderOK         bool
+	KeysProviderMethod     string
+	KeysProviderErr        string
+	OOMScoreAdj            *int
 	Labels                 map[string]string
 }
 
@@ -128,6 +133,9 @@ func Evaluate(cfg *config.Config, snap Snapshot) Report {
 		evalUserNSAppArmor(snap, labels),
 		evalRuntimeTools(cfg, snap),
 		evalStorageEncryption(cfg, snap, labels),
+		evalKeysProvider(snap, labels),
+		evalHostReservation(cfg, snap),
+		evalDaemonProtection(snap),
 	}
 
 	passed := true
@@ -549,6 +557,40 @@ func evalStorageEncryption(cfg *config.Config, snap Snapshot, labels map[string]
 	}
 }
 
+func evalKeysProvider(snap Snapshot, labels map[string]string) Check {
+	if !snap.KeysProviderChecked {
+		return Check{
+			Name:        "keys_provider",
+			Status:      StatusWarn,
+			Message:     "keys provider check was not executed",
+			Remediation: "run `strata doctor` on the Linux host to verify keys.local.master_key_file or keys.http reachability",
+		}
+	}
+	method := snap.KeysProviderMethod
+	if method == "" {
+		method = "local"
+	}
+	if !snap.KeysProviderOK || snap.KeysProviderErr != "" {
+		labels["keys_provider"] = "error"
+		msg := snap.KeysProviderErr
+		if msg == "" {
+			msg = fmt.Sprintf("keys provider (%s) is not usable", method)
+		}
+		return Check{
+			Name:        "keys_provider",
+			Status:      StatusFail,
+			Message:     msg,
+			Remediation: "for keys.type=local create a 32-byte mode 0600 key owned by the daemon user; for keys.type=http verify url, token_file, ca, and /v1/keys:derive reachability",
+		}
+	}
+	labels["keys_provider"] = method
+	return Check{
+		Name:    "keys_provider",
+		Status:  StatusPass,
+		Message: fmt.Sprintf("keys provider (%s) is usable", method),
+	}
+}
+
 func hasMountOption(m *MountEntry, opt string) bool {
 	return slices.Contains(m.SuperOptions, opt) || slices.Contains(m.MountOptions, opt)
 }
@@ -714,6 +756,68 @@ func ParseUtilLinuxMountVersion(output string) (major, minor int, ok bool) {
 		return 0, 0, false
 	}
 	return ParseKernelVersion(fields[0])
+}
+
+// evalHostReservation verifies configured host.reserve_* values leave positive allocatable capacity.
+func evalHostReservation(cfg *config.Config, snap Snapshot) Check {
+	if cfg == nil {
+		return Check{Name: "host_reservation", Status: StatusPass, Message: "no config supplied"}
+	}
+	totalCPUMillis := int64(snap.CPUCores) * 1000
+	switch {
+	case snap.MemoryTotalMB > 0 && cfg.Host.ReserveMemMB >= snap.MemoryTotalMB:
+		return Check{
+			Name:        "host_reservation",
+			Status:      StatusFail,
+			Message:     fmt.Sprintf("host.reserve_mem_mb (%d) >= host memory (%d MiB)", cfg.Host.ReserveMemMB, snap.MemoryTotalMB),
+			Remediation: "Lower host.reserve_mem_mb below total host RAM.",
+		}
+	case totalCPUMillis > 0 && cfg.Host.ReserveCPUMillis >= totalCPUMillis:
+		return Check{
+			Name:        "host_reservation",
+			Status:      StatusFail,
+			Message:     fmt.Sprintf("host.reserve_cpu_millis (%d) >= host CPU (%d millis)", cfg.Host.ReserveCPUMillis, totalCPUMillis),
+			Remediation: "Lower host.reserve_cpu_millis below total host CPU.",
+		}
+	case snap.DiskTotalMB > 0 && cfg.Host.ReserveDiskMB >= snap.DiskTotalMB:
+		return Check{
+			Name:        "host_reservation",
+			Status:      StatusFail,
+			Message:     fmt.Sprintf("host.reserve_disk_mb (%d) >= host disk (%d MiB)", cfg.Host.ReserveDiskMB, snap.DiskTotalMB),
+			Remediation: "Lower host.reserve_disk_mb below total data disk size.",
+		}
+	}
+	return Check{
+		Name:   "host_reservation",
+		Status: StatusPass,
+		Message: fmt.Sprintf("reserved mem=%dMiB cpu=%dm disk=%dMiB",
+			cfg.Host.ReserveMemMB, cfg.Host.ReserveCPUMillis, cfg.Host.ReserveDiskMB),
+	}
+}
+
+// evalDaemonProtection reports whether stratad has OOM-killer protection configured.
+func evalDaemonProtection(snap Snapshot) Check {
+	if snap.OOMScoreAdj == nil {
+		return Check{
+			Name:        "daemon_protection",
+			Status:      StatusWarn,
+			Message:     "daemon OOMScoreAdjust not readable",
+			Remediation: "Deploy stratad via deploy/stratad.service (OOMScoreAdjust=-500).",
+		}
+	}
+	if *snap.OOMScoreAdj < 0 {
+		return Check{
+			Name:    "daemon_protection",
+			Status:  StatusPass,
+			Message: fmt.Sprintf("daemon oom_score_adj=%d (protected)", *snap.OOMScoreAdj),
+		}
+	}
+	return Check{
+		Name:        "daemon_protection",
+		Status:      StatusWarn,
+		Message:     fmt.Sprintf("daemon oom_score_adj=%d (>= 0, not protected from OOM killer)", *snap.OOMScoreAdj),
+		Remediation: "Deploy stratad via deploy/stratad.service with Slice=strata-daemon.slice and OOMScoreAdjust=-500.",
+	}
 }
 
 // NewHandler serves GET /v1/host with live host probe results.

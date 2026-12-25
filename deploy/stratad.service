@@ -1,0 +1,42 @@
+[Unit]
+Description=Strata Sandbox Engine Daemon
+Documentation=https://github.com/jklqw/strata
+After=network-online.target local-fs.target
+Wants=network-online.target
+Requires=strata-daemon.slice
+
+[Service]
+Type=simple
+Slice=strata-daemon.slice
+ExecStart=/usr/local/bin/stratad --config /etc/strata/config.yaml
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=30s
+
+# Protect stratad from OOM kills caused by sandbox memory pressure.
+OOMScoreAdjust=-500
+LimitNOFILE=65536
+
+# Filesystem & kernel hardening (§13.2(10)).
+# ProtectKernelTunables=no is required so stratad can write cgroup v2 controls
+# and per-netns sysctls (e.g. net.ipv4.ip_forward, ping_group_range).
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/strata /run/strata
+PrivateTmp=yes
+ProtectKernelTunables=no
+ProtectKernelLogs=yes
+ProtectControlGroups=no
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+
+# Minimal root capability set required for overlay/idmap mounts, netns/nft/tc,
+# cgroup delegation, XFS project quota ioctls, and userns setup.
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_FSETID CAP_KILL CAP_SETGID CAP_SETUID CAP_SETPCAP CAP_NET_BIND_SERVICE CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_ADMIN CAP_SYS_CHROOT CAP_SYS_RESOURCE CAP_MKNOD
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

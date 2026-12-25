@@ -47,8 +47,12 @@ func healthySnapshot() Snapshot {
 			"ip":        {Found: true, Path: "/usr/sbin/ip", Version: "ip utility, iproute2-6.1.0"},
 			"xfs_quota": {Found: true, Path: "/usr/sbin/xfs_quota", Version: "xfs_quota version 6.6.0"},
 		},
-		Encrypted:        true,
-		EncryptionMethod: "dm-crypt",
+		Encrypted:           true,
+		EncryptionMethod:    "dm-crypt",
+		KeysProviderChecked: true,
+		KeysProviderOK:      true,
+		KeysProviderMethod:  "local",
+		OOMScoreAdj:         intPtr(-500),
 	}
 }
 
@@ -195,6 +199,16 @@ func TestEvaluateFailureFixtures(t *testing.T) {
 			},
 			failCheck: "runtime_tools",
 		},
+		{
+			name: "keys provider unusable",
+			mutate: func(s *Snapshot) {
+				s.KeysProviderChecked = true
+				s.KeysProviderOK = false
+				s.KeysProviderMethod = "local"
+				s.KeysProviderErr = "master key file permissions must be 0600 (got 0644)"
+			},
+			failCheck: "keys_provider",
+		},
 	}
 
 	for _, tc := range cases {
@@ -254,7 +268,7 @@ func TestHostHTTPHandler(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode report: %v", err)
 	}
-	if !got.ChecksPassed || got.Hostname != "strata-node-1" || len(got.Checks) != 8 {
+	if !got.ChecksPassed || got.Hostname != "strata-node-1" || len(got.Checks) != 11 {
 		t.Fatalf("unexpected report payload: %+v", got)
 	}
 }

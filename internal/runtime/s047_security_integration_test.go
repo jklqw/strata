@@ -261,6 +261,11 @@ func TestS047ContainerEscapeAndIsolationVM(t *testing.T) {
 	cfg.Listen.TCP = ""
 	cfg.Quota.Mode = quota.ModeXFSPrjQuota
 	cfg.Quota.ProjIDBase = 230000
+	keyPath := filepath.Join(workRoot, "master.key")
+	if err := os.WriteFile(keyPath, bytes.Repeat([]byte{0x3c}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Keys.Local.MasterKeyFile = keyPath
 
 	cfgPath := filepath.Join(workRoot, "config.yaml")
 	cfgYAML := fmt.Sprintf(`data_dir: %q

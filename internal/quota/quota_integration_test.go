@@ -38,11 +38,21 @@ import (
 
 const cachedUbuntuDataDir = "/var/lib/strata/cache/itest-ubuntu2404"
 
+func TestMain(m *testing.M) {
+	if os.Getenv("STRATA_ITEST") == "1" && os.Geteuid() == 0 {
+		dataDir := os.Getenv("STRATA_DATA_DIR")
+		if dataDir == "" {
+			dataDir = "/var/lib/strata"
+		}
+		_ = testharness.SweepStaleTestDirs(dataDir, "itest-quota-", 30000, 100)
+	}
+	os.Exit(m.Run())
+}
+
 func TestXFSQuotaAndElasticBudgetVM(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cachedUbuntuDataDir, "images", "ubuntu-24.04", "1.0.1.json")); err != nil {
 		t.Skipf("cached ubuntu-24.04@1.0.1 image not present at %s: %v", cachedUbuntuDataDir, err)
 	}
-	testharness.Require(t)
 
 	ctx := context.Background()
 	dataDir := os.Getenv("STRATA_DATA_DIR")
@@ -54,6 +64,12 @@ func TestXFSQuotaAndElasticBudgetVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = os.Chmod(workRoot, 0o711)
+	t.Cleanup(func() {
+		if t.Failed() {
+			_ = testharness.CleanupWorkRoot(workRoot, dataDir, 30000, 100)
+		}
+	})
+	testharness.Require(t)
 	t.Cleanup(func() { _ = os.RemoveAll(workRoot) })
 
 	cfg := config.Default()

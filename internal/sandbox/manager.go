@@ -29,6 +29,7 @@ type Options struct {
 	Quota             QuotaAllocator
 	LimitsApplier     LiveLimitsApplier
 	DiskLimitsApplier LiveLimitsApplier
+	HookValidator     func(Hooks) error
 }
 
 // Manager manages sandbox persistence, §9.1 validation, rooted directory layouts, and CRUD lifecycle.
@@ -42,6 +43,9 @@ type Manager struct {
 	quota             QuotaAllocator
 	limitsApplier     LiveLimitsApplier
 	diskLimitsApplier LiveLimitsApplier
+	liveLimitsApplier func(ctx context.Context, sb *Sandbox, prevLimits, nextLimits Limits) error
+	hookValidator     func(Hooks) error
+	fsLocks           *FSWriterLocks
 }
 
 // NewManager constructs a sandbox Manager.
@@ -62,6 +66,8 @@ func NewManager(opts Options) (*Manager, error) {
 		quota:             opts.Quota,
 		limitsApplier:     opts.LimitsApplier,
 		diskLimitsApplier: opts.DiskLimitsApplier,
+		hookValidator:     opts.HookValidator,
+		fsLocks:           NewFSWriterLocks(),
 	}, nil
 }
 
@@ -88,6 +94,17 @@ func (m *Manager) SetLimitsApplier(applier LiveLimitsApplier) {
 // SetDiskLimitsApplier sets the persistent disk quota limits applier (applied on stopped/paused/running PATCH).
 func (m *Manager) SetDiskLimitsApplier(applier LiveLimitsApplier) {
 	m.diskLimitsApplier = applier
+}
+
+// SetLiveLimitsApplier registers the atomic live-limits coordinator (e.g. runtime.Controller.ApplyLiveLimits)
+// used when PATCH /v1/sandboxes/{id} updates limits on a running or paused sandbox.
+func (m *Manager) SetLiveLimitsApplier(fn func(ctx context.Context, sb *Sandbox, prevLimits, nextLimits Limits) error) {
+	m.liveLimitsApplier = fn
+}
+
+// SetHookValidator attaches optional SSRF/secret_ref validation enforced during Create and PATCH.
+func (m *Manager) SetHookValidator(fn func(Hooks) error) {
+	m.hookValidator = fn
 }
 
 // SandboxDir returns the host root directory path for sandbox id.
@@ -166,6 +183,18 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 		idle = *req.IdlePolicy
 	}
 
+	cpPolicy := CheckpointPolicy{
+		KeepLastAuto: m.cfg.Checkpoint.KeepLastAuto,
+		KeepDaily:    m.cfg.Checkpoint.KeepDaily,
+		KeepWeekly:   m.cfg.Checkpoint.KeepWeekly,
+	}
+	if req.CheckpointPolicy != nil {
+		if err := ValidateCheckpointPolicy(*req.CheckpointPolicy); err != nil {
+			return nil, err
+		}
+		cpPolicy = *req.CheckpointPolicy
+	}
+
 	if err := ValidateEnv(req.Env); err != nil {
 		return nil, err
 	}
@@ -173,6 +202,11 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 	if req.Hooks != nil {
 		if err := ValidateHooks(*req.Hooks); err != nil {
 			return nil, err
+		}
+		if m.hookValidator != nil {
+			if err := m.hookValidator(*req.Hooks); err != nil {
+				return nil, err
+			}
 		}
 		hooks = *req.Hooks
 	}
@@ -334,6 +368,10 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 		if err != nil {
 			return err
 		}
+		cpPolicyJSON, err := json.Marshal(cpPolicy)
+		if err != nil {
+			return err
+		}
 		envJSON, err := json.Marshal(nonNilMap(req.Env))
 		if err != nil {
 			return err
@@ -350,12 +388,12 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO sandboxes (
 				id, owner_id, name, username, uid, image, toolchains_json,
-				limits_json, idle_policy_json, env_json, hooks_json,
+				limits_json, idle_policy_json, checkpoint_policy_json, env_json, hooks_json,
 				state, userns_slot, userns_uid_base, proj_id_sys, proj_id_home,
 				ip_addr, keep_alive, last_checkpoint_id, created_at, updated_at, deleted_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, NULL)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, NULL)`,
 			sbID, req.OwnerID, req.Name, req.Username, assignedUID, resolvedImage, string(tcJSON),
-			string(limitsJSON), string(idleJSON), string(envJSON), string(hooksJSON),
+			string(limitsJSON), string(idleJSON), string(cpPolicyJSON), string(envJSON), string(hooksJSON),
 			string(StateStopped), *slotPtr, uidBase, projSys, projHome,
 			ipAddr, keepAlive, nowNS, nowNS,
 		); err != nil {
@@ -363,26 +401,27 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Sandbox, erro
 		}
 
 		sb = &Sandbox{
-			ID:            sbID,
-			OwnerID:       req.OwnerID,
-			Name:          req.Name,
-			Username:      req.Username,
-			UID:           assignedUID,
-			Image:         resolvedImage,
-			Toolchains:    append([]string(nil), toolchains...),
-			Limits:        limits,
-			IdlePolicy:    idle,
-			Env:           cloneStringMap(req.Env),
-			Hooks:         hooks,
-			State:         StateStopped,
-			UsernsSlot:    slotPtr,
-			UsernsUIDBase: uidBase,
-			ProjIDSys:     projSys,
-			ProjIDHome:    projHome,
-			IPAddr:        ipAddr,
-			KeepAlive:     req.KeepAlive,
-			CreatedAt:     now,
-			UpdatedAt:     now,
+			ID:               sbID,
+			OwnerID:          req.OwnerID,
+			Name:             req.Name,
+			Username:         req.Username,
+			UID:              assignedUID,
+			Image:            resolvedImage,
+			Toolchains:       append([]string(nil), toolchains...),
+			Limits:           limits,
+			IdlePolicy:       idle,
+			CheckpointPolicy: cpPolicy,
+			Env:              cloneStringMap(req.Env),
+			Hooks:            hooks,
+			State:            StateStopped,
+			UsernsSlot:       slotPtr,
+			UsernsUIDBase:    uidBase,
+			ProjIDSys:        projSys,
+			ProjIDHome:       projHome,
+			IPAddr:           ipAddr,
+			KeepAlive:        req.KeepAlive,
+			CreatedAt:        now,
+			UpdatedAt:        now,
 		}
 		return nil
 	})
@@ -586,6 +625,13 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (*Sa
 			sb.IdlePolicy = *req.IdlePolicy
 		}
 
+		if req.CheckpointPolicy != nil {
+			if cErr := ValidateCheckpointPolicy(*req.CheckpointPolicy); cErr != nil {
+				return cErr
+			}
+			sb.CheckpointPolicy = *req.CheckpointPolicy
+		}
+
 		if req.Env != nil {
 			if eErr := ValidateEnv(req.Env); eErr != nil {
 				return eErr
@@ -596,6 +642,11 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (*Sa
 		if req.Hooks != nil {
 			if hErr := ValidateHooks(*req.Hooks); hErr != nil {
 				return hErr
+			}
+			if m.hookValidator != nil {
+				if hErr := m.hookValidator(*req.Hooks); hErr != nil {
+					return hErr
+				}
 			}
 			sb.Hooks = *req.Hooks
 		}
@@ -609,6 +660,7 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (*Sa
 		tcJSON, _ := json.Marshal(nonNilSlice(sb.Toolchains))
 		limitsJSON, _ := json.Marshal(sb.Limits)
 		idleJSON, _ := json.Marshal(sb.IdlePolicy)
+		cpPolicyJSON, _ := json.Marshal(sb.CheckpointPolicy)
 		envJSON, _ := json.Marshal(nonNilMap(sb.Env))
 		hooksJSON, _ := json.Marshal(sb.Hooks)
 		ka := 0
@@ -619,10 +671,10 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (*Sa
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE sandboxes
 			SET name = ?, toolchains_json = ?, limits_json = ?, idle_policy_json = ?,
-			    env_json = ?, hooks_json = ?, keep_alive = ?, updated_at = ?
+			    checkpoint_policy_json = ?, env_json = ?, hooks_json = ?, keep_alive = ?, updated_at = ?
 			WHERE id = ?`,
 			sb.Name, string(tcJSON), string(limitsJSON), string(idleJSON),
-			string(envJSON), string(hooksJSON), ka, sb.UpdatedAt.UnixNano(), sb.ID,
+			string(cpPolicyJSON), string(envJSON), string(hooksJSON), ka, sb.UpdatedAt.UnixNano(), sb.ID,
 		); err != nil {
 			return fmt.Errorf("update sandbox: %w", err)
 		}
@@ -642,21 +694,42 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (*Sa
 				return rErr
 			})
 		}
-		if m.limitsApplier != nil && (updated.State == StateRunning || updated.State == StatePaused) {
-			if lErr := m.limitsApplier.ApplyLimits(ctx, updated.ID, updated.Limits); lErr != nil {
+		isActive := updated.State == StateRunning || updated.State == StatePaused
+		if m.liveLimitsApplier != nil && isActive {
+			if lErr := m.liveLimitsApplier(ctx, updated, prevLimits, updated.Limits); lErr != nil {
 				rollbackLimits()
 				return nil, fmt.Errorf("apply live limits: %w", lErr)
 			}
-		}
-		if m.diskLimitsApplier != nil && (updated.State == StateRunning || updated.State == StatePaused || updated.State == StateStopped) {
-			if qErr := m.diskLimitsApplier.ApplyLimits(ctx, updated.ID, updated.Limits); qErr != nil {
-				if m.limitsApplier != nil && (updated.State == StateRunning || updated.State == StatePaused) {
-					_ = m.limitsApplier.ApplyLimits(context.WithoutCancel(ctx), updated.ID, prevLimits)
+		} else {
+			if m.limitsApplier != nil && isActive {
+				if lErr := m.limitsApplier.ApplyLimits(ctx, updated.ID, updated.Limits); lErr != nil {
+					rollbackLimits()
+					return nil, fmt.Errorf("apply live limits: %w", lErr)
 				}
-				rollbackLimits()
-				return nil, fmt.Errorf("apply disk quota limits: %w", qErr)
+			}
+			if m.diskLimitsApplier != nil && (isActive || updated.State == StateStopped) {
+				if qErr := m.diskLimitsApplier.ApplyLimits(ctx, updated.ID, updated.Limits); qErr != nil {
+					if m.limitsApplier != nil && isActive {
+						_ = m.limitsApplier.ApplyLimits(context.WithoutCancel(ctx), updated.ID, prevLimits)
+					}
+					rollbackLimits()
+					return nil, fmt.Errorf("apply disk quota limits: %w", qErr)
+				}
 			}
 		}
+		detailsJSON, _ := json.Marshal(map[string]any{
+			"prev":  prevLimits,
+			"next":  updated.Limits,
+			"state": updated.State,
+		})
+		_ = m.db.Tx(ctx, func(tx *sql.Tx) error {
+			_, aErr := tx.ExecContext(ctx, `
+				INSERT INTO audit (actor, owner_id, sandbox_id, action, resource, outcome, details_json, created_at)
+				VALUES (?, ?, ?, 'sandbox.limits_updated', ?, 'ok', ?, ?)`,
+				"api", updated.OwnerID, updated.ID, updated.ID, string(detailsJSON), time.Now().UTC().UnixNano(),
+			)
+			return aErr
+		})
 	}
 	_ = m.syncDiskFiles(updated)
 	return updated, nil
@@ -777,6 +850,8 @@ func (m *Manager) Delete(ctx context.Context, id string, purge bool) (*Sandbox, 
 	if err := ValidateID(id); err != nil {
 		return nil, err
 	}
+	unlockFS := m.LockFSWriter(id)
+	defer unlockFS()
 	now := time.Now().UTC()
 	nowNS := now.UnixNano()
 
@@ -919,9 +994,9 @@ func (m *Manager) TouchActivity(ctx context.Context, id string, at time.Time) er
 
 const selectSandboxBase = `
 	SELECT id, owner_id, name, username, uid, image, toolchains_json,
-	       limits_json, idle_policy_json, env_json, hooks_json,
+	       limits_json, idle_policy_json, checkpoint_policy_json, env_json, hooks_json,
 	       state, userns_slot, userns_uid_base, proj_id_sys, proj_id_home,
-	       ip_addr, keep_alive, last_checkpoint_id, last_activity_at, created_at, updated_at, deleted_at
+	       ip_addr, keep_alive, last_checkpoint_id, rebase_status, last_activity_at, created_at, updated_at, deleted_at
 	FROM sandboxes`
 
 type scannable interface {
@@ -930,22 +1005,22 @@ type scannable interface {
 
 func scanSandboxRow(row scannable) (*Sandbox, error) {
 	var (
-		sb                           Sandbox
-		uid                          int64
-		tcJSON, limJSON, idleJSON    string
-		envJSON, hooksJSON, stateStr string
-		slot                         sql.NullInt64
-		uidBase, projSys, projHome   int64
-		keepAlive                    int
-		lastActNS                    sql.NullInt64
-		createdNS, updatedNS         int64
-		deletedNS                    sql.NullInt64
+		sb                                      Sandbox
+		uid                                     int64
+		tcJSON, limJSON, idleJSON, cpPolicyJSON string
+		envJSON, hooksJSON, stateStr            string
+		slot                                    sql.NullInt64
+		uidBase, projSys, projHome              int64
+		keepAlive                               int
+		lastActNS                               sql.NullInt64
+		createdNS, updatedNS                    int64
+		deletedNS                               sql.NullInt64
 	)
 	if err := row.Scan(
 		&sb.ID, &sb.OwnerID, &sb.Name, &sb.Username, &uid, &sb.Image,
-		&tcJSON, &limJSON, &idleJSON, &envJSON, &hooksJSON,
+		&tcJSON, &limJSON, &idleJSON, &cpPolicyJSON, &envJSON, &hooksJSON,
 		&stateStr, &slot, &uidBase, &projSys, &projHome,
-		&sb.IPAddr, &keepAlive, &sb.LastCheckpointID, &lastActNS, &createdNS, &updatedNS, &deletedNS,
+		&sb.IPAddr, &keepAlive, &sb.LastCheckpointID, &sb.RebaseStatus, &lastActNS, &createdNS, &updatedNS, &deletedNS,
 	); err != nil {
 		return nil, err
 	}
@@ -958,6 +1033,11 @@ func scanSandboxRow(row scannable) (*Sandbox, error) {
 	}
 	if err := json.Unmarshal([]byte(idleJSON), &sb.IdlePolicy); err != nil {
 		return nil, fmt.Errorf("decode sandbox idle policy: %w", err)
+	}
+	if strings.TrimSpace(cpPolicyJSON) == "" || strings.TrimSpace(cpPolicyJSON) == "{}" {
+		sb.CheckpointPolicy = DefaultCheckpointPolicy()
+	} else if err := json.Unmarshal([]byte(cpPolicyJSON), &sb.CheckpointPolicy); err != nil {
+		return nil, fmt.Errorf("decode sandbox checkpoint policy: %w", err)
 	}
 	if err := json.Unmarshal([]byte(envJSON), &sb.Env); err != nil {
 		return nil, fmt.Errorf("decode sandbox env: %w", err)
@@ -985,6 +1065,24 @@ func scanSandboxRow(row scannable) (*Sandbox, error) {
 		sb.DeletedAt = &dt
 	}
 	return &sb, nil
+}
+
+// SetRebaseStatus records the post-rebase readiness flag (”, 'ready', or 'rebase_failed') on sandboxID.
+func (m *Manager) SetRebaseStatus(ctx context.Context, id, status string) error {
+	nowNS := time.Now().UTC().UnixNano()
+	res, err := m.db.DB().ExecContext(
+		ctx,
+		`UPDATE sandboxes SET rebase_status = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`,
+		status, nowNS, id,
+	)
+	if err != nil {
+		return fmt.Errorf("update sandbox rebase status: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("%w: sandbox %s", ErrNotFound, id)
+	}
+	return nil
 }
 
 func newSandboxID() (string, error) {
@@ -1018,4 +1116,281 @@ func cloneStringMap(m map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+// CloneAllocations captures host resources reserved for a cold cloned sandbox prior to SQLite commit.
+type CloneAllocations struct {
+	SandboxID  string
+	SlotPtr    *int64
+	UIDBase    uint32
+	IPAddr     string
+	ProjIDSys  uint32
+	ProjIDHome uint32
+	NeedUserns bool
+	NeedQuota  bool
+}
+
+// ValidateHooksWithPolicy validates hook URLs/secret_ref and invokes the daemon's configured HookValidator if set.
+func (m *Manager) ValidateHooksWithPolicy(h Hooks) error {
+	if err := ValidateHooks(h); err != nil {
+		return err
+	}
+	if m.hookValidator != nil {
+		return m.hookValidator(h)
+	}
+	return nil
+}
+
+// ValidateLimitsForCreate merges optional limit overrides against host defaults and enforces host maxima.
+func (m *Manager) ValidateLimitsForCreate(override *Limits) (Limits, error) {
+	limits := DefaultLimits(m.cfg.Limits.Max)
+	if override != nil {
+		return ValidateLimits(*override, m.cfg.Limits.Max)
+	}
+	return limits, nil
+}
+
+// CountActiveSandboxes returns the number of non-deleted sandboxes on this host.
+func (m *Manager) CountActiveSandboxes(ctx context.Context) (int, error) {
+	var cnt int
+	if err := m.db.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM sandboxes WHERE deleted_at IS NULL`).Scan(&cnt); err != nil {
+		return 0, err
+	}
+	return cnt, nil
+}
+
+// AllocateCloneTargetID generates a new unique sandbox ID for an upcoming clone.
+func (m *Manager) AllocateCloneTargetID() (string, error) {
+	return newSandboxID()
+}
+
+// AllocateCloneHostResources allocates userns, IPAM, and dual quota IDs for sbID without creating a DB row.
+func (m *Manager) AllocateCloneHostResources(ctx context.Context, sbID string) (*CloneAllocations, error) {
+	if err := ValidateID(sbID); err != nil {
+		return nil, err
+	}
+	alloc := &CloneAllocations{SandboxID: sbID}
+	if m.userns != nil {
+		slot, base, err := m.userns.Allocate(ctx, sbID)
+		if err != nil {
+			return nil, fmt.Errorf("allocate clone userns range: %w", err)
+		}
+		alloc.SlotPtr = &slot
+		alloc.UIDBase = base
+		alloc.NeedUserns = true
+	}
+	if m.ipam != nil {
+		ip, err := m.ipam.AllocateIP(ctx, sbID)
+		if err != nil {
+			m.ReleaseCloneHostResources(context.WithoutCancel(ctx), alloc)
+			return nil, fmt.Errorf("allocate clone IP: %w", err)
+		}
+		alloc.IPAddr = ip
+	}
+	if m.quota != nil {
+		sysID, homeID, err := m.quota.Allocate(ctx, sbID)
+		if err != nil {
+			m.ReleaseCloneHostResources(context.WithoutCancel(ctx), alloc)
+			return nil, fmt.Errorf("allocate clone quota project ids: %w", err)
+		}
+		alloc.ProjIDSys = sysID
+		alloc.ProjIDHome = homeID
+		alloc.NeedQuota = true
+	}
+	return alloc, nil
+}
+
+// ReleaseCloneHostResources cleanly releases userns, IPAM, and quota allocations for sbID.
+func (m *Manager) ReleaseCloneHostResources(ctx context.Context, alloc *CloneAllocations) {
+	if alloc == nil {
+		return
+	}
+	if alloc.SandboxID == "" {
+		return
+	}
+	if alloc.NeedQuota && m.quota != nil {
+		_ = m.quota.Release(ctx, alloc.SandboxID)
+	}
+	if alloc.IPAddr != "" && m.ipam != nil {
+		_ = m.ipam.ReleaseIP(ctx, alloc.SandboxID)
+	}
+	if alloc.NeedUserns && m.userns != nil {
+		_ = m.userns.Release(ctx, alloc.SandboxID)
+	}
+}
+
+// ReleaseCloneTargetByID releases any userns, IPAM, quota, and directories owned by a rolled-back clone sandbox ID.
+func (m *Manager) ReleaseCloneTargetByID(ctx context.Context, sbID string) {
+	if sbID == "" {
+		return
+	}
+	if m.quota != nil {
+		_ = m.quota.Release(ctx, sbID)
+	}
+	if m.ipam != nil {
+		_ = m.ipam.ReleaseIP(ctx, sbID)
+	}
+	if m.userns != nil {
+		_ = m.userns.Release(ctx, sbID)
+	}
+	_ = removeSandboxDir(m.cfg.SandboxesDir(), sbID)
+}
+
+// InsertColdCloneTx persists a cloned cold sandbox row inside an existing SQLite transaction.
+func (m *Manager) InsertColdCloneTx(ctx context.Context, tx *sql.Tx, sb *Sandbox, alloc *CloneAllocations) error {
+	if sb == nil || alloc == nil {
+		return errors.New("sandbox and allocations are required")
+	}
+	now := time.Now().UTC()
+	nowNS := now.UnixNano()
+	sb.CreatedAt = now
+	sb.UpdatedAt = now
+	sb.State = StateCold
+
+	var dup int
+	if err := tx.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM sandboxes WHERE owner_id = ? AND name = ? AND deleted_at IS NULL`,
+		sb.OwnerID, sb.Name,
+	).Scan(&dup); err != nil {
+		return err
+	}
+	if dup > 0 {
+		return fmt.Errorf("%w: owner %q already has active sandbox %q", ErrAlreadyExists, sb.OwnerID, sb.Name)
+	}
+
+	projSys := alloc.ProjIDSys
+	projHome := alloc.ProjIDHome
+	if !alloc.NeedQuota {
+		var maxProj int64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(MAX(proj_id_sys, proj_id_home)), 0) FROM sandboxes`).Scan(&maxProj); err != nil {
+			return err
+		}
+		baseProj := max(int64(m.cfg.Quota.ProjIDBase), 10000)
+		nextProj := max(maxProj+1, baseProj)
+		projSys = uint32(nextProj)      // #nosec G115 -- monotonic quota proj id
+		projHome = uint32(nextProj + 1) // #nosec G115 -- monotonic quota proj id
+	}
+	slotPtr := alloc.SlotPtr
+	uidBase := alloc.UIDBase
+	if !alloc.NeedUserns {
+		var maxSlot sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT MAX(userns_slot) FROM sandboxes WHERE userns_slot IS NOT NULL`).Scan(&maxSlot); err != nil {
+			return err
+		}
+		var slotVal int64
+		if maxSlot.Valid {
+			slotVal = maxSlot.Int64 + 1
+		}
+		slotPtr = &slotVal
+		poolBase := m.cfg.Userns.Pool.Base
+		poolSize := m.cfg.Userns.Pool.Size
+		if poolBase == 0 {
+			poolBase = 200000
+		}
+		if poolSize == 0 {
+			poolSize = 65536
+		}
+		uidBase = poolBase + uint32(slotVal)*poolSize // #nosec G115 -- bounded slot
+	}
+	sb.UsernsSlot = slotPtr
+	sb.UsernsUIDBase = uidBase
+	sb.ProjIDSys = projSys
+	sb.ProjIDHome = projHome
+	sb.IPAddr = alloc.IPAddr
+
+	tcJSON, _ := json.Marshal(nonNilSlice(sb.Toolchains))
+	limitsJSON, _ := json.Marshal(sb.Limits)
+	idleJSON, _ := json.Marshal(sb.IdlePolicy)
+	cpPolicyJSON, _ := json.Marshal(sb.CheckpointPolicy)
+	envJSON, _ := json.Marshal(nonNilMap(sb.Env))
+	hooksJSON, _ := json.Marshal(sb.Hooks)
+	ka := 0
+	if sb.KeepAlive {
+		ka = 1
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO sandboxes (
+			id, owner_id, name, username, uid, image, toolchains_json,
+			limits_json, idle_policy_json, checkpoint_policy_json, env_json, hooks_json,
+			state, userns_slot, userns_uid_base, proj_id_sys, proj_id_home,
+			ip_addr, keep_alive, last_checkpoint_id, created_at, updated_at, deleted_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+		sb.ID, sb.OwnerID, sb.Name, sb.Username, sb.UID, sb.Image, string(tcJSON),
+		string(limitsJSON), string(idleJSON), string(cpPolicyJSON), string(envJSON), string(hooksJSON),
+		string(StateCold), *slotPtr, uidBase, projSys, projHome,
+		sb.IPAddr, ka, sb.LastCheckpointID, nowNS, nowNS,
+	); err != nil {
+		return fmt.Errorf("insert cloned sandbox: %w", err)
+	}
+	return nil
+}
+
+// FinalizeColdCloneLayout creates minimal cold directories (etc/logs/rootfs/bundle) and spec/state files for a committed clone.
+func (m *Manager) FinalizeColdCloneLayout(sb *Sandbox) error {
+	if err := ensureColdLayout(m.cfg.SandboxesDir(), sb.ID); err != nil {
+		return fmt.Errorf("create cold clone layout: %w", err)
+	}
+	return m.syncDiskFiles(sb)
+}
+
+// FSWriterLocks returns the per-sandbox host filesystem writer lock domain managed by m.
+func (m *Manager) FSWriterLocks() *FSWriterLocks {
+	if m == nil {
+		return nil
+	}
+	return m.fsLocks
+}
+
+// RLockFSWriter acquires shared host filesystem writer access for sandbox id.
+func (m *Manager) RLockFSWriter(id string) func() {
+	if m == nil || m.fsLocks == nil {
+		return func() {}
+	}
+	return m.fsLocks.RLockFSWriter(id)
+}
+
+// LockFSWriter acquires exclusive host filesystem writer access for sandbox id.
+func (m *Manager) LockFSWriter(id string) func() {
+	if m == nil || m.fsLocks == nil {
+		return func() {}
+	}
+	return m.fsLocks.LockFSWriter(id)
+}
+
+// MarkFSWrite records a host-side write epoch bump on sandbox id.
+func (m *Manager) MarkFSWrite(id string) uint64 {
+	if m == nil || m.fsLocks == nil {
+		return 0
+	}
+	return m.fsLocks.MarkFSWrite(id)
+}
+
+// FSWriteGen returns the current host-side write generation for sandbox id.
+func (m *Manager) FSWriteGen(id string) uint64 {
+	if m == nil || m.fsLocks == nil {
+		return 0
+	}
+	return m.fsLocks.FSWriteGen(id)
+}
+
+// HasActiveRestore reports whether a non-terminal restore_runs row exists for sandbox id.
+func (m *Manager) HasActiveRestore(ctx context.Context, id string) (bool, error) {
+	if m == nil || m.db == nil {
+		return false, nil
+	}
+	var one int
+	err := m.db.DB().QueryRowContext(
+		ctx,
+		`SELECT 1 FROM restore_runs WHERE sandbox_id = ? AND phase NOT IN ('completed', 'failed') LIMIT 1`,
+		id,
+	).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }

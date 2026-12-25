@@ -42,8 +42,16 @@ type ingestCursor struct {
 }
 
 type logSub struct {
-	id uint64
-	ch chan LogEntry
+	id        uint64
+	ch        chan LogEntry
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func (ls *logSub) closeDone() {
+	ls.closeOnce.Do(func() {
+		close(ls.done)
+	})
 }
 
 // Service captures, redacts, flood-protects, rotates, queries, and streams sandbox console logs.
@@ -58,9 +66,10 @@ type Service struct {
 	curMu   sync.Mutex
 	cursors map[string]*ingestCursor
 
-	subMu     sync.Mutex
-	nextSubID uint64
-	subs      map[string]map[uint64]*logSub
+	subMu      sync.Mutex
+	subsClosed bool
+	nextSubID  uint64
+	subs       map[string]map[uint64]*logSub
 
 	loopMu   sync.Mutex
 	closed   bool
@@ -145,9 +154,10 @@ func (s *Service) Close() error {
 	s.wg.Wait()
 
 	s.subMu.Lock()
+	s.subsClosed = true
 	for _, m := range s.subs {
 		for _, sub := range m {
-			close(sub.ch)
+			sub.closeDone()
 		}
 	}
 	s.subs = make(map[string]map[uint64]*logSub)
@@ -265,13 +275,31 @@ func (s *Service) ingestSandbox(sandboxID string, flushPartial bool) error {
 	return nil
 }
 
+// subscribe registers a follow subscriber under subMu.
+//
+// Channel ownership invariant:
+//   - sub.ch is NEVER closed; GC reclaims buffered channels once unreferenced.
+//   - sub.done is owned exclusively by unsub/Close via sub.closeDone (sync.Once),
+//     which runs only after deleting sub from s.subs under s.subMu.
+//   - publish holds s.subMu while performing non-blocking sends into active
+//     subscribers' channels, so no send can race with removal or ever panic on a
+//     closed channel.
 func (s *Service) subscribe(sandboxID string) (*logSub, func()) {
 	s.subMu.Lock()
 	defer s.subMu.Unlock()
+	if s.subsClosed {
+		sub := &logSub{
+			ch:   make(chan LogEntry),
+			done: make(chan struct{}),
+		}
+		sub.closeDone()
+		return sub, func() {}
+	}
 	s.nextSubID++
 	sub := &logSub{
-		id: s.nextSubID,
-		ch: make(chan LogEntry, 256),
+		id:   s.nextSubID,
+		ch:   make(chan LogEntry, 256),
+		done: make(chan struct{}),
 	}
 	m := s.subs[sandboxID]
 	if m == nil {
@@ -285,29 +313,36 @@ func (s *Service) subscribe(sandboxID string) (*logSub, func()) {
 		if mm := s.subs[sandboxID]; mm != nil {
 			if existing, ok := mm[sub.id]; ok {
 				delete(mm, sub.id)
-				close(existing.ch)
+				existing.closeDone()
 			}
 			if len(mm) == 0 {
 				delete(s.subs, sandboxID)
 			}
+		} else {
+			sub.closeDone()
 		}
 	}
 	return sub, unsub
 }
 
 func (s *Service) publish(sandboxID string, entries []LogEntry) {
-	s.subMu.Lock()
-	m := s.subs[sandboxID]
-	subs := make([]*logSub, 0, len(m))
-	for _, sub := range m {
-		subs = append(subs, sub)
+	if len(entries) == 0 {
+		return
 	}
-	s.subMu.Unlock()
-
-	for _, sub := range subs {
+	s.subMu.Lock()
+	defer s.subMu.Unlock()
+	if s.subsClosed {
+		return
+	}
+	m := s.subs[sandboxID]
+	if len(m) == 0 {
+		return
+	}
+	for _, sub := range m {
 		for _, ent := range entries {
 			select {
 			case sub.ch <- ent:
+			case <-sub.done:
 			default:
 				// Never block console log ingestion on slow follow clients.
 			}
@@ -372,10 +407,9 @@ func (s *Service) Follow(ctx context.Context, sandboxID string, q QueryOptions, 
 			return nil
 		case <-s.closedCh:
 			return nil
-		case ent, ok := <-sub.ch:
-			if !ok {
-				return nil
-			}
+		case <-sub.done:
+			return nil
+		case ent := <-sub.ch:
 			if q.HasSince && ent.TS.Before(q.Since) {
 				continue
 			}

@@ -239,7 +239,11 @@ func TestHomeAPIBidirectionalWithRunningSandboxVM(t *testing.T) {
 		t.Fatalf("sandbox write failed: exit=%+v err=%v", res, err)
 	}
 
-	getResp, err := httpCli.Get("http://unix/v1/sandboxes/" + sb.ID + "/home/files/workspace/from_box.txt")
+	getReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix/v1/sandboxes/"+sb.ID+"/home/files/workspace/from_box.txt", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	getResp, err := httpCli.Do(getReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +257,11 @@ func TestHomeAPIBidirectionalWithRunningSandboxVM(t *testing.T) {
 	if _, err := cli.StopSandbox(ctx, sb.ID); err != nil {
 		t.Fatal(err)
 	}
-	treeResp, err := httpCli.Get("http://unix/v1/sandboxes/" + sb.ID + "/home/tree?prefix=workspace")
+	treeReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix/v1/sandboxes/"+sb.ID+"/home/tree?prefix=workspace", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	treeResp, err := httpCli.Do(treeReq)
 	if err != nil {
 		t.Fatal(err)
 	}

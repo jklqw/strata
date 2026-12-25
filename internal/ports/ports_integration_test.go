@@ -310,7 +310,7 @@ while True:
 
 	// 4. Verify nftables policy still drops sandbox-initiated TCP connections to host
 	// even though host-initiated tunnel into the sandbox just succeeded!
-	hostLn, err := net.Listen("tcp4", "0.0.0.0:0")
+	hostLn, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", "0.0.0.0:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +349,11 @@ except Exception as e:
 		fmt.Sprintf("http://unix/v1/sandboxes/%s/ports/18080/tunnel?host=%s", sb.ID, sbOther.IPAddr),
 		fmt.Sprintf("http://unix/v1/sandboxes/%s/ports/18080/tunnel?host=127.0.0.1", sb.ID),
 	} {
-		resp, err := unixClient.Get(tc)
+		req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, tc, nil)
+		if rErr != nil {
+			t.Fatalf("NewRequest %s: %v", tc, rErr)
+		}
+		resp, err := unixClient.Do(req)
 		if err != nil {
 			t.Fatalf("GET %s: %v", tc, err)
 		}
@@ -369,10 +373,10 @@ except Exception as e:
 	if _, err := cli.StopSandbox(ctx, sb.ID); err != nil {
 		t.Fatalf("StopSandbox: %v", err)
 	}
-	readDone := make(chan error, 1)
+	readDone := make(chan struct{})
 	go func() {
-		_, rErr := io.ReadAll(tun2)
-		readDone <- rErr
+		_, _ = io.ReadAll(tun2)
+		close(readDone)
 	}()
 	select {
 	case <-readDone:
