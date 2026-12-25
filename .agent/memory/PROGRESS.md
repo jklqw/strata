@@ -101,6 +101,6 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S084** `feat(ops): add backup and restore of daemon state and disaster-recovery guide` *(2026-12-25)*
 - [x] **S085** `perf: add benchmarks for start latency, checkpoint throughput and density` *(2026-12-25)*
 - [x] **S086** `docs: finalize README, architecture, CLI/API references and troubleshooting` *(2026-12-25)*
-- [ ] **S087** `test(e2e): validate clean-VM install by following the README literally`
+- [x] **S087** `test(e2e): validate clean-VM install by following the README literally` *(2026-12-25)*
 - [ ] **S088** `docs(contract): finalize hearth-contract as the normative integration contract`
 - [ ] **S089** `chore(release): prepare v0.1.0`

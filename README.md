@@ -51,7 +51,7 @@ sudo strata start box1
 # 7. Open an interactive shell (or run a command with `strata exec box1 -- id`)
 sudo strata shell box1
 # 8. Create a consistent encrypted checkpoint
-sudo strata checkpoint create box1 --scope both
+sudo strata checkpoint create --scope both <sandbox-id>
 # 9. Stop the sandbox
 sudo strata stop box1
 # 10. Remove when no longer needed (pass --purge to delete local state)
