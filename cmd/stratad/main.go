@@ -562,6 +562,10 @@ func run(args []string) error {
 		return fmt.Errorf("init ports service: %w", err)
 	}
 	rtCtrl.RegisterStopHook(portsSvc.CloseSandbox)
+	portsSvc.SetAutoThaw(func(tCtx context.Context, sandboxID string) error {
+		_, tErr := rtCtrl.EnsureRunning(tCtx, sandboxID)
+		return tErr
+	})
 	defer func() { _ = portsSvc.Close() }()
 
 	homeSvc, err := stratahome.NewService(stratahome.Options{
@@ -573,6 +577,10 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("init home service: %w", err)
 	}
+	homeSvc.SetAutoThaw(func(tCtx context.Context, sandboxID string) error {
+		_, tErr := rtCtrl.EnsureRunning(tCtx, sandboxID)
+		return tErr
+	})
 	if removed, cleanErr := homeSvc.CleanupAllTempFiles(ctx); cleanErr != nil {
 		logger.Warn("home staging file cleanup completed with warnings", slog.String("err", cleanErr.Error()))
 	} else if removed > 0 {

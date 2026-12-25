@@ -31,6 +31,12 @@ type Service struct {
 	eventsMaxWatches    int
 	eventsQueueSize     int
 	logger              *slog.Logger
+	autoThaw            func(ctx context.Context, sandboxID string) error
+}
+
+// SetAutoThaw registers an optional callback that thaws a paused sandbox before Home API access.
+func (s *Service) SetAutoThaw(fn func(ctx context.Context, sandboxID string) error) {
+	s.autoThaw = fn
 }
 
 // NewService constructs a Home service validating required options and applying safe caps.
@@ -139,6 +145,12 @@ func (s *Service) resolveSandbox(ctx context.Context, sandboxID string) (*sandbo
 		return nil, err
 	}
 	switch sb.State {
+	case sandbox.StatePaused:
+		if s.autoThaw != nil {
+			if tErr := s.autoThaw(ctx, sandboxID); tErr == nil {
+				sb.State = sandbox.StateRunning
+			}
+		}
 	case sandbox.StateCold, sandbox.StateEvicting, sandbox.StateHydrating:
 		return nil, fmt.Errorf("%w: sandbox %s is in state %s", ErrHydrateRequired, sandboxID, sb.State)
 	case sandbox.StateDeleted, sandbox.StateDeleting, sandbox.StateCreating:

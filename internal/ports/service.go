@@ -68,10 +68,16 @@ type Service struct {
 	activityDebounce     time.Duration
 	dial                 DialFunc
 	logger               *slog.Logger
+	autoThaw             func(ctx context.Context, sandboxID string) error
 
 	mu     sync.Mutex
 	closed bool
 	active map[string]map[string]*activeTunnel
+}
+
+// SetAutoThaw registers an optional callback that thaws a paused sandbox before port discovery/tunneling.
+func (s *Service) SetAutoThaw(fn func(ctx context.Context, sandboxID string) error) {
+	s.autoThaw = fn
 }
 
 // NewService constructs a ports discovery & tunnel Service.
@@ -150,6 +156,11 @@ func (s *Service) Discover(ctx context.Context, sandboxID string) ([]ListeningPo
 	if err != nil {
 		return nil, err
 	}
+	if sb.State == sandbox.StatePaused && s.autoThaw != nil {
+		if tErr := s.autoThaw(ctx, sandboxID); tErr == nil {
+			sb.State = sandbox.StateRunning
+		}
+	}
 	if sb.State != sandbox.StateRunning {
 		return nil, fmt.Errorf("%w: sandbox %s is %s", ErrSandboxNotRunning, sandboxID, sb.State)
 	}
@@ -215,6 +226,11 @@ func (s *Service) ServeTunnel(w http.ResponseWriter, r *http.Request, sandboxID,
 	sb, err := s.sandboxes.Get(r.Context(), sandboxID)
 	if err != nil {
 		return err
+	}
+	if sb.State == sandbox.StatePaused && s.autoThaw != nil {
+		if tErr := s.autoThaw(r.Context(), sandboxID); tErr == nil {
+			sb.State = sandbox.StateRunning
+		}
 	}
 	dialAddr, err := ResolveSandboxDialTarget(sb, port)
 	if err != nil {
