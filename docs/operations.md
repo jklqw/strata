@@ -57,3 +57,4 @@ If a post-upgrade health check fails, `install.sh` prints the exact rollback com
 - [Restore Failed](runbooks/restore-failed.md)
 - [Abuse Event (`abuse.suspect`)](runbooks/abuse-event.md)
 - [Host Reboot & Post-Reboot Verification](runbooks/host-reboot.md)
+- [Daemon State Backup & Disaster Recovery](runbooks/disaster-recovery.md)
