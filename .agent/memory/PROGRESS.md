@@ -103,4 +103,4 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S086** `docs: finalize README, architecture, CLI/API references and troubleshooting` *(2026-12-25)*
 - [x] **S087** `test(e2e): validate clean-VM install by following the README literally` *(2026-12-25)*
 - [x] **S088** `docs(contract): finalize hearth-contract as the normative integration contract` *(2026-12-25)*
-- [ ] **S089** `chore(release): prepare v0.1.0`
+- [x] **S089** `chore(release): prepare v0.1.0` *(2026-12-25)*
