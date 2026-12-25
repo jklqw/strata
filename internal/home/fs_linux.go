@@ -175,7 +175,7 @@ func statToMeta(relPath string, st *unix.Stat_t) FileMeta {
 		ETag:      computeETag(st),
 		UID:       int(st.Uid),
 		GID:       int(st.Gid),
-		NLink:     st.Nlink,
+		NLink:     uint64(st.Nlink), //nolint:unconvert // uint32 on linux/arm64, uint64 on linux/amd64
 		Hardlinks: st.Nlink > 1,
 	}
 }
