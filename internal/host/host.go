@@ -110,6 +110,7 @@ type Snapshot struct {
 	KeysProviderOK         bool
 	KeysProviderMethod     string
 	KeysProviderErr        string
+	OOMScoreAdj            *int
 	Labels                 map[string]string
 }
 
@@ -134,6 +135,7 @@ func Evaluate(cfg *config.Config, snap Snapshot) Report {
 		evalStorageEncryption(cfg, snap, labels),
 		evalKeysProvider(snap, labels),
 		evalHostReservation(cfg, snap),
+		evalDaemonProtection(snap),
 	}
 
 	passed := true
@@ -790,6 +792,31 @@ func evalHostReservation(cfg *config.Config, snap Snapshot) Check {
 		Status: StatusPass,
 		Message: fmt.Sprintf("reserved mem=%dMiB cpu=%dm disk=%dMiB",
 			cfg.Host.ReserveMemMB, cfg.Host.ReserveCPUMillis, cfg.Host.ReserveDiskMB),
+	}
+}
+
+// evalDaemonProtection reports whether stratad has OOM-killer protection configured.
+func evalDaemonProtection(snap Snapshot) Check {
+	if snap.OOMScoreAdj == nil {
+		return Check{
+			Name:        "daemon_protection",
+			Status:      StatusWarn,
+			Message:     "daemon OOMScoreAdjust not readable",
+			Remediation: "Deploy stratad via deploy/stratad.service (OOMScoreAdjust=-500).",
+		}
+	}
+	if *snap.OOMScoreAdj < 0 {
+		return Check{
+			Name:    "daemon_protection",
+			Status:  StatusPass,
+			Message: fmt.Sprintf("daemon oom_score_adj=%d (protected)", *snap.OOMScoreAdj),
+		}
+	}
+	return Check{
+		Name:        "daemon_protection",
+		Status:      StatusWarn,
+		Message:     fmt.Sprintf("daemon oom_score_adj=%d (>= 0, not protected from OOM killer)", *snap.OOMScoreAdj),
+		Remediation: "Deploy stratad via deploy/stratad.service with Slice=strata-daemon.slice and OOMScoreAdjust=-500.",
 	}
 }
 

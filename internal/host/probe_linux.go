@@ -130,6 +130,7 @@ func ProbeOS(ctx context.Context, cfg *config.Config) Snapshot {
 	snap.MaxUserNS = readIntPtr("/proc/sys/user/max_user_namespaces")
 	snap.UnprivUserNSClone = readIntPtr("/proc/sys/kernel/unprivileged_userns_clone")
 	snap.AppArmorRestrictUserNS = readIntPtr("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+	snap.OOMScoreAdj = readIntPtr("/proc/self/oom_score_adj")
 
 	snap.Encrypted, snap.EncryptionMethod = detectStorageEncryption(ctx, existingDataDir, snap.DataMount)
 	probeKeysProvider(ctx, cfg, &snap)

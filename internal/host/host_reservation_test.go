@@ -29,3 +29,15 @@ func TestEvalHostReservation(t *testing.T) {
 		t.Fatalf("expected StatusFail for reserve_disk_mb >= total, got %+v", c)
 	}
 }
+
+func TestEvalDaemonProtection(t *testing.T) {
+	if c := evalDaemonProtection(Snapshot{}); c.Status != StatusWarn {
+		t.Fatalf("expected StatusWarn when OOMScoreAdj is nil, got %+v", c)
+	}
+	if c := evalDaemonProtection(Snapshot{OOMScoreAdj: intPtr(0)}); c.Status != StatusWarn {
+		t.Fatalf("expected StatusWarn when OOMScoreAdj is 0, got %+v", c)
+	}
+	if c := evalDaemonProtection(Snapshot{OOMScoreAdj: intPtr(-500)}); c.Status != StatusPass {
+		t.Fatalf("expected StatusPass when OOMScoreAdj is -500, got %+v", c)
+	}
+}

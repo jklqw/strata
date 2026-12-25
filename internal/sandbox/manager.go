@@ -43,6 +43,7 @@ type Manager struct {
 	quota             QuotaAllocator
 	limitsApplier     LiveLimitsApplier
 	diskLimitsApplier LiveLimitsApplier
+	liveLimitsApplier func(ctx context.Context, sb *Sandbox, prevLimits, nextLimits Limits) error
 	hookValidator     func(Hooks) error
 	fsLocks           *FSWriterLocks
 }
@@ -93,6 +94,12 @@ func (m *Manager) SetLimitsApplier(applier LiveLimitsApplier) {
 // SetDiskLimitsApplier sets the persistent disk quota limits applier (applied on stopped/paused/running PATCH).
 func (m *Manager) SetDiskLimitsApplier(applier LiveLimitsApplier) {
 	m.diskLimitsApplier = applier
+}
+
+// SetLiveLimitsApplier registers the atomic live-limits coordinator (e.g. runtime.Controller.ApplyLiveLimits)
+// used when PATCH /v1/sandboxes/{id} updates limits on a running or paused sandbox.
+func (m *Manager) SetLiveLimitsApplier(fn func(ctx context.Context, sb *Sandbox, prevLimits, nextLimits Limits) error) {
+	m.liveLimitsApplier = fn
 }
 
 // SetHookValidator attaches optional SSRF/secret_ref validation enforced during Create and PATCH.
@@ -687,21 +694,42 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (*Sa
 				return rErr
 			})
 		}
-		if m.limitsApplier != nil && (updated.State == StateRunning || updated.State == StatePaused) {
-			if lErr := m.limitsApplier.ApplyLimits(ctx, updated.ID, updated.Limits); lErr != nil {
+		isActive := updated.State == StateRunning || updated.State == StatePaused
+		if m.liveLimitsApplier != nil && isActive {
+			if lErr := m.liveLimitsApplier(ctx, updated, prevLimits, updated.Limits); lErr != nil {
 				rollbackLimits()
 				return nil, fmt.Errorf("apply live limits: %w", lErr)
 			}
-		}
-		if m.diskLimitsApplier != nil && (updated.State == StateRunning || updated.State == StatePaused || updated.State == StateStopped) {
-			if qErr := m.diskLimitsApplier.ApplyLimits(ctx, updated.ID, updated.Limits); qErr != nil {
-				if m.limitsApplier != nil && (updated.State == StateRunning || updated.State == StatePaused) {
-					_ = m.limitsApplier.ApplyLimits(context.WithoutCancel(ctx), updated.ID, prevLimits)
+		} else {
+			if m.limitsApplier != nil && isActive {
+				if lErr := m.limitsApplier.ApplyLimits(ctx, updated.ID, updated.Limits); lErr != nil {
+					rollbackLimits()
+					return nil, fmt.Errorf("apply live limits: %w", lErr)
 				}
-				rollbackLimits()
-				return nil, fmt.Errorf("apply disk quota limits: %w", qErr)
+			}
+			if m.diskLimitsApplier != nil && (isActive || updated.State == StateStopped) {
+				if qErr := m.diskLimitsApplier.ApplyLimits(ctx, updated.ID, updated.Limits); qErr != nil {
+					if m.limitsApplier != nil && isActive {
+						_ = m.limitsApplier.ApplyLimits(context.WithoutCancel(ctx), updated.ID, prevLimits)
+					}
+					rollbackLimits()
+					return nil, fmt.Errorf("apply disk quota limits: %w", qErr)
+				}
 			}
 		}
+		detailsJSON, _ := json.Marshal(map[string]any{
+			"prev":  prevLimits,
+			"next":  updated.Limits,
+			"state": updated.State,
+		})
+		_ = m.db.Tx(ctx, func(tx *sql.Tx) error {
+			_, aErr := tx.ExecContext(ctx, `
+				INSERT INTO audit (actor, owner_id, sandbox_id, action, resource, outcome, details_json, created_at)
+				VALUES (?, ?, ?, 'sandbox.limits_updated', ?, 'ok', ?, ?)`,
+				"api", updated.OwnerID, updated.ID, updated.ID, string(detailsJSON), time.Now().UTC().UnixNano(),
+			)
+			return aErr
+		})
 	}
 	_ = m.syncDiskFiles(updated)
 	return updated, nil

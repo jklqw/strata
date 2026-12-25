@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -402,14 +403,22 @@ func run(args []string) error {
 	hooksSvc.Start(ctx)
 	defer hooksSvc.Close()
 
+	memTotalMB, _, _ := host.ProbeResources(cfg)
 	schedSvc := sched.NewScheduler(sched.Options{
 		DB:                   st,
+		HostMemoryMB:         memTotalMB,
+		HostCPUMillis:        int64(goruntime.NumCPU()) * 1000,
 		ReserveMemoryMB:      cfg.Host.ReserveMemMB,
 		ReserveCPUMillis:     cfg.Host.ReserveCPUMillis,
+		ReserveDiskMB:        cfg.Host.ReserveDiskMB,
 		MemCommitRatio:       cfg.Sched.MemCommitRatio,
 		CPUOvercommit:        cfg.Sched.CPUOvercommit,
 		DiskFreeWatermarkPct: cfg.Sched.DiskFreeWatermarkPct,
 		MaxSandboxes:         cfg.Sched.MaxSandboxes,
+		DiskStats: func() (int64, int64) {
+			_, totalMB, freeMB := host.ProbeResources(cfg)
+			return totalMB, freeMB
+		},
 	})
 
 	rtCtrl, err := runtime.NewController(runtime.ControllerOptions{
@@ -435,6 +444,7 @@ func run(args []string) error {
 		return fmt.Errorf("init runtime controller: %w", err)
 	}
 	defer func() { _ = rtCtrl.Close() }()
+	sbxMgr.SetLiveLimitsApplier(rtCtrl.ApplyLiveLimits)
 	rebaseExec.ctrl = rtCtrl
 
 	if recErr := rtCtrl.Reconcile(ctx); recErr != nil {

@@ -50,6 +50,8 @@ type HostCapacity struct {
 	CPUAvailableMillis   int64    `json:"cpu_available_millis"`
 	DiskTotalMB          int64    `json:"disk_total_mb"`
 	DiskFreeMB           int64    `json:"disk_free_mb"`
+	ReserveDiskMB        int64    `json:"reserve_disk_mb"`
+	DiskBudgetMB         int64    `json:"disk_budget_mb"`
 	DiskFreeWatermarkPct int      `json:"disk_free_watermark_pct"`
 	MaxSandboxes         int      `json:"max_sandboxes"`
 	MaxRunning           int      `json:"max_running"`
@@ -68,6 +70,7 @@ type Options struct {
 	HostCPUMillis        int64
 	ReserveMemoryMB      int64
 	ReserveCPUMillis     int64
+	ReserveDiskMB        int64
 	MemCommitRatio       float64
 	CPUOvercommit        float64
 	DiskFreeWatermarkPct int
@@ -83,6 +86,7 @@ type Scheduler struct {
 	hostCPUMillis        int64
 	reserveMemMB         int64
 	reserveCPUMillis     int64
+	reserveDiskMB        int64
 	memCommitRatio       float64
 	cpuOvercommit        float64
 	diskFreeWatermarkPct int
@@ -111,6 +115,7 @@ func NewScheduler(opts Options) *Scheduler {
 		hostCPUMillis:        opts.HostCPUMillis,
 		reserveMemMB:         max(0, opts.ReserveMemoryMB),
 		reserveCPUMillis:     max(0, opts.ReserveCPUMillis),
+		reserveDiskMB:        max(0, opts.ReserveDiskMB),
 		memCommitRatio:       memRatio,
 		cpuOvercommit:        cpuOver,
 		diskFreeWatermarkPct: diskWM,
@@ -189,10 +194,10 @@ func (s *Scheduler) Reserve(ctx context.Context, sb *sandbox.Sandbox) error {
 				Candidates:  candidates,
 			}
 		}
-		if s.diskStats != nil && s.diskFreeWatermarkPct > 0 {
+		if s.diskStats != nil && (s.diskFreeWatermarkPct > 0 || s.reserveDiskMB > 0) {
 			totalMB, freeMB := s.diskStats()
 			if totalMB > 0 {
-				minFreeMB := (totalMB * int64(s.diskFreeWatermarkPct)) / 100
+				minFreeMB := (totalMB*int64(s.diskFreeWatermarkPct))/100 + s.reserveDiskMB
 				if freeMB < minFreeMB {
 					return &CapacityError{
 						Resource:    "disk_free_mb",
@@ -289,8 +294,10 @@ func (s *Scheduler) Snapshot(ctx context.Context) (HostCapacity, error) {
 	}
 	if s.diskStats != nil {
 		snap.DiskTotalMB, snap.DiskFreeMB = s.diskStats()
+		snap.ReserveDiskMB = s.reserveDiskMB
+		snap.DiskBudgetMB = max(0, snap.DiskTotalMB-s.reserveDiskMB)
 		if snap.DiskTotalMB > 0 {
-			minFree := (snap.DiskTotalMB * int64(s.diskFreeWatermarkPct)) / 100
+			minFree := (snap.DiskTotalMB*int64(s.diskFreeWatermarkPct))/100 + s.reserveDiskMB
 			if snap.DiskFreeMB < minFree {
 				snap.Warnings = append(snap.Warnings, "disk free space below watermark")
 			}
