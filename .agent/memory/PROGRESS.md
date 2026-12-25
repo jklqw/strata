@@ -97,7 +97,7 @@ Legend: `[ ]` todo · `[~]` doing · `[x]` done (+ git SHA + date) · `[!]` bloc
 - [x] **S080** `feat(api): finalize OpenAPI v1 and generate Go and TypeScript clients` *(2026-12-25)*
 - [x] **S081** `feat(api): add rate limits, size caps, API versioning tests and API audit log` *(2026-12-25)*
 - [x] **S082** `chore(security): run threat-model checklist and fix findings` *(2026-12-25)*
-- [ ] **S083** `feat(deploy): add systemd units, install script and upgrade procedure`
+- [x] **S083** `feat(deploy): add systemd units, install script and upgrade procedure` *(2026-12-25)*
 - [ ] **S084** `feat(ops): add backup and restore of daemon state and disaster-recovery guide`
 - [ ] **S085** `perf: add benchmarks for start latency, checkpoint throughput and density`
 - [ ] **S086** `docs: finalize README, architecture, CLI/API references and troubleshooting`
