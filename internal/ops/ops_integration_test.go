@@ -167,6 +167,13 @@ quota:
   proj_id_base: %d
 metrics:
   listen: %s
+abuse:
+  enabled: true
+  cpu_pct: 50
+  window: 4s
+  cooldown: 10s
+  auto_throttle: true
+  throttle_cpu_millis: 200
 keys:
   type: local
   local:
@@ -461,6 +468,95 @@ blobstore:
 		}
 		if !sawOOMEvent.Load() {
 			t.Fatalf("expected sandbox.oom SSE event for %s", osb.ID)
+		}
+	})
+
+	// 1e. Abuse detection: real CPU burner triggers abuse.suspect + auto-throttle; benign sandbox triggers 0 events.
+	t.Run("abuse_cpu_burner", func(t *testing.T) {
+		benignSB, err := cl.CreateSandbox(ctx, client.CreateSandboxRequest{
+			OwnerID:  "ops-abuse-owner",
+			Name:     "ops-abuse-benign",
+			Username: "alice",
+			Image:    "ubuntu-24.04@1.0.1",
+			Limits:   &client.SandboxLimits{MemoryMB: 256, CPUMillis: 1000, PIDs: 128, DiskMB: 256},
+		})
+		if err != nil {
+			t.Fatalf("create benign sandbox: %v", err)
+		}
+		t.Cleanup(func() {
+			_, _ = cl.StopSandbox(ctx, benignSB.ID)
+			_, _ = cl.DeleteSandbox(ctx, benignSB.ID, true)
+		})
+		burnerSB, err := cl.CreateSandbox(ctx, client.CreateSandboxRequest{
+			OwnerID:  "ops-abuse-owner",
+			Name:     "ops-abuse-burner",
+			Username: "alice",
+			Image:    "ubuntu-24.04@1.0.1",
+			Limits:   &client.SandboxLimits{MemoryMB: 256, CPUMillis: 1000, PIDs: 128, DiskMB: 256},
+		})
+		if err != nil {
+			t.Fatalf("create burner sandbox: %v", err)
+		}
+		t.Cleanup(func() {
+			_, _ = cl.StopSandbox(ctx, burnerSB.ID)
+			_, _ = cl.DeleteSandbox(ctx, burnerSB.ID, true)
+		})
+		if _, err := cl.StartSandbox(ctx, benignSB.ID); err != nil {
+			t.Fatalf("start benign sandbox: %v", err)
+		}
+		if _, err := cl.StartSandbox(ctx, burnerSB.ID); err != nil {
+			t.Fatalf("start burner sandbox: %v", err)
+		}
+
+		var burnerAbuse, benignAbuse atomic.Bool
+		evCtx, evCancel := context.WithCancel(ctx)
+		evDone := make(chan struct{})
+		go func() {
+			defer close(evDone)
+			_ = cl.StreamEvents(evCtx, client.EventStreamOptions{OwnerID: "ops-abuse-owner"}, func(ev client.Event) error {
+				if ev.Type == "abuse.suspect" {
+					switch ev.SandboxID {
+					case burnerSB.ID:
+						burnerAbuse.Store(true)
+					case benignSB.ID:
+						benignAbuse.Store(true)
+					}
+				}
+				return nil
+			})
+		}()
+		time.Sleep(250 * time.Millisecond)
+
+		// Run a 35s pure-Python CPU burn (no shell string).
+		burnCtx, burnCancel := context.WithCancel(ctx)
+		burnDone := make(chan struct{})
+		go func() {
+			defer close(burnDone)
+			_, _ = cl.Exec(burnCtx, burnerSB.ID, client.ExecRequest{
+				Cmd: []string{"python3", "-c", "import time; end=time.time()+35\nwhile time.time()<end: pass"},
+			})
+		}()
+
+		deadline := time.Now().Add(45 * time.Second)
+		for time.Now().Before(deadline) {
+			if burnerAbuse.Load() {
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		burnCancel()
+		evCancel()
+		<-evDone
+		<-burnDone
+
+		if !burnerAbuse.Load() {
+			t.Fatalf("expected abuse.suspect event for CPU burner %s", burnerSB.ID)
+		}
+		if benignAbuse.Load() {
+			t.Fatalf("unexpected abuse.suspect event for benign sandbox %s", benignSB.ID)
+		}
+		if gotCPU := readCgroupFile(t, burnerSB.ID, "cpu.max"); !strings.HasPrefix(gotCPU, "20000 ") {
+			t.Fatalf("expected auto-throttled cpu.max prefix '20000 ', got %q", gotCPU)
 		}
 	})
 

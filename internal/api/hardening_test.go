@@ -168,3 +168,16 @@ func TestAPIHardeningVersioningSizeCapsRateLimitAndAudit(t *testing.T) {
 		}
 	}
 }
+
+func TestActorKeyNeverLeaksRawBearerSecret(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/host", nil)
+	req.Header.Set("Authorization", "Bearer top-secret-value-xyz")
+	req = req.WithContext(WithVerifiedIdentity(req.Context(), &PeerIdentity{
+		Transport: "tcp-tls",
+		Subject:   "bearer",
+	}))
+	if got := ActorKey(req); got != "tcp-tls:bearer" || strings.Contains(got, "top-secret-value") {
+		t.Fatalf("unexpected ActorKey for tcp-tls bearer: %q", got)
+	}
+}

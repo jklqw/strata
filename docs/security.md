@@ -65,3 +65,26 @@ All runtime checks below were executed on Ubuntu 24.04 (`strata-dev`, kernel `6.
    - **Confidentiality & integrity ([`docs/encryption.md`](encryption.md)):** All checkpoint chunks and manifests use `STRB v2` AEAD (`XChaCha20-Poly1305` / `AES-256-GCM` with `2^32` per-key invocation cap), length-prefixed AAD binding `(owner_id, chunk_id, magic, version, cipher_id, key_id)`, `HMAC-SHA256(k_id, plaintext)` chunk IDs isolated per owner, historical `key_version` lookup via `keys.ResolveKeyByID`, independent Python vector verification (`scripts/verify-crypto-vectors.py`), strictly scoped `.gitleaks.toml` (`scripts/verify-gitleaks.sh`), zero key leakage across logs/errors/JSON/panics, and monotonic `manifest_watermarks` rollback/fork enforcement.
    - **Data safety ([`docs/gc.md`](gc.md), [`docs/eviction.md`](eviction.md)):** Two-pass tombstone GC never auto-deletes `unknown_blobs` without explicit `--purge-unknown --force` + 7-day observation age + audit; eviction holds `FSWriterLocks` exclusively and re-verifies trashed trees against checkpoint file-index anchors before transitioning `cold`.
    - **Webhook SSRF hygiene ([`docs/hearth-contract.md`](hearth-contract.md)):** `hooks.allow_cidrs` / `hooks.allow_hosts` validate against link-local, metadata, multicast, `0.0.0.0/8`, unspecified/discard IPv6, bridge CIDRs, non-canonical IP literals, and overly broad masks at both startup and config reload, alongside single-step DNS resolution + `net.Dialer.Control` connect checks and no-redirect / no-secret-leak guards (`S060`, `F7`).
+
+---
+
+## Threat-Model Traceability Matrix (`S082` — `AGENTS.md` §13.1 & §13.2)
+
+| §13.2 Control / §13.1 Threat | Implementation File(s) | Automated Test(s) | Status |
+|---|---|---|---|
+| **1. API auth, rate limits, size caps** | `internal/api/auth.go`, `internal/api/ratelimit.go`, `internal/api/server.go` | `TestRateLimiterBudgetsAndBoundedEviction`, `TestAPIHardeningVersioningSizeCapsRateLimitAndAudit`, `TestActorKeyNeverLeaksRawBearerSecret` | **VERIFIED** |
+| **2. Isolation** (userns, seccomp, caps, masked `/proc`/`/sys`) | `internal/oci/generator.go`, `deploy/seccomp.json`, `internal/userns/` | `TestS047ContainerEscapeAndIsolationVM` | **VERIFIED** |
+| **3. Filesystem** (`openat2`/`os.Root` jail, no symlinks, no `..`) | `internal/home/`, `internal/stats/`, `internal/cache/` | `TestS047ContainerEscapeAndIsolationVM/home_api_negative_security` | **VERIFIED** |
+| **4. Network** (L3 `/32` veth, `inet strata`, SMTP/metadata block) | `internal/net/`, `internal/nft/` | `TestS046LifecycleAptPersistenceLimitsIsolationHomeAndKill9VM`, `TestPortsDiscoveryAndTunnelVM` | **VERIFIED** |
+| **5. Resource limits** (mem/swap=0/cpu/pids/disk/nofile/log cap) | `internal/cgroup/`, `internal/quota/`, `internal/sched/`, `internal/logs/` | `TestOpsSuiteAnd50SandboxChurnSoakVM/{live_limits,oom,admission}` | **VERIFIED** |
+| **6. Crypto** (`STRB v2`, AEAD, AAD, per-owner HKDF, rollback watermark) | `internal/crypto/`, `internal/keys/`, `internal/manifest/`, `internal/restore/` | `internal/crypto/*_test.go`, `scripts/verify-crypto-vectors.py` | **VERIFIED** |
+| **7. Hooks & tunnel SSRF** (dial-time IP check, HMAC + 5-min skew) | `internal/hooks/`, `internal/ports/` | `internal/hooks/*_test.go`, `TestPortsDiscoveryAndTunnelVM` | **VERIFIED** |
+| **8. Abuse detection & auto-throttle** | `internal/abuse/`, `cmd/stratad/main.go` | `internal/abuse/*_test.go`, `TestOpsSuiteAnd50SandboxChurnSoakVM/abuse_cpu_burner` | **VERIFIED** |
+| **9. Audit log & secret redaction** | `internal/api/audit.go`, `internal/logs/`, `cmd/stratad/main.go` | `TestAPIHardeningVersioningSizeCapsRateLimitAndAudit`, `TestUpdateUsesLiveLimitsApplierAuditAndRollback` | **VERIFIED** |
+| **10. Daemon hardening & crash-safe reconcile** | `deploy/stratad.service`, `deploy/strata-daemon.slice`, `internal/host/host.go`, `internal/runtime/controller.go` | `TestEvalDaemonProtection`, `systemd-analyze verify`, `TestOpsSuiteAnd50SandboxChurnSoakVM` (0 leaks) | **VERIFIED** |
+| **11. Supply chain** (pinned toolchains, SBOM, `govulncheck`, `gitleaks`) | `.gitleaks.toml`, `scripts/verify-gitleaks.sh`, `Makefile` | `make vuln secrets` (0 vulns in code, 0 leaks + negative planted-key check) | **VERIFIED** |
+
+### Findings Fixed in `S082`
+1. **`internal/api/auth.go`:** Remote TCP-TLS bearer token comparison now hashes both candidate and expected tokens with SHA-256 before `subtle.ConstantTimeCompare` to eliminate length-mismatch timing leakage.
+2. **`internal/api/ratelimit.go`:** `ActorKey(r)` now explicitly normalizes `tcp-tls` identities so bearer-authenticated TCP callers cannot leak raw token values into rate-limit keys or audit entries (`TestActorKeyNeverLeaksRawBearerSecret`).
+3. **`internal/ops/ops_integration_test.go`:** Added live VM `abuse_cpu_burner` test proving a real CPU burner triggers `abuse.suspect` and auto-throttles `cpu.max` to `200m` while a benign sandbox triggers zero events.

@@ -194,6 +194,11 @@ func ActorKey(r *http.Request) string {
 			return "mtls:" + id.Subject
 		}
 		return "mtls:unknown"
+	case "tcp-tls":
+		if id.Subject == "bearer" || id.Subject == "" {
+			return "tcp-tls:bearer"
+		}
+		return "tcp-tls:" + id.Subject
 	case "bearer":
 		// Hash any subject derived from bearer auth so raw secrets never enter logs/maps.
 		sum := sha256.Sum256([]byte(id.Subject))
