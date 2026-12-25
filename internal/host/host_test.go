@@ -267,7 +267,7 @@ func TestHostHTTPHandler(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode report: %v", err)
 	}
-	if !got.ChecksPassed || got.Hostname != "strata-node-1" || len(got.Checks) != 9 {
+	if !got.ChecksPassed || got.Hostname != "strata-node-1" || len(got.Checks) != 10 {
 		t.Fatalf("unexpected report payload: %+v", got)
 	}
 }

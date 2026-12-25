@@ -37,8 +37,15 @@ func (c *Controller) ApplyLiveLimits(ctx context.Context, sb *sandbox.Sandbox, p
 		reserved = true
 	}
 
+	netLimiter, hasNetLimiter := c.net.(interface {
+		ApplyLimits(context.Context, string, sandbox.Limits) error
+	})
+
 	rollback := func() {
 		bg := context.WithoutCancel(ctx)
+		if hasNetLimiter {
+			_ = netLimiter.ApplyLimits(bg, sb.ID, prevLimits)
+		}
 		if c.cgroups != nil {
 			_ = c.cgroups.ApplyLimits(bg, sb.ID, prevLimits)
 		}
@@ -60,6 +67,12 @@ func (c *Controller) ApplyLiveLimits(ctx context.Context, sb *sandbox.Sandbox, p
 		if err := c.quota.EnsureSandbox(ctx, &nextSB); err != nil {
 			rollback()
 			return fmt.Errorf("apply live disk quota: %w", err)
+		}
+	}
+	if hasNetLimiter {
+		if err := netLimiter.ApplyLimits(ctx, sb.ID, nextLimits); err != nil {
+			rollback()
+			return fmt.Errorf("apply live net egress limits: %w", err)
 		}
 	}
 	return nil

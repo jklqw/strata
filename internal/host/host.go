@@ -133,6 +133,7 @@ func Evaluate(cfg *config.Config, snap Snapshot) Report {
 		evalRuntimeTools(cfg, snap),
 		evalStorageEncryption(cfg, snap, labels),
 		evalKeysProvider(snap, labels),
+		evalHostReservation(cfg, snap),
 	}
 
 	passed := true
@@ -753,6 +754,43 @@ func ParseUtilLinuxMountVersion(output string) (major, minor int, ok bool) {
 		return 0, 0, false
 	}
 	return ParseKernelVersion(fields[0])
+}
+
+// evalHostReservation verifies configured host.reserve_* values leave positive allocatable capacity.
+func evalHostReservation(cfg *config.Config, snap Snapshot) Check {
+	if cfg == nil {
+		return Check{Name: "host_reservation", Status: StatusPass, Message: "no config supplied"}
+	}
+	totalCPUMillis := int64(snap.CPUCores) * 1000
+	switch {
+	case snap.MemoryTotalMB > 0 && cfg.Host.ReserveMemMB >= snap.MemoryTotalMB:
+		return Check{
+			Name:        "host_reservation",
+			Status:      StatusFail,
+			Message:     fmt.Sprintf("host.reserve_mem_mb (%d) >= host memory (%d MiB)", cfg.Host.ReserveMemMB, snap.MemoryTotalMB),
+			Remediation: "Lower host.reserve_mem_mb below total host RAM.",
+		}
+	case totalCPUMillis > 0 && cfg.Host.ReserveCPUMillis >= totalCPUMillis:
+		return Check{
+			Name:        "host_reservation",
+			Status:      StatusFail,
+			Message:     fmt.Sprintf("host.reserve_cpu_millis (%d) >= host CPU (%d millis)", cfg.Host.ReserveCPUMillis, totalCPUMillis),
+			Remediation: "Lower host.reserve_cpu_millis below total host CPU.",
+		}
+	case snap.DiskTotalMB > 0 && cfg.Host.ReserveDiskMB >= snap.DiskTotalMB:
+		return Check{
+			Name:        "host_reservation",
+			Status:      StatusFail,
+			Message:     fmt.Sprintf("host.reserve_disk_mb (%d) >= host disk (%d MiB)", cfg.Host.ReserveDiskMB, snap.DiskTotalMB),
+			Remediation: "Lower host.reserve_disk_mb below total data disk size.",
+		}
+	}
+	return Check{
+		Name:   "host_reservation",
+		Status: StatusPass,
+		Message: fmt.Sprintf("reserved mem=%dMiB cpu=%dm disk=%dMiB",
+			cfg.Host.ReserveMemMB, cfg.Host.ReserveCPUMillis, cfg.Host.ReserveDiskMB),
+	}
 }
 
 // NewHandler serves GET /v1/host with live host probe results.
